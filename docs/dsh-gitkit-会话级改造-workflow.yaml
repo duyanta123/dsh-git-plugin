@@ -1,0 +1,78 @@
+# dsh-gitkit 会话级改造执行工作流
+# 依据 docs/dsh-gitkit-会话级改造计划-v3.md（v3.0，2026-11-25 评审定案）
+# 约束：只允许本地 git 提交；禁止任何远端推送；禁止 npm publish。
+# 执行方式：由 MainAgent 在本机（DUYANTA / Windows / pwsh 7）逐步执行；
+#           workflow-automation 技能的工作流结构作为本文件格式，任务清单驱动进度。
+name: dsh-gitkit-session-scope-v3
+version: 1.0.0
+created: 2026-11-25
+source_plan: docs/dsh-gitkit-会话级改造计划-v3.md
+constraints:
+  - 仅本地提交（git commit），禁止 git push / 任何远端写操作
+  - 禁止 npm publish / npm deprecate / unpublish
+  - 不改 DSH 本体（D:\DeepSeekHarness 只读）
+  - 每步保持 typecheck + 相关测试绿；不发布中间态
+  - Phase 3（0.5.x 性能收敛）不在本次交付范围（计划 §10 验收清单未含）
+steps:
+  - name: baseline
+    title: 绿色基线
+    task: pnpm install + typecheck + 全量 vitest + build，确认 0.4.0 起点全绿
+    gates: [typecheck, vitest, build]
+  - name: s1-spike
+    title: S1 lookup 可行性 spike
+    depends: [baseline]
+    task: >-
+      临时分支 spike/git-repo-scope-lookup：声明 TypertLookupMap.gitRepoScope，
+      注册 provider，改 status/followStatus 为 lookup 首参；build:host 实读生成描述符，
+      钉死 hostTypeSymbol/wireTypeSymbol/wire；验证 stream+lookup+uplink；
+      npm view 查 0.2.3-alpha.2 是否已发布；结论（B1 或 B2）落纸并回写计划 §3.2。
+      不合并进主干。
+    gates: [S1 结论落纸]
+  - name: phase-0-0.4.1
+    title: Phase 0 fail-closed（0.4.1）
+    depends: [s1-spike]
+    task: >-
+      workspace.ts 增 workspaceOfSession/activeWorkspaces；error-codes 增
+      git/scope-required + git/scope-unavailable；index.ts writeGuard 配置 +
+      assertWriteAllowed；agent-tools 增 agent 上下文（缺失零命令拒绝）；
+      automation scope-mismatch 跳过；autoFetchOnce 无 override 跳过；
+      客户端面板显示 repoRoot + 会话短码 + locale；配套测试/文档；
+      版本 0.4.1，本地提交。
+    gates: [typecheck, vitest, build, verify:load, verify:install(dev-tree)]
+  - name: 0.5.0-commit-1-scope
+    title: scope.ts + ScopeResolver + lookup 声明
+    depends: [phase-0-0.4.1]
+    task: 纯函数解析（override→live→归档→上溯/拒绝）；resolveForWire 抛 RemoteError；表驱动测试
+  - name: 0.5.0-commit-2-engines
+    title: 逐引擎 scope 首参
+    depends: [0.5.0-commit-1-scope]
+    task: status/diff/graph → mutations/commit → remote-ops/refs-admin → 其余 18 文件；编译器驱动，逐引擎测试
+  - name: 0.5.0-commit-3-status-cache
+    title: status 缓存 Map + invalidate(scope)
+    depends: [0.5.0-commit-2-engines]
+    task: 缓存键 workspaceRoot（容量 8）；写后按键失效；epoch 全局保留
+  - name: 0.5.0-commit-4-watcher
+    title: watcher sessionId 分片 + 即时跟随
+    depends: [0.5.0-commit-3-status-cache]
+    task: 分片每帧重解析 scope；'scope' 帧 reason；workspace-root/change 触发；单轮询定时器；uplink 按分片
+  - name: 0.5.0-commit-5-index
+    title: index.ts 服务面 51 方法 + lookup 注册
+    depends: [0.5.0-commit-4-watcher]
+    task: 51 方法首参 scope（6 个豁免）；identity/diff 改名；withWrite/afterWrite 带 scope；lookup 注册；session/event 监听
+  - name: 0.5.0-commit-6-background
+    title: 后台写者 + audit sessionId
+    depends: [0.5.0-commit-5-index]
+    task: automation/agent-tools/checkpoints/attribution scope 化；message-gen 路由按 sessionId；AuditEntry 增 sessionId
+  - name: 0.5.0-commit-7-client
+    title: 客户端会话池
+    depends: [0.5.0-commit-6-background]
+    task: acquire/release 池；6 store + 4 动作面会话化；图地址会话域；错误映射；locale；graphIntent 加 sessionId
+  - name: 0.5.0-commit-8-scripts-docs
+    title: verify 脚本 + 文档 + engines 下限 + 0.5.0
+    depends: [0.5.0-commit-7-client]
+    task: verify-load 描述符/错误码/stream+uplink；npm 列 SKIPPED-ENGINES-FLOOR；capability-spec/README/AGENTS/CLAUDE；engines>=0.2.3-alpha.2；v2 标注作废
+  - name: acceptance
+    title: 验收与收口
+    depends: [0.5.0-commit-8-scripts-docs]
+    task: typecheck / 全量 vitest / build / verify:load / verify:install（含 clean-clone）；A1–A10 对照；本地提交收口
+    gates: [A1-A10, typecheck, vitest, build, verify:load, verify:install]
