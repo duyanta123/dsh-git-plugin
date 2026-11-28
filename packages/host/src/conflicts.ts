@@ -67,10 +67,9 @@ import type { GitRunner } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { probeRepoRoot } from './repo-root.ts'
 import { parsePorcelainV2, UNMERGED_CODES } from './status-parser.ts'
-import type { WorkspaceResolver } from './workspace.ts'
 import type {
   ConflictCode, ConflictEntry, ConflictListResult, ConflictMarkOptions, ConflictMarkResult,
-  ConflictResolveOptions, ConflictResolveResult, OperationContinueResult, OperationInProgressOp,
+  ConflictResolveOptions, ConflictResolveResult, GitRepoScope, OperationContinueResult, OperationInProgressOp,
 } from './types.ts'
 
 /** 冲突引擎构造项（logger 诊断位，stash.ts 同款）。 */
@@ -179,8 +178,6 @@ export class ConflictsEngine {
     private readonly gitWrite: GitRunner,
     /** 只读实例（fresh porcelain v2 扫描 / 中间态探测 / repo 发现）。 */
     private readonly gitRead: GitRunner,
-    /** 工作区解析（repoRoot 发现，stash.ts resolveRepoRoot 同款）。 */
-    private readonly workspace: WorkspaceResolver,
     options: ConflictsEngineOptions = {},
   ) {
     this.logger = options.logger
@@ -191,11 +188,11 @@ export class ConflictsEngine {
   /**
    * 冲突清单：fresh porcelain v2 扫 unmerged 路径 + 中间态探测，组 ConflictEntry[]。
    * operation = null（裸冲突）时 abortable 恒 false。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
-   *   git/git-error（扫描/探测失败兜底）。
+   * @throws git/no-repository（details.probed = scope.workspaceRoot）、git/timeout、
+   *   git/git-error（扫描/探测失败兜底）。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async conflictList(signal?: AbortSignal): Promise<ConflictListResult> {
-    const repoRoot = await this.resolveRepoRoot('conflictList', signal)
+  async conflictList(scope: GitRepoScope, signal?: AbortSignal): Promise<ConflictListResult> {
+    const repoRoot = await this.resolveRepoRoot(scope, 'conflictList', signal)
     const unmerged = await this.scanUnmerged(repoRoot, signal)
     const operation = await detectOperation(repoRoot, this.gitRead, signal)
     const conflicts: ConflictEntry[] = unmerged.map((entry) => ({
@@ -217,15 +214,15 @@ export class ConflictsEngine {
    * （逐文件语义，§3.10；结果如实——成功路径走 {resolved} 回包，中途失败时已成功
    * 清单随 git-error details.resolved 分列）。
    * @throws git/no-paths（choices 空）、git/bad-request（'path-not-conflicted' /
-   *   'invalid-options'）、git/no-repository、git/session-workspace-unresolved、
-   *   git/timeout、git/git-error（矩阵命令失败兜底）。
+   *   'invalid-options'）、git/no-repository、git/timeout、git/git-error（矩阵命令失败
+   *   兜底）。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async conflictResolve(options: ConflictResolveOptions, signal?: AbortSignal): Promise<ConflictResolveResult> {
+  async conflictResolve(scope: GitRepoScope, options: ConflictResolveOptions, signal?: AbortSignal): Promise<ConflictResolveResult> {
     const choices = options?.choices
     if (!Array.isArray(choices) || choices.length === 0) {
       throw gitError('git/no-paths', 'git conflictResolve: choices must be a non-empty array', { op: 'conflictResolve' })
     }
-    const repoRoot = await this.resolveRepoRoot('conflictResolve', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'conflictResolve', signal)
     const unmerged = await this.scanUnmerged(repoRoot, signal)
     const byPath = new Map(unmerged.map((entry) => [entry.path, entry]))
     // 守卫先行（零写命令）：每条 choice 的 path 必须此刻 unmerged，resolution 必须合法。
@@ -275,14 +272,14 @@ export class ConflictsEngine {
    * 文件存在性以工作区实况判定；实测 add 对缺失 unmerged 文件亦可决议，rm 为方案
    * 指定且语义显式）。中途失败的分列纪律同 conflictResolve（details.resolved）。
    * @throws git/no-paths（paths 空）、git/bad-request（'path-not-conflicted'）、
-   *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/no-repository、git/timeout、git/git-error。0.5.0 提交序列 2：scope 首参。
    */
-  async conflictMarkResolved(options: ConflictMarkOptions, signal?: AbortSignal): Promise<ConflictMarkResult> {
+  async conflictMarkResolved(scope: GitRepoScope, options: ConflictMarkOptions, signal?: AbortSignal): Promise<ConflictMarkResult> {
     const paths = options?.paths
     if (!Array.isArray(paths) || paths.length === 0) {
       throw gitError('git/no-paths', 'git conflictMarkResolved: paths must be a non-empty array', { op: 'conflictMarkResolved' })
     }
-    const repoRoot = await this.resolveRepoRoot('conflictMarkResolved', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'conflictMarkResolved', signal)
     const unmerged = await this.scanUnmerged(repoRoot, signal)
     const unmergedPaths = new Set(unmerged.map((entry) => entry.path))
     for (const path of paths) {
@@ -324,11 +321,11 @@ export class ConflictsEngine {
    * 注记）。continue 触发下一冲突（exit 非 0 且输出含 CONFLICT）⇒ {done:false,
    * conflicted}（冲突是返回值不是错误）；完成 ⇒ {done:true, conflicted:[]}。
    * @throws git/bad-request（'conflicts-remaining' / 'invalid-options'）、
-   *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error
-   *   （continue 非冲突失败兜底）。
+   *   git/no-repository、git/timeout、git/git-error（continue 非冲突失败兜底）。
+   *   0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async operationContinue(signal?: AbortSignal): Promise<OperationContinueResult> {
-    const repoRoot = await this.resolveRepoRoot('operationContinue', signal)
+  async operationContinue(scope: GitRepoScope, signal?: AbortSignal): Promise<OperationContinueResult> {
+    const repoRoot = await this.resolveRepoRoot(scope, 'operationContinue', signal)
     const unmerged = await this.scanUnmerged(repoRoot, signal)
     if (unmerged.length > 0) {
       throw gitError('git/bad-request', `git operationContinue: ${String(unmerged.length)} unmerged path(s) remain; resolve them first`, {
@@ -376,10 +373,14 @@ export class ConflictsEngine {
     return entries
   }
 
-  /** repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒ git/no-repository）。 */
-  private async resolveRepoRoot(op: string, signal?: AbortSignal): Promise<string> {
-    const resolution = await this.workspace.resolve()
-    return probeRepoRoot(this.gitRead, resolution.root, op, signal)
+  /**
+   * repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒
+   * git/no-repository）。0.5.0 提交序列 2：探测起点 = scope.workspaceRoot（计划 §3.3
+   * ——resolveRepoRoot 改签 (scope, op, signal)，内部 WorkspaceResolver.resolve() 替换
+   * 删除，构造项同删）。
+   */
+  private async resolveRepoRoot(scope: GitRepoScope, op: string, signal?: AbortSignal): Promise<string> {
+    return probeRepoRoot(this.gitRead, scope.workspaceRoot, op, signal)
   }
 }
 

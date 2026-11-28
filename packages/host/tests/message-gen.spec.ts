@@ -26,7 +26,7 @@ import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import type { GenerateOptions, LlmCallConfig, StreamChunk, TextBlock } from '@deepseek-ai/dsh-llm'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi , afterEach } from 'vitest'
 import { GitService } from '../src/index.ts'
 import {
   CONVENTIONAL_COMMIT_RE,
@@ -49,8 +49,7 @@ import {
 import type { GitLlmFace, MessageGenEngineOptions } from '../src/message-gen.ts'
 import { DiffEngine } from '../src/diff.ts'
 import { createGitRunners } from '../src/git-runner.ts'
-import { WorkspaceResolver } from '../src/workspace.ts'
-import { git, localSubprocess, makeGitService, scratchDir, scratchRepo } from './support.ts'
+import { git, localSubprocess, makeGitService, scratchDir, scratchRepo , scopeOf, twinRepos } from './support.ts'
 
 // 30s 文件级收紧（低于全局 60s 基线——本文件用例为确定性夹具，无需全局裕量），非重复键，保留。
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 })
@@ -145,7 +144,6 @@ function makeService(
 
 /** 引擎直构（engine 级用例：超时/取消/llm 缺席——不经服务 schema 的 1s 超时下限）。 */
 function makeEngine(
-  repo: string,
   llm: GitLlmFace | undefined,
   options: MessageGenEngineOptions = {},
 ): MessageGenEngine {
@@ -156,9 +154,10 @@ function makeEngine(
     networkTimeoutMs: 15_000,
     outputMaxBytes: 1_048_576,
   })
-  const workspace = new WorkspaceResolver(repo)
-  const diffEngine = new DiffEngine(runners.readonly, workspace)
-  return new MessageGenEngine(runners.readonly, diffEngine, workspace, llm, undefined, options)
+  // 0.5.0 序列 2：MessageGenEngine/DiffEngine 无 WorkspaceResolver 依赖——目录由
+  // 调用点 scopeOf(repo) 显式携带（generate/generatePrDescription 的首参）。
+  const diffEngine = new DiffEngine(runners.readonly)
+  return new MessageGenEngine(runners.readonly, diffEngine, llm, undefined, options)
 }
 
 /** 造一个带根提交的仓库（born：branch=main，分支断言确定性）。 */
@@ -615,12 +614,12 @@ describe('MessageGenEngine — 超时/取消/llm 缺席（engine 级直构，200
     const repo = await bornRepo('dshgit-msg-timeout-', cleanups)
     await stageFiles(repo, 1, () => 'content')
     const records: RecordedRequest[] = []
-    const engine = makeEngine(repo, stubLlmFace('hang', 'feat: never', records), {
+    const engine = makeEngine(stubLlmFace('hang', 'feat: never', records), {
       llmProvider: 'prov-a',
       llmModel: 'model-a',
       llmTimeoutMs: 200,
     })
-    const remote = asRemote(await engine.generate().then(
+    const remote = asRemote(await engine.generate(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
@@ -634,12 +633,12 @@ describe('MessageGenEngine — 超时/取消/llm 缺席（engine 级直构，200
     await stageFiles(repo, 1, () => 'content')
     const records: RecordedRequest[] = []
     const controller = new AbortController()
-    const engine = makeEngine(repo, stubLlmFace('hang', 'feat: never', records), {
+    const engine = makeEngine(stubLlmFace('hang', 'feat: never', records), {
       llmProvider: 'prov-a',
       llmModel: 'model-a',
       llmTimeoutMs: 30_000,
     })
-    const pending = engine.generate(controller.signal).then(
+    const pending = engine.generate(scopeOf(repo), controller.signal).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -658,8 +657,8 @@ describe('MessageGenEngine — 超时/取消/llm 缺席（engine 级直构，200
   it('llm 服务缺席（路由已解析）⇒ git/llm-failed { stage: call, reason: llm-service-unavailable }', async () => {
     const repo = await bornRepo('dshgit-msg-nollm-', cleanups)
     await stageFiles(repo, 1, () => 'content')
-    const engine = makeEngine(repo, undefined, { llmProvider: 'prov-a', llmModel: 'model-a' })
-    const remote = asRemote(await engine.generate().then(
+    const engine = makeEngine(undefined, { llmProvider: 'prov-a', llmModel: 'model-a' })
+    const remote = asRemote(await engine.generate(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
@@ -669,7 +668,7 @@ describe('MessageGenEngine — 超时/取消/llm 缺席（engine 级直构，200
   })
 
   it('observeRoute 形状闸：非 request/header 事件不产出路由（engine 级直证）', () => {
-    const engine = makeEngine('irrelevant', undefined)
+    const engine = makeEngine(undefined)
     engine.observeRoute({ type: 'user/message' })
     engine.observeRoute({ type: 'request/header' })
     engine.observeRoute({ type: 'request/header', data: { header: { config: { provider: 42, model: 'm' } } } })
@@ -825,16 +824,16 @@ describe('generatePrDescription — 输出 shape / [70] 约定段 / 守卫（stu
     ))
     expect(routeRejection?.code).toBe('git/llm-route-unresolved')
     // 路由已解析但 llm 服务缺席。
-    const noLlm = makeEngine(repo, undefined, { llmProvider: 'p', llmModel: 'm' })
-    const noLlmRejection = asRemote(await noLlm.generatePrDescription().then(
+    const noLlm = makeEngine(undefined, { llmProvider: 'p', llmModel: 'm' })
+    const noLlmRejection = asRemote(await noLlm.generatePrDescription(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
     expect(noLlmRejection?.code).toBe('git/llm-failed')
     expect(noLlmRejection?.details.stage).toBe('call')
     // 空产出 ⇒ parse。
-    const parse = makeEngine(repo, stubLlmFace('no-text', '', []), { llmProvider: 'p', llmModel: 'm' })
-    const parseRejection = asRemote(await parse.generatePrDescription().then(
+    const parse = makeEngine(stubLlmFace('no-text', '', []), { llmProvider: 'p', llmModel: 'm' })
+    const parseRejection = asRemote(await parse.generatePrDescription(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
@@ -842,3 +841,26 @@ describe('generatePrDescription — 输出 shape / [70] 约定段 / 守卫（stu
     expect(parseRejection?.details.stage).toBe('parse')
   })
 })
+
+// 0.5.0 提交序列 2（计划 §7.1）：双仓同 oid——读只落 A。generate 的世界（staged
+// diff / 分支 / recent commits）必须恒来自 scope.workspaceRoot 指向的仓库。
+describe('generateCommitMessage — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 的 staged diff 只读 A 仓（B 仓同 oid 不串世界）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-msg-twin-', cleanups)
+    // A 仓 staged 一处改动；B 保持 clean。
+    writeFileSync(join(a, 'seed.txt'), 'staged in A\n', 'utf8')
+    git(a, 'add', 'seed.txt')
+    const engine = makeEngine(stubLlmFace('text', 'feat: a-side', []), { llmProvider: 'p', llmModel: 'm' })
+    const result = await engine.generate(scopeOf(a))
+    expect(result.message).toBe('feat: a-side')
+    expect(result.filesConsidered).toBe(1)
+    // B 仓零接触（读面不落盘的另一半佐证）。
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
+    expect(git(b, 'status', '--porcelain')).toBe('')
+  })
+})
+

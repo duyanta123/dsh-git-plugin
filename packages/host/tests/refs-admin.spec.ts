@@ -34,11 +34,13 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it , afterEach } from 'vitest'
 import { GitService } from '../src/index.ts'
-import { parseWorktreePorcelain } from '../src/refs-admin.ts'
-import { git, makeGitService, scratchDir, scratchRepo } from './support.ts'
+import { parseWorktreePorcelain, RefsAdminEngine } from '../src/refs-admin.ts'
+import { git, makeGitService, scratchDir, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
 import type { SpawnRecord } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
+import { StatusEngine } from '../src/status.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 
@@ -617,5 +619,25 @@ describe('safe.bareRepository 前缀与 cwd 纪律（四实例共用安全前缀
       const isWorktreeReadback = entry.argv.includes('symbolic-ref') || (entry.argv.includes('rev-parse') && !entry.argv.includes('--show-toplevel'))
       if (!isWorktreeReadback) expect(norm(entry.cwd)).toBe(norm(repo))
     }
+  })
+})
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——写只落 A ──
+describe('refsAdmin — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 的 branchCreate 只落 A（B 无此分支）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-refs-twin-', cleanups)
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new RefsAdminEngine(runners.write, runners.readonly, new StatusEngine(runners.readonly, {}))
+    const result = await engine.branchCreate(scopeOf(a), { name: 'feature-in-a' })
+    expect(result.oid).toBe(oid)
+    expect(git(a, 'branch', '--list', 'feature-in-a')).not.toBe('')
+    expect(git(b, 'branch', '--list', 'feature-in-a')).toBe('')
   })
 })

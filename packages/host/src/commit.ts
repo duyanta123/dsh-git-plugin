@@ -58,6 +58,10 @@
  * 最终 message（commit-msg hook 改写 / --no-edit 保留后的权威值，任务口径「回读最终
  * message → 刷新回带」）。写后失效（status + log + refs + show 缓存）由服务面接线
  * （log/refs/show 引擎落地前的缓存面 = status）。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * commit() 首参改 `scope: GitRepoScope`（signal 保持最后）：守卫 0-3.6 与执行/回读的
+ * cwd 全部消费 scope.workspaceRoot，内部 WorkspaceResolver 依赖删除（构造项同删）。
  */
 
 import { assertGitOk, gitError, gitRunError, logFailure, nullLogger, sanitizeStderr } from './error-codes.ts'
@@ -66,8 +70,7 @@ import type { GitRunner } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { configGetScalar, currentBranchShortName } from './op-guards.ts'
 import { probeRepoRoot } from './repo-root.ts'
-import type { CommitOptions, CommitProcessOutput, CommitResult, CommitViolation } from './types.ts'
-import type { WorkspaceResolver } from './workspace.ts'
+import type { CommitOptions, CommitProcessOutput, CommitResult, CommitViolation, GitRepoScope } from './types.ts'
 import { DEFAULT_GUARD_LARGE_FILE_BYTES, hardBlockViolations, scanStagedContents } from './guard-scan.ts'
 import type { GuardScanOptions } from './guard-scan.ts'
 
@@ -107,7 +110,6 @@ export class CommitEngine {
     private readonly gitCommit: GitRunner,
     /** 只读实例（身份查询 / diff --cached / rev-parse / show 回读 / 护栏扫描——fastTimeoutMs）。 */
     private readonly gitRead: GitRunner,
-    private readonly workspace: WorkspaceResolver,
     options: CommitEngineOptions = {},
   ) {
     this.logger = options.logger
@@ -116,12 +118,14 @@ export class CommitEngine {
 
   /**
    * 提交（含 amend 两路、空提交保护、trailers 与 secret 硬阻断；spec §1.4 + 方案 §5.3）。
+   * 0.5.0 提交序列 2（计划 §3.3）：scope 首参（signal 保持最后）——守卫链与执行全部
+   * 消费 scope.workspaceRoot，WorkspaceResolver 依赖删除（构造项同删）。
    * @throws git/identity-missing、git/nothing-staged、git/empty-message、
    *   git/bad-request（'malformed-trailer' / 'invalid-options'）、git/commit-blocked
-   *   （D5=A secret 硬阻断）、git/hook-failed、git/session-workspace-unresolved、
-   *   git/no-repository（身份查询顺带发现出仓）、git/timeout、git/git-error。
+   *   （D5=A secret 硬阻断）、git/hook-failed、git/no-repository（身份查询顺带发现
+   *   出仓）、git/timeout、git/git-error。
    */
-  async commit(options: CommitOptions, signal?: AbortSignal): Promise<CommitResult> {
+  async commit(scope: GitRepoScope, options: CommitOptions, signal?: AbortSignal): Promise<CommitResult> {
     const active = signalOf(signal)
     // 守卫 3.5：[清单 18] trailers 形状校验（最先判——零命令面）。
     const trailers = options.trailers ?? []
@@ -135,7 +139,7 @@ export class CommitEngine {
         }
       }
     }
-    const { root } = await this.workspace.resolve()
+    const root = scope.workspaceRoot
     // 步骤 0：仓库发现（"exit 128 + not a git repository" 范式，status.ts 同源）——
     // 把「会话 cwd 不是仓库」显式落 git/no-repository，而不是让 config/diff 间接失败。
     await probeRepoRoot(this.gitRead, root, 'commit', active)

@@ -40,8 +40,7 @@ import type { GitLoggerFace } from './error-codes.ts'
 import type { GitRunner } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { probeRepoRoot } from './repo-root.ts'
-import type { WorkspaceResolver } from './workspace.ts'
-import type { CommitScanResult, CommitViolation } from './types.ts'
+import type { CommitScanResult, CommitViolation, GitRepoScope } from './types.ts'
 
 // ---------- 体量常量（方案 §5.10 防失控；Config 之外的引擎级护栏） ----------
 
@@ -278,8 +277,6 @@ export class GuardScanEngine {
   constructor(
     /** 只读实例（staged 清单/blob 尺寸/内容读取）。 */
     private readonly gitRead: GitRunner,
-    /** 工作区解析（repoRoot 发现）。 */
-    private readonly workspace: WorkspaceResolver,
     options: GuardScanOptions,
   ) {
     // 归一兜底：真宿主 = schemastery 默认；直接构造（测试）= 常量默认（防御 undefined
@@ -295,21 +292,26 @@ export class GuardScanEngine {
   /**
    * staged 预检（[21][22]；只读）：`diff --cached --raw -z` 取 staged 清单 + blob oid →
    * `cat-file --batch-check` 尺寸 → `cat-file --batch` 内容（≤ SCAN_CONTENT_MAX_BYTES
-   * 的 blob）→ 分类扫描。blocked = violations 非空。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
+   * 的 blob）→ 分类扫描。blocked = violations 非空。0.5.0 提交序列 2：scope 首参
+   * （计划 §3.3）。
+   * @throws git/no-repository（details.probed = scope.workspaceRoot）、git/timeout、
    *   git/git-error（清单/cat-file 失败兜底）。
    */
-  async scanStaged(signal?: AbortSignal): Promise<CommitScanResult> {
-    const repoRoot = await this.resolveRepoRoot('scanStaged', signal)
+  async scanStaged(scope: GitRepoScope, signal?: AbortSignal): Promise<CommitScanResult> {
+    const repoRoot = await this.resolveRepoRoot(scope, 'scanStaged', signal)
     const violations = await scanStagedContents(this.gitRead, repoRoot, this.options, signal)
     this.options.logger?.debug(`git scanStaged: violations=${String(violations.length)}`)
     return { blocked: violations.length > 0, violations }
   }
 
   /** repo 发现（blame.ts 同款）。 */
-  private async resolveRepoRoot(op: string, signal?: AbortSignal): Promise<string> {
-    const resolution = await this.workspace.resolve()
-    return probeRepoRoot(this.gitRead, resolution.root, op, signal)
+  /**
+   * repo 发现（blame.ts 同款）。0.5.0 提交序列 2：探测起点 = scope.workspaceRoot
+   * （计划 §3.3——resolveRepoRoot 改签 (scope, op, signal)，内部 WorkspaceResolver.
+   * resolve() 替换删除，构造项同删）。
+   */
+  private async resolveRepoRoot(scope: GitRepoScope, op: string, signal?: AbortSignal): Promise<string> {
+    return probeRepoRoot(this.gitRead, scope.workspaceRoot, op, signal)
   }
 }
 

@@ -22,9 +22,10 @@ import { afterEach, beforeAll, afterAll, describe, expect, it } from 'vitest'
 import { GitService, type Config } from '../src/index.ts'
 import {
   countEol, isBuildArtifactPath, isEnvFilePath, redactMatch, scanTextForSecret, parseStagedRaw,
-  SECRET_PATTERNS, DEFAULT_BUILD_PATTERNS,
-} from '../src/guard-scan.ts'
-import { git, makeGitService, scratchRepo } from './support.ts'
+  SECRET_PATTERNS, DEFAULT_BUILD_PATTERNS, GuardScanEngine } from '../src/guard-scan.ts'
+import { git, makeGitService, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
+import { DiagnosticsEngine } from '../src/diagnostics.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 let realGlobalConfig: string | undefined
@@ -472,5 +473,57 @@ describe('repoDiagnostics — 行尾/编码诊断（[清单 56]）', () => {
     await commitFile(repo, 'seed.txt', 'seed\n', 'seed')
     const diagnostics = await service.repoDiagnostics()
     expect(diagnostics.coreEol).toBe('lf')
+  })
+
+  // 0.5.0 序列 2（计划 §7.1）：双仓同 oid——读只落 A。repoDiagnostics 的探测起点
+  // 已 scope 化（diagnostics.ts resolveRepoRoot 改签 (scope, op, signal)）——引擎级
+  // 直构钉死「CRLF 抽样世界 = scope 指向的仓库」：A 仓顶层有 CRLF 文件、B 仓同 oid
+  // 但只有 LF seed，scopeOf(b) 的抽样必须恒 0（A 的 CRLF 不串入）。
+  it('双仓同 oid：scope A 的 CRLF 抽样只读 A 仓（B 仓同 oid 不串世界）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-diag-twin-', cleanups)
+    // A 仓顶层 CRLF 文件（工作区未提交——抽样面只看工作区文件）；B 保持 seed-only（LF）。
+    await writeFile(join(a, 'win.md'), 'l1\r\nl2\r\n', 'utf8')
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new DiagnosticsEngine(runners.readonly)
+    const diagnosticsA = await engine.repoDiagnostics(scopeOf(a))
+    expect(diagnosticsA.autocrlf).toBeNull()
+    expect(diagnosticsA.worktreeCrlfCount).toBe(1)
+    expect(diagnosticsA.mixedEolFiles).toEqual([]) // win.md 全 CRLF，不混
+    // 同一引擎换 scope B：B 仓只有 LF seed——A 的 CRLF 世界不串入（scope 隔离硬证据）。
+    const diagnosticsB = await engine.repoDiagnostics(scopeOf(b))
+    expect(diagnosticsB.worktreeCrlfCount).toBe(0)
+    expect(diagnosticsB.mixedEolFiles).toEqual([])
+    // B 仓零接触（读面不落盘的另一半佐证）。
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
+    expect(git(b, 'status', '--porcelain')).toBe('')
+  })
+})
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——读只落 A（scanStaged 世界隔离）──
+describe('scanStaged — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 的 scanStaged 只扫 A 的 staged（B 空清单）', async () => {
+    const { a, b } = await twinRepos('dshgit-gs-twin-', cleanups)
+    await writeFile(join(a, 'token.txt'), 'ghp_Wq2x9KvZ7Yb3mN4pQr5sT6uV8wX0yZa1B2c3D4e\n', 'utf8')
+    git(a, 'add', 'token.txt')
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new GuardScanEngine(runners.readonly, {
+      largeFileBytes: 1_048_576, buildPatterns: [], secretPatterns: [],
+    })
+    const scanA = await engine.scanStaged(scopeOf(a))
+    expect(scanA.blocked).toBe(true)
+    expect(scanA.violations.some((violation) => violation.kind === 'secret' && violation.path === 'token.txt')).toBe(true)
+    const scanB = await engine.scanStaged(scopeOf(b))
+    expect(scanB.blocked).toBe(false)
+    expect(scanB.violations).toEqual([])
   })
 })

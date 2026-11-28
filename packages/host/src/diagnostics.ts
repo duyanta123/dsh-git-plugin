@@ -16,6 +16,11 @@
  *
  * config 键语义（identity configGet 同口径）：exit 0 有值（空串值按缺失 null）、
  * exit 1 = 未设置 null、其余非零 ⇒ git/git-error。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * repoDiagnostics() 首参改 `scope: GitRepoScope`（signal 保持最后）；resolveRepoRoot
+ * 改签 (scope, op, signal)，探测起点 = scope.workspaceRoot——内部 WorkspaceResolver
+ * 依赖删除（构造项同删）。
  */
 
 import { readdir, readFile } from 'node:fs/promises'
@@ -24,8 +29,7 @@ import { configGetScalar } from './op-guards.ts'
 import type { GitRunner } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { probeRepoRoot } from './repo-root.ts'
-import type { WorkspaceResolver } from './workspace.ts'
-import type { RepoDiagnostics } from './types.ts'
+import type { GitRepoScope, RepoDiagnostics } from './types.ts'
 
 /** 抽样文件数封顶（引擎级护栏）。 */
 export const DIAGNOSTICS_SAMPLE_MAX_FILES = 100
@@ -52,8 +56,6 @@ export class DiagnosticsEngine {
   constructor(
     /** 只读实例（config --get 两键）。 */
     private readonly gitRead: GitRunner,
-    /** 工作区解析（repoRoot 发现）。 */
-    private readonly workspace: WorkspaceResolver,
     options: DiagnosticsEngineOptions = {},
   ) {
     this.logger = options.logger
@@ -62,12 +64,12 @@ export class DiagnosticsEngine {
   /**
    * 仓库诊断（[清单 56]；只读）：core.autocrlf/core.eol 生效值 + 顶层文本文件 CRLF
    * 抽样（含 CRLF 文件计数 + 混用清单）。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
-   *   git/git-error（config 失败兜底）。
+   * @throws git/no-repository（details.probed = scope.workspaceRoot）、git/timeout、
+   *   git/git-error（config 失败兜底）。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async repoDiagnostics(signal?: AbortSignal): Promise<RepoDiagnostics> {
+  async repoDiagnostics(scope: GitRepoScope, signal?: AbortSignal): Promise<RepoDiagnostics> {
     const active = signalOf(signal)
-    const repoRoot = await this.resolveRepoRoot('repoDiagnostics', active)
+    const repoRoot = await this.resolveRepoRoot(scope, 'repoDiagnostics', active)
     const autocrlf = await this.configGet(repoRoot, 'core.autocrlf', active)
     const coreEol = await this.configGet(repoRoot, 'core.eol', active)
     const sample = await this.sampleWorktreeEol(repoRoot)
@@ -129,10 +131,14 @@ export class DiagnosticsEngine {
     return { crlfCount, mixedFiles }
   }
 
-  /** repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒ git/no-repository）。 */
-  private async resolveRepoRoot(op: string, signal?: AbortSignal): Promise<string> {
-    const resolution = await this.workspace.resolve()
-    return probeRepoRoot(this.gitRead, resolution.root, op, signal)
+  /**
+   * repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒
+   * git/no-repository）。0.5.0 提交序列 2：探测起点 = scope.workspaceRoot（计划 §3.3
+   * ——resolveRepoRoot 改签 (scope, op, signal)，内部 WorkspaceResolver.resolve() 替换
+   * 删除，构造项同删）。
+   */
+  private async resolveRepoRoot(scope: GitRepoScope, op: string, signal?: AbortSignal): Promise<string> {
+    return probeRepoRoot(this.gitRead, scope.workspaceRoot, op, signal)
   }
 }
 

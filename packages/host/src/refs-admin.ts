@@ -34,6 +34,12 @@
  *   - branchSwitch 前置脏区拒绝（fresh 扫描，pull 同款 ⇒ git/dirty-worktree）；
  *   - worktreeAdd 的 branch/newBranch 互斥且至少其一（违反 ⇒ bad-request
  *     'invalid-options'，防 `-b` 静默 DWIM 误建分支）。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * 九个公有方法（branchCreate/branchSwitch/branchDelete/tagCreate/tagDelete/remoteList/
+ * worktreeList/worktreeAdd/worktreeRemove）首参改 `scope: GitRepoScope`（signal 保持
+ * 最后）；resolveRepoRoot 改签 `(scope, op, signal)`（探测起点 = scope.workspaceRoot）、
+ * branchSwitch 的 fresh 扫描同签——内部 WorkspaceResolver 依赖删除（构造项同删）。
  */
 
 import { resolve } from 'node:path'
@@ -43,9 +49,9 @@ import { signalOf } from './git-runner.ts'
 import { scanFresh } from './scan-fresh.ts'
 import { probeRepoRoot } from './repo-root.ts'
 import type { StatusEngine } from './status.ts'
-import type { WorkspaceResolver } from './workspace.ts'
 import type {
   BranchCreateOptions, BranchCreateResult, BranchDeleteOptions, BranchDeleteResult, BranchSwitchResult,
+  GitRepoScope,
   RemoteInfo, RemoteListResult, TagCreateOptions, TagCreateResult, TagDeleteResult,
   WorktreeAddOptions, WorktreeAddResult, WorktreeInfo, WorktreeListResult, WorktreeRemoveOptions, WorktreeRemoveResult,
 } from './types.ts'
@@ -72,8 +78,6 @@ export class RefsAdminEngine {
     private readonly gitRead: GitRunner,
     /** 最新世界读取（branchSwitch 的脏区前置拒绝；fresh 扫描）。 */
     private readonly status: StatusEngine,
-    /** 工作区解析（repoRoot 发现；graph.ts resolveRepoRoot 同款 probe）。 */
-    private readonly workspace: WorkspaceResolver,
     options: RefsAdminEngineOptions = {},
   ) {
     this.logger = options.logger
@@ -86,11 +90,11 @@ export class RefsAdminEngine {
    * （`git switch -c` 的位置参数无 `--` 保护——本机实测 `switch -c -- <name> <from>` exit
    * 128，故拆两命令，见文件头差异 1）。重名 ⇒ git/branch-exists（预检）。
    * @throws git/bad-request 'invalid-options'、git/branch-exists、git/no-repository、
-   *   git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/timeout、git/git-error。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async branchCreate(options: BranchCreateOptions, signal?: AbortSignal): Promise<BranchCreateResult> {
+  async branchCreate(scope: GitRepoScope, options: BranchCreateOptions, signal?: AbortSignal): Promise<BranchCreateResult> {
     const name = requireName(options.name, 'branchCreate')
-    const repoRoot = await this.resolveRepoRoot('branchCreate', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'branchCreate', signal)
     await this.requireBranchMissing(repoRoot, name, signal)
     const args = options.from !== null && options.from !== undefined && options.from !== ''
       ? ['branch', '--', name, options.from]
@@ -114,11 +118,11 @@ export class RefsAdminEngine {
    * 切换分支：脏区前置拒绝（fresh 扫描非 clean ⇒ git/dirty-worktree）→ 分支存在性预检
    * （缺 ⇒ git/branch-not-found）→ `git switch -- <name>`；to = 回读 symbolic-ref（不信入参）。
    * @throws git/bad-request 'invalid-options'、git/dirty-worktree、git/branch-not-found、
-   *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/no-repository、git/timeout、git/git-error。0.5.0 提交序列 2：scope 首参。
    */
-  async branchSwitch(name: string, signal?: AbortSignal): Promise<BranchSwitchResult> {
+  async branchSwitch(scope: GitRepoScope, name: string, signal?: AbortSignal): Promise<BranchSwitchResult> {
     requireName(name, 'branchSwitch')
-    const { repoRoot, snapshot } = await this.scanFresh('branchSwitch', signal)
+    const { repoRoot, snapshot } = await this.scanFresh(scope, 'branchSwitch', signal)
     if (!snapshot.clean) {
       throw gitError('git/dirty-worktree', `git branchSwitch: working tree is dirty; commit or stash first`, {
         branch: snapshot.branch.name,
@@ -149,15 +153,15 @@ export class RefsAdminEngine {
    * git/branch-not-found）→ wasMerged 回读（`merge-base --is-ancestor <name> HEAD`）
    * → `git branch -d/-D -- <name>`；未合并拒绝（git 自身）映射 git/branch-not-merged。
    * @throws git/bad-request 'force-unacknowledged'、git/branch-not-found、
-   *   git/branch-not-merged、git/no-repository、git/session-workspace-unresolved、
-   *   git/timeout、git/git-error。
+   *   git/branch-not-merged、git/no-repository、git/timeout、git/git-error。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async branchDelete(options: BranchDeleteOptions, signal?: AbortSignal): Promise<BranchDeleteResult> {
+  async branchDelete(scope: GitRepoScope, options: BranchDeleteOptions, signal?: AbortSignal): Promise<BranchDeleteResult> {
     const name = requireName(options.name, 'branchDelete')
     if (options.force === true && options.acknowledged !== true) {
       throw badRequest('force-unacknowledged', 'branchDelete with force (-D) requires acknowledged=true (destructive confirmation gate)')
     }
-    const repoRoot = await this.resolveRepoRoot('branchDelete', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'branchDelete', signal)
     const existing = await this.peekOid(repoRoot, `refs/heads/${name}`, signal)
     if (existing === null) {
       throw gitError('git/branch-not-found', `git branchDelete: branch '${name}' does not exist`, { name })
@@ -181,14 +185,14 @@ export class RefsAdminEngine {
    * 指定起点。force（= `-f` 覆盖）需 acknowledged；非 force 重名 ⇒ git/tag-exists（预检）。
    * 返回 oid = peeled 提交（`<tag>^{commit}` 回读，annotated/lightweight 同口径）。
    * @throws git/bad-request 'force-unacknowledged'、git/tag-exists、git/no-repository、
-   *   git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/timeout、git/git-error。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async tagCreate(options: TagCreateOptions, signal?: AbortSignal): Promise<TagCreateResult> {
+  async tagCreate(scope: GitRepoScope, options: TagCreateOptions, signal?: AbortSignal): Promise<TagCreateResult> {
     const name = requireName(options.name, 'tagCreate')
     if (options.force === true && options.acknowledged !== true) {
       throw badRequest('force-unacknowledged', 'tagCreate with force (-f) requires acknowledged=true (destructive confirmation gate)')
     }
-    const repoRoot = await this.resolveRepoRoot('tagCreate', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'tagCreate', signal)
     if (options.force !== true) {
       const existing = await this.peekOid(repoRoot, `refs/tags/${name}`, signal)
       if (existing !== null) {
@@ -213,11 +217,11 @@ export class RefsAdminEngine {
   /**
    * 删除 tag：存在性预检（缺 ⇒ git/tag-not-found）→ `git tag -d -- <name>`。
    * @throws git/bad-request 'invalid-options'、git/tag-not-found、git/no-repository、
-   *   git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/timeout、git/git-error。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async tagDelete(name: string, signal?: AbortSignal): Promise<TagDeleteResult> {
+  async tagDelete(scope: GitRepoScope, name: string, signal?: AbortSignal): Promise<TagDeleteResult> {
     requireName(name, 'tagDelete')
-    const repoRoot = await this.resolveRepoRoot('tagDelete', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'tagDelete', signal)
     const existing = await this.peekOid(repoRoot, `refs/tags/${name}`, signal)
     if (existing === null) {
       throw gitError('git/tag-not-found', `git tagDelete: tag '${name}' does not exist`, { name })
@@ -236,11 +240,11 @@ export class RefsAdminEngine {
    * remote 列表（[清单 57]）：`git remote -v` 行解析——`<name>\t<url> (fetch|push)`；
    * pushUrl = 显式 push 行的 url（与 fetch 相同也如实带回），缺 push 行 = null
    * （git 语义下 push 缺省使用 fetch url）。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
-   *   git/git-error（行解析契约破坏 / 命令失败兜底）。
+   * @throws git/no-repository、git/timeout、git/git-error（行解析契约破坏 / 命令失败兜底）。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async remoteList(signal?: AbortSignal): Promise<RemoteListResult> {
-    const repoRoot = await this.resolveRepoRoot('remoteList', signal)
+  async remoteList(scope: GitRepoScope, signal?: AbortSignal): Promise<RemoteListResult> {
+    const repoRoot = await this.resolveRepoRoot(scope, 'remoteList', signal)
     const listing = await this.gitRead.run(['remote', '-v'], {
       cwd: repoRoot, op: 'remoteList(git remote -v)', signal: signalOf(signal),
     })
@@ -282,11 +286,11 @@ export class RefsAdminEngine {
    * worktree 列表（[清单 62]）：`git worktree list --porcelain` 块解析（空行分块，
    * 首行 `worktree <path>` 为块锚——缺失 = 契约破坏；locked/prunable 的 reason 自由
    * 文本只取布尔位，未知属性行前向容忍跳过；unborn 的全零 HEAD 归一 null）。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
-   *   git/git-error（块解析契约破坏 / 命令失败兜底）。
+   * @throws git/no-repository、git/timeout、git/git-error（块解析契约破坏 / 命令失败兜底）。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async worktreeList(signal?: AbortSignal): Promise<WorktreeListResult> {
-    const repoRoot = await this.resolveRepoRoot('worktreeList', signal)
+  async worktreeList(scope: GitRepoScope, signal?: AbortSignal): Promise<WorktreeListResult> {
+    const repoRoot = await this.resolveRepoRoot(scope, 'worktreeList', signal)
     const listing = await this.gitRead.run(['worktree', 'list', '--porcelain'], {
       cwd: repoRoot, op: 'worktreeList(git worktree list --porcelain)', signal: signalOf(signal),
     })
@@ -305,16 +309,16 @@ export class RefsAdminEngine {
    * path 已存在非空 / 分支已被另一 worktree 检出等 git 拒绝 ⇒ git/worktree-failed
    * （stderr 过 sanitizeStderr）。
    * @throws git/bad-request 'invalid-options'、git/worktree-failed、git/no-repository、
-   *   git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/timeout、git/git-error。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async worktreeAdd(options: WorktreeAddOptions, signal?: AbortSignal): Promise<WorktreeAddResult> {
+  async worktreeAdd(scope: GitRepoScope, options: WorktreeAddOptions, signal?: AbortSignal): Promise<WorktreeAddResult> {
     const rawPath = requirePath(options.path, 'worktreeAdd')
     const hasBranch = options.branch !== null && options.branch !== undefined && options.branch !== ''
     const hasNew = options.newBranch !== null && options.newBranch !== undefined && options.newBranch !== ''
     if (hasBranch === hasNew) {
       throw badRequest('invalid-options', 'worktreeAdd requires exactly one of branch (check out existing) or newBranch (create new)')
     }
-    const repoRoot = await this.resolveRepoRoot('worktreeAdd', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'worktreeAdd', signal)
     const absPath = resolve(repoRoot, rawPath)
     const args = ['worktree', 'add']
     if (hasNew) args.push('-b', options.newBranch as string)
@@ -341,14 +345,14 @@ export class RefsAdminEngine {
    * `git worktree remove [--force] -- <path>`；path 不存在 / 主 worktree / git 拒绝 ⇒
    * git/worktree-failed（stderr 过 sanitizeStderr）。
    * @throws git/bad-request 'force-unacknowledged'、git/worktree-failed、
-   *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/no-repository、git/timeout、git/git-error。0.5.0 提交序列 2：scope 首参。
    */
-  async worktreeRemove(options: WorktreeRemoveOptions, signal?: AbortSignal): Promise<WorktreeRemoveResult> {
+  async worktreeRemove(scope: GitRepoScope, options: WorktreeRemoveOptions, signal?: AbortSignal): Promise<WorktreeRemoveResult> {
     const rawPath = requirePath(options.path, 'worktreeRemove')
     if (options.force === true && options.acknowledged !== true) {
       throw badRequest('force-unacknowledged', 'worktreeRemove with force requires acknowledged=true (destructive confirmation gate)')
     }
-    const repoRoot = await this.resolveRepoRoot('worktreeRemove', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'worktreeRemove', signal)
     const absPath = resolve(repoRoot, rawPath)
     const args = ['worktree', 'remove']
     if (options.force === true) args.push('--force')
@@ -370,16 +374,21 @@ export class RefsAdminEngine {
 
   /** fresh status 扫描（branchSwitch 脏区守卫 + repoRoot；三态 error 就地抛出）。 */
   private scanFresh(
+    scope: GitRepoScope,
     op: string,
     signal?: AbortSignal,
   ): Promise<{ repoRoot: string; snapshot: GitStatusSnapshot }> {
-    return scanFresh(this.status, this.logger, op, signal)
+    return scanFresh(this.status, scope, this.logger, op, signal)
   }
 
-  /** repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒ git/no-repository）。 */
-  private async resolveRepoRoot(op: string, signal?: AbortSignal): Promise<string> {
-    const resolution = await this.workspace.resolve()
-    return resolve(resolution.root, await probeRepoRoot(this.gitRead, resolution.root, op, signal))
+  /**
+   * repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒
+   * git/no-repository）。0.5.0 提交序列 2：探测起点 = scope.workspaceRoot（计划 §3.3
+   * ——resolveRepoRoot 改签 (scope, op, signal)，内部 WorkspaceResolver.resolve() 替换
+   * 删除，构造项同删）。
+   */
+  private async resolveRepoRoot(scope: GitRepoScope, op: string, signal?: AbortSignal): Promise<string> {
+    return resolve(scope.workspaceRoot, await probeRepoRoot(this.gitRead, scope.workspaceRoot, op, signal))
   }
 
   /**

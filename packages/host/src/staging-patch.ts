@@ -22,14 +22,18 @@
  *   二者均落 `git/stage-patch-failed`（details.stderr 携带英文原因文本，过
  *   sanitizeStderr——自有文本无害透传）。apply 非零退出（patch 与 index 不符等）⇒
  *   同码，stderr 原样脱敏进 details。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * stagePatch() 首参改 `scope: GitRepoScope`（signal 保持最后）；resolveRepoRoot 改签
+ * `(scope, op, signal)`，探测起点 = scope.workspaceRoot——内部 WorkspaceResolver 依赖
+ * 删除（构造项同删）。
  */
 
 import { assertGitOk, gitError, sanitizeStderr } from './error-codes.ts'
 import type { GitRunner } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { probeRepoRoot } from './repo-root.ts'
-import type { WorkspaceResolver } from './workspace.ts'
-import type { StagePatchOptions, StagePatchResult } from './types.ts'
+import type { GitRepoScope, StagePatchOptions, StagePatchResult } from './types.ts'
 
 /** staging-patch 引擎构造项（预留 logger 诊断位，MutationEngine 同款）。 */
 export interface StagingPatchEngineOptions {
@@ -55,8 +59,6 @@ export class StagingPatchEngine {
     private readonly gitWrite: GitRunner,
     /** 只读实例（repoRoot 发现 probe——预检走只读，四实例纪律）。 */
     private readonly gitRead: GitRunner,
-    /** 工作区解析（repoRoot 发现；blame.ts resolveRepoRoot 同款 probe）。 */
-    private readonly workspace: WorkspaceResolver,
     options: StagingPatchEngineOptions = {},
   ) {
     this.logger = options.logger
@@ -68,9 +70,10 @@ export class StagingPatchEngine {
    * @returns staged = 应用的 hunk 数。
    * @throws git/bad-request 'invalid-options'（空 path/patch、direction 越界）、
    *   git/stage-patch-failed（二进制/模式 hunk 前置拒绝；apply 失败兜底）、
-   *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/no-repository（details.probed = scope.workspaceRoot）、git/timeout、
+   *   git/git-error。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async stagePatch(options: StagePatchOptions, signal?: AbortSignal): Promise<StagePatchResult> {
+  async stagePatch(scope: GitRepoScope, options: StagePatchOptions, signal?: AbortSignal): Promise<StagePatchResult> {
     const path = requireNonEmpty(options.path, 'path')
     const patch = requireNonEmpty(options.patch, 'patch')
     if (options.direction !== undefined && options.direction !== 'stage' && options.direction !== 'unstage') {
@@ -92,7 +95,7 @@ export class StagingPatchEngine {
         stderr: sanitizeStderr('patch contains a file-mode change hunk (old mode/new mode); partial application is unsupported'),
       })
     }
-    const repoRoot = await this.resolveRepoRoot('stagePatch', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'stagePatch', signal)
     const args = ['apply', '--cached', '--recount', '--whitespace=nowarn']
     if (options.direction === 'unstage') args.push('-R')
     const applied = await this.gitWrite.run(args, {
@@ -115,10 +118,14 @@ export class StagingPatchEngine {
     return { staged: hunks }
   }
 
-  /** repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒ git/no-repository）。 */
-  private async resolveRepoRoot(op: string, signal?: AbortSignal): Promise<string> {
-    const resolution = await this.workspace.resolve()
-    return probeRepoRoot(this.gitRead, resolution.root, op, signal)
+  /**
+   * repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒
+   * git/no-repository）。0.5.0 提交序列 2：探测起点 = scope.workspaceRoot（计划 §3.3
+   * ——resolveRepoRoot 改签 (scope, op, signal)，内部 WorkspaceResolver.resolve() 替换
+   * 删除）。
+   */
+  private async resolveRepoRoot(scope: GitRepoScope, op: string, signal?: AbortSignal): Promise<string> {
+    return probeRepoRoot(this.gitRead, scope.workspaceRoot, op, signal)
   }
 }
 

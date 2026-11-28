@@ -23,6 +23,12 @@
  *   其 afterWrite()→invalidate() 尚未执行」窗口内 fresh 去重到写前在飞扫描的既有竞态
  *   （清表只封住 invalidate 之后那半边）；并显式登记 P2-1 的取舍——调用方 abort 不再
  *   终止在飞扫描的 git 子进程，由 GitRunner fastTimeoutMs 封顶。
+ *   2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ *   current() 首参改 `scope: GitRepoScope`（signal 顺延第二位）：工作区由请求显式
+ *   scope 携带（不变量 2——每请求显式、服务内不隐式猜测），内部 WorkspaceResolver
+ *   依赖删除（scan 起点与缓存键直接消费 scope.workspaceRoot）；「已固定」徽标改
+ *   scope.source 判定（与 overrideConfig 直读在可达路径上等价，scan 内注释登记）。
+ *   缓存仍单条目（Map 化 = 提交序列 3）、invalidate() 仍全局（scope 版失效同批落地）。
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -55,8 +61,7 @@ import { signalOf } from './git-runner.ts'
 import { probeRepoRoot } from './repo-root.ts'
 import { assembleStatus, numstatCounts, parseNumstat, parsePorcelainV1, parsePorcelainV2 } from './status-parser.ts'
 import type { ParsedStatus } from './status-parser.ts'
-import type { WorkspaceResolver } from './workspace.ts'
-import type { GitStatusSnapshot } from './types.ts'
+import type { GitRepoScope, GitStatusSnapshot } from './types.ts'
 
 /** 快照缓存 TTL：任务口径 <2s（§2.3 client 轮询 3s 一档之下）。 */
 export const STATUS_CACHE_TTL_MS = 1_500
@@ -84,7 +89,6 @@ export class StatusEngine {
   constructor(
     /** 只读实例（READONLY_PREFIX + fastTimeoutMs，spec §1.9 status 行）。 */
     private readonly git: GitRunner,
-    private readonly workspace: WorkspaceResolver,
     options: StatusEngineOptions = {},
   ) {
     this.cacheTtlMs = options.cacheTtlMs ?? STATUS_CACHE_TTL_MS
@@ -92,6 +96,11 @@ export class StatusEngine {
 
   /**
    * 当前状态（缓存命中不重扫；同工作区进行中的扫描共享同一 Promise）。
+   * 0.5.0 提交序列 2（计划 §3.3）：首参改 `scope: GitRepoScope`——工作区不再由引擎
+   * 内部的 WorkspaceResolver 进程级解析（每请求显式 scope——不变量 2），扫描与缓存键
+   * 直接消费 `scope.workspaceRoot`（缓存 Map 化在提交序列 3，本步保持单条目形态）。
+   * @param scope 一次仓库操作的会话上下文（sessionId + workspaceRoot；resolution 由
+   *   ScopeResolver/lookup 完成——引擎不再猜目录）。
    * @param signal 调用方取消信号：只取消调用方自己的等待（返回 Promise 以普通 Error
    *   拒绝，gateway 侧按取消折叠——git-runner 同款契约），不取消共享扫描——共享扫描
    *   归引擎自有（见 scan），其余调用方与缓存回填不受任何一方 abort 影响（P2-1）。
@@ -99,15 +108,13 @@ export class StatusEngine {
    *   discard/commit 路由要用此刻的世界，不允许 1.5s 旧照），且不参与在飞去重：并发写
    *   已落盘而其 afterWrite()→invalidate() 尚未执行时，去重会共享到写前在飞扫描、以
    *   写前世界做写守卫路由（评审追加封堵）；在飞登记与缓存回填照常（纪元守卫兜底）。
-   * @throws git/session-workspace-unresolved（工作区本身解析不出——三态之外的输入前提）。
    */
-  async current(signal?: AbortSignal, options?: { fresh?: boolean }): Promise<StatusState> {
-    const resolution = await this.workspace.resolve()
+  async current(scope: GitRepoScope, signal?: AbortSignal, options?: { fresh?: boolean }): Promise<StatusState> {
     const now = Date.now()
     if (
       options?.fresh !== true
       && this.cache !== null
-      && this.cache.workspace === resolution.root
+      && this.cache.workspace === scope.workspaceRoot
       && now - this.cache.at < this.cacheTtlMs
     ) {
       return this.cache.state
@@ -119,28 +126,28 @@ export class StatusEngine {
     // 写）；代价是并发 fresh 各扫一次（只读命令，无正确性影响）。在飞登记照常（后续
     // 普通读取仍可共享 fresh 扫描——普通读取的时新性由 TTL + invalidate 契约约束），
     // 缓存回填照常（纪元守卫防写前迟到完成污染）。
-    const pending = options?.fresh === true ? undefined : this.inFlight.get(resolution.root)
+    const pending = options?.fresh === true ? undefined : this.inFlight.get(scope.workspaceRoot)
     if (pending !== undefined) return this.own(pending, signal)
     const startedEpoch = this.epoch
-    const promise = this.scan(resolution.root).then(
+    const promise = this.scan(scope).then(
       (state) => {
         // 身份判等删除：invalidate 已清空在飞表后，写前扫描的迟到完成不得误删
         // 新一轮扫描的条目（否则并发调用方会漏上去重、重复扫描）。
-        if (this.inFlight.get(resolution.root) === promise) this.inFlight.delete(resolution.root)
+        if (this.inFlight.get(scope.workspaceRoot) === promise) this.inFlight.delete(scope.workspaceRoot)
         // 纪元判等回填：invalidate 之后的完成若属写前扫描（纪元已旧），不得把
         // 写前世界写回 TTL 缓存（P2-2：写后读取看到的必须是写后世界）。
         if (startedEpoch === this.epoch) {
           // 三态都是稳定事实（瞬时域错误在 scan 内抛出、到不了这里），统一进 TTL 缓存。
-          this.cache = { workspace: resolution.root, at: Date.now(), state }
+          this.cache = { workspace: scope.workspaceRoot, at: Date.now(), state }
         }
         return state
       },
       (cause: unknown) => {
-        if (this.inFlight.get(resolution.root) === promise) this.inFlight.delete(resolution.root)
+        if (this.inFlight.get(scope.workspaceRoot) === promise) this.inFlight.delete(scope.workspaceRoot)
         throw cause
       },
     )
-    this.inFlight.set(resolution.root, promise)
+    this.inFlight.set(scope.workspaceRoot, promise)
     return this.own(promise, signal)
   }
 
@@ -193,7 +200,8 @@ export class StatusEngine {
    * 在飞扫描的 git 子进程因此不随任何调用方 abort 终止，由 GitRunner fastTimeoutMs
    * 封顶（刻意取舍：引擎级取消会以非域码错误连坐其余调用方）。
    */
-  private async scan(workspaceRoot: string): Promise<StatusState> {
+  private async scan(scope: GitRepoScope): Promise<StatusState> {
+    const workspaceRoot = scope.workspaceRoot
     const engineSignal = signalOf()
     // 仓库发现：exit 128 + "not a git repository" → null 范式（forge git.ts:99-103）。
     // 共享实现 probeRepoRoot（repo-root.ts）抛 git/no-repository——此处接住折叠回
@@ -245,9 +253,12 @@ export class StatusEngine {
     const snapshot = assembleStatus({
       repoRoot,
       generatedAt: new Date().toISOString(),
-      // 0.4.1 Phase 0：override 钉死态随快照过线（客户端「已固定」徽标——计划 v3 §3.8；
-      // 配置级静态量，构造期定值,不进帧签名）。
-      workspaceOverride: this.workspace.overrideConfig !== '',
+      // 0.4.1 Phase 0：override 钉死态随快照过线（客户端「已固定」徽标——计划 v3 §3.8）。
+      // 0.5.0 提交序列 2：徽标从 Config 直读改为 scope.source 判定——override 非空且
+      // 解析成功 ⇒ ScopeResolver 恒标 'workspace-override'（scope.ts 规则 1），override
+      // 空 ⇒ 来源恒为其余三态，二者在可达路径上等价（override 解析失败在解析层即抛，
+      // 到不了快照装配），WorkspaceResolver 依赖随之删除（c5 收口前不再回引）。
+      workspaceOverride: scope.source === 'workspace-override',
       parsed,
       stagedStats: numstatCounts(parseNumstat(stagedResult.stdout)),
       unstagedStats: numstatCounts(parseNumstat(unstagedResult.stdout)),

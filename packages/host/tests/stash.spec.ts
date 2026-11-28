@@ -19,8 +19,10 @@ import { join } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GitService } from '../src/index.ts'
-import { parseStashList } from '../src/stash.ts'
-import { git, makeGitService, scratchRepo } from './support.ts'
+import { parseStashList, StashEngine } from '../src/stash.ts'
+import { git, makeGitService, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
+import { StatusEngine } from '../src/status.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -278,5 +280,28 @@ describe('stashDrop — danger 闸（[清单 14]）', () => {
     const gone = await rejectionOf(() => service.stashDrop({ index: 0, acknowledged: true }))
     expect(gone.code).toBe('git/stash-not-found')
     expect(gone.details).toEqual({ index: 0 })
+  })
+})
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——写只落 A ──
+describe('stash — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 的 stashPush 只落 A 的 stash 环（B 无 stash）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-stash-twin-', cleanups)
+    await writeFile(join(a, 'seed.txt'), 'dirty in A\n', 'utf8')
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new StashEngine(runners.write, runners.readonly, new StatusEngine(runners.readonly, {}))
+    const result = await engine.stashPush(scopeOf(a), { includeUntracked: false })
+    expect(result.index).toBe(0)
+    expect(git(a, 'stash', 'list')).not.toBe('')
+    expect(git(a, 'status', '--porcelain')).toBe('')
+    expect(git(b, 'stash', 'list')).toBe('')
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
   })
 })

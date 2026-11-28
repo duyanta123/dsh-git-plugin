@@ -18,8 +18,7 @@ import { GraphEngine } from '../src/graph.ts'
 import { DEFAULT_OUTPUT_MAX_BYTES, GitRunner, READONLY_PREFIX } from '../src/git-runner.ts'
 import { DiffEngine } from '../src/diff.ts'
 import { GitService } from '../src/index.ts'
-import { WorkspaceResolver } from '../src/workspace.ts'
-import { git, localSubprocess, makeGitService, scratchRepo } from './support.ts'
+import { git, localSubprocess, makeGitService, scratchRepo, scopeOf, twinRepos } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -31,8 +30,7 @@ async function makeEngine(): Promise<{ engine: GraphEngine; repo: string }> {
   const runner = new GitRunner(localSubprocess(), 'git', {
     timeoutMs: 20_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
   }, READONLY_PREFIX)
-  const workspace = new WorkspaceResolver(repo)
-  return { engine: new GraphEngine(runner, workspace, new DiffEngine(runner, workspace)), repo }
+  return { engine: new GraphEngine(runner, new DiffEngine(runner)), repo }
 }
 
 function makeService(workspaceOverride: string): InstanceType<typeof GitService> {
@@ -72,7 +70,7 @@ describe('compareBranches — 对称差（[清单 36]）', () => {
     git(repo, 'checkout', '-q', 'main')
     const mainOid = commitFile(repo, 'main.txt', 'main\n', 'main work')
 
-    const result = await engine.compareBranches({ base: 'main', compare: 'feature' })
+    const result = await engine.compareBranches(scopeOf(repo), { base: 'main', compare: 'feature' })
     expect(result.base).toBe('main')
     expect(result.compare).toBe('feature')
     expect(result.aheadCount).toBe(1)
@@ -96,7 +94,7 @@ describe('compareBranches — 对称差（[清单 36]）', () => {
   it('同分支对比：双列空、mergeBase = 自身 oid', async () => {
     const { engine, repo } = await makeEngine()
     const oid = commitFile(repo, 'f.txt', 'x\n', 'only commit')
-    const result = await engine.compareBranches({ base: 'main', compare: 'main' })
+    const result = await engine.compareBranches(scopeOf(repo), { base: 'main', compare: 'main' })
     expect(result.aheadCount).toBe(0)
     expect(result.behindCount).toBe(0)
     expect(result.ahead).toEqual([])
@@ -110,7 +108,7 @@ describe('compareBranches — 对称差（[清单 36]）', () => {
     git(repo, 'checkout', '-qb', 'feature')
     const c1 = commitFile(repo, 'g.txt', '1\n', 'feature 1')
     const c2 = commitFile(repo, 'h.txt', '2\n', 'feature 2')
-    const result = await engine.compareBranches({ base: 'main', compare: 'feature' })
+    const result = await engine.compareBranches(scopeOf(repo), { base: 'main', compare: 'feature' })
     expect(result.aheadCount).toBe(2)
     expect(result.behindCount).toBe(0)
     expect(result.ahead.map((commit) => commit.oid)).toEqual([c2, c1])
@@ -124,7 +122,7 @@ describe('compareBranches — 对称差（[清单 36]）', () => {
     git(repo, 'checkout', '-qb', 'feature')
     const featureOid = commitFile(repo, 'feature.txt', 'feature\n', 'feature work')
     // base 是 feature 的祖先：ahead = {feature}，behind = {}（base 自身可达于 compare，不计数）。
-    const byOid = await engine.compareBranches({ base, compare: featureOid })
+    const byOid = await engine.compareBranches(scopeOf(repo), { base, compare: featureOid })
     expect(byOid.aheadCount).toBe(1)
     expect(byOid.behindCount).toBe(0)
     expect(byOid.ahead[0]!.oid).toBe(featureOid)
@@ -135,20 +133,20 @@ describe('compareBranches — 对称差（[清单 36]）', () => {
   it('未知 ref ⇒ unknown-revision（details 带原词与 op）', async () => {
     const { engine, repo } = await makeEngine()
     commitFile(repo, 'f.txt', 'seed\n', 'seed')
-    const badBase = await rejectionOf(() => engine.compareBranches({ base: 'no-such-branch', compare: 'main' }))
+    const badBase = await rejectionOf(() => engine.compareBranches(scopeOf(repo), { base: 'no-such-branch', compare: 'main' }))
     expect(badBase.code).toBe('git/unknown-revision')
     expect(badBase.details).toEqual({ op: 'compareBranches', revision: 'no-such-branch' })
-    const badCompare = await rejectionOf(() => engine.compareBranches({ base: 'main', compare: 'no-such-tag' }))
+    const badCompare = await rejectionOf(() => engine.compareBranches(scopeOf(repo), { base: 'main', compare: 'no-such-tag' }))
     expect(badCompare.code).toBe('git/unknown-revision')
     expect(badCompare.details.revision).toBe('no-such-tag')
   })
 
   it('空 base / compare ⇒ bad-request invalid-options', async () => {
-    const { engine } = await makeEngine()
-    const emptyBase = await rejectionOf(() => engine.compareBranches({ base: '', compare: 'main' }))
+    const { engine, repo } = await makeEngine()
+    const emptyBase = await rejectionOf(() => engine.compareBranches(scopeOf(repo), { base: '', compare: 'main' }))
     expect(emptyBase.code).toBe('git/bad-request')
     expect(emptyBase.details.reason).toBe('invalid-options')
-    const emptyCompare = await rejectionOf(() => engine.compareBranches({ base: 'main', compare: '' }))
+    const emptyCompare = await rejectionOf(() => engine.compareBranches(scopeOf(repo), { base: 'main', compare: '' }))
     expect(emptyCompare.details.reason).toBe('invalid-options')
   })
 
@@ -163,5 +161,29 @@ describe('compareBranches — 对称差（[清单 36]）', () => {
     expect(viaService.aheadCount).toBe(1)
     expect(viaService.behindCount).toBe(0)
     expect(viaService.ahead[0]!.subject).toBe('feature 1')
+  })
+})
+
+// 0.5.0 提交序列 2（计划 §7.1）：双仓同 oid——读只落 A。两仓 HEAD 逐字节同 oid
+//（twinRepos 钉死身份/日期/内容），base=HEAD、compare=不存在的独有分支：世界必须
+// 恒来自 scope 指向的仓库。
+describe('compareBranches — 双仓同 oid（scope 隔离）', () => {
+  it('双仓同 oid：scope B 的 compare 只读 B 仓（A 仓独有分支不串世界）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-cmp-twin-', cleanups)
+    // A 仓建独有分支 feature-in-a（多一提交）；B 仓保持单提交。
+    git(a, 'checkout', '-qb', 'feature-in-a')
+    writeFileSync(join(a, 'seed.txt'), 'a-side\n', 'utf8')
+    git(a, 'add', 'seed.txt')
+    git(a, 'commit', '-qm', 'a side commit')
+    const { engine } = await makeEngine()
+    // scope B：base=共同 HEAD、compare=A 独有分支 ⇒ unknown-revision（B 世界查无此分支）。
+    const rejection = await rejectionOf(() => engine.compareBranches(scopeOf(b), { base: 'main', compare: 'feature-in-a' }))
+    expect(rejection.code).toBe('git/unknown-revision')
+    // scope A：同一调用成功（A 世界有该分支）。
+    const worldA = await engine.compareBranches(scopeOf(a), { base: 'main', compare: 'feature-in-a' })
+    expect(worldA.aheadCount).toBe(1)
+    expect(worldA.ahead[0]!.subject).toBe('a side commit')
+    // B 仓从未被动过。
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
   })
 })

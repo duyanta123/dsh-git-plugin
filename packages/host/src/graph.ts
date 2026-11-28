@@ -54,6 +54,12 @@
  *   - `compareBranches(options)`（[清单 36]）：revListCounts（rev-count.ts 提共享）
  *     双向计数 + log 两列（base..compare = ahead / compare..base = behind）+
  *     merge-base；计数与列表长度互检。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * 四个公有方法（log/refs/getCommitDetail/compareBranches）首参改 `scope: GitRepoScope`
+ * （signal 保持最后）；私有 resolveRepoRoot 改签 `(scope, op, signal)`，探测起点 =
+ * scope.workspaceRoot，内部 WorkspaceResolver 依赖删除（构造项同删）；getCommitDetail
+ * 的 commitDiff 透传同一 scope（图详情与底层 diff 读同一会话仓库）。
  */
 
 import { resolve } from 'node:path'
@@ -63,9 +69,8 @@ import type { GitRunner } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { probeRepoRoot } from './repo-root.ts'
 import type { DiffEngine } from './diff.ts'
-import type { WorkspaceResolver } from './workspace.ts'
 import type {
-  BranchCompareResult, CommitDetail, CommitInfo, CompareOptions, LogOptions, LogPage,
+  BranchCompareResult, CommitDetail, CommitInfo, CompareOptions, GitRepoScope, LogOptions, LogPage,
   RefInfo, RefType, RefsSnapshot, ShowOptions,
 } from './types.ts'
 
@@ -217,7 +222,6 @@ export class GraphEngine {
 
   constructor(
     private readonly git: GitRunner,
-    private readonly workspace: WorkspaceResolver,
     private readonly diff: DiffEngine,
     options: GraphEngineOptions = {},
   ) {
@@ -234,14 +238,15 @@ export class GraphEngine {
    * 单 path 合法，违反 ⇒ bad-request 'follow-without-path' 零命令）/ `-- <path>` /
    * `<ref>` 起点。`LOG_PRETTY_FORMAT` 与钳制零改动复用；`skip`+过滤组合的分页语义
    * 与 v1 相同（--skip 由 git 在过滤结果上滑动，over-fetch limit+1 不变）。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
+   * @throws git/no-repository（details.probed = scope.workspaceRoot）、git/timeout、
    *   git/bad-request（'follow-without-path'）、git/unknown-revision（ref 不可解析）、
    *   git/git-error（记录解析契约破坏 / git 失败兜底）。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async log(options: LogOptions, signal?: AbortSignal): Promise<LogPage> {
+  async log(scope: GitRepoScope, options: LogOptions, signal?: AbortSignal): Promise<LogPage> {
     const limit = normalizeLogLimit(options.limit, this.logDefaultLimit, this.logMaxLimit)
     const skip = normalizeLogSkip(options.skip)
-    const repoRoot = await this.resolveRepoRoot('log', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'log', signal)
     // 过滤参数组装（§4.5）：空串/null 一律按缺省（不进命令）。
     const path = typeof options.path === 'string' && options.path !== '' ? options.path : null
     const ref = typeof options.ref === 'string' && options.ref !== '' ? options.ref : null
@@ -289,11 +294,12 @@ export class GraphEngine {
    * head 判定：symbolic-ref exit 0 → 分支短名；exit ≠ 0（--quiet 下 detached 的
    * exit 1）→ detached。rev-parse exit 0 → oid；exit 128 + unborn 消息 → unborn
    * （unborn 时 symbolic-ref 仍成功——HEAD 指向尚未诞生的分支引用）；其余 → git-error。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
+   * @throws git/no-repository（details.probed = scope.workspaceRoot）、git/timeout、
    *   git/git-error（记录解析契约破坏 / rev-parse 非 unborn 失败兜底）。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async refs(signal?: AbortSignal): Promise<RefsSnapshot> {
-    const repoRoot = await this.resolveRepoRoot('refs', signal)
+  async refs(scope: GitRepoScope, signal?: AbortSignal): Promise<RefsSnapshot> {
+    const repoRoot = await this.resolveRepoRoot(scope, 'refs', signal)
     const active = signalOf(signal)
     const [refsResult, symbolicResult, headResult] = await Promise.all([
       this.git.run(
@@ -334,12 +340,14 @@ export class GraphEngine {
    * 后按 peeled oid 过滤——annotated tag 已在解析时落到 RefInfo.oid，直接相等匹配）。
    * @param options.oid 全 oid（或 rev-list 可解析的修订；无效修订 → git 128
    *   bad revision → git/git-error）。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
+   * @throws git/no-repository（details.probed = scope.workspaceRoot）、git/timeout、
    *   git/git-error（修订无效 / 记录契约破坏 / patch 预算外的命令失败——patch 失败
    *   在 DiffEngine 内降级 patch:null 不炸整体）。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）；commitDiff 透传同一 scope——
+   * 图详情与底层 diff 读同一会话仓库（不变量 4：读、写、流同一 scope）。
    */
-  async getCommitDetail(options: ShowOptions, signal?: AbortSignal): Promise<CommitDetail> {
-    const repoRoot = await this.resolveRepoRoot('getCommitDetail', signal)
+  async getCommitDetail(scope: GitRepoScope, options: ShowOptions, signal?: AbortSignal): Promise<CommitDetail> {
+    const repoRoot = await this.resolveRepoRoot(scope, 'getCommitDetail', signal)
     const active = signalOf(signal)
     const [metaResult, refsResult, diffResult] = await Promise.all([
       this.git.run(['log', '-1', `--pretty=format:${LOG_PRETTY_FORMAT}`, options.oid], {
@@ -349,7 +357,7 @@ export class GraphEngine {
         ['for-each-ref', `--format=${REF_PRETTY_FORMAT}`, 'refs/heads', 'refs/remotes', 'refs/tags'],
         { cwd: repoRoot, op: 'getCommitDetail(for-each-ref)', signal: active },
       ),
-      this.diff.commitDiff(options.oid, options.path, signal),
+      this.diff.commitDiff(scope, options.oid, options.path, signal),
     ])
     assertGitOk(metaResult, 'getCommitDetail(log -1)')
     const commits = parseLogCommits(metaResult.stdout)
@@ -371,13 +379,14 @@ export class GraphEngine {
    * LOG_PRETTY_FORMAT 复用）+ merge-base。计数与列表长度互检（rev-list 与 log
    * 的语义应恒等——不一致 = 契约破坏要响）。
    * @throws git/bad-request（'invalid-options'）、git/unknown-revision（base/compare
-   *   不可解析）、git/no-repository、git/session-workspace-unresolved、git/timeout、
-   *   git/git-error（rev-list 失败 / 计数列表互检不一致 / merge-base 失败兜底）。
+   *   不可解析）、git/no-repository（details.probed = scope.workspaceRoot）、
+   *   git/timeout、git/git-error（rev-list 失败 / 计数列表互检不一致 / merge-base
+   *   失败兜底）。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async compareBranches(options: CompareOptions, signal?: AbortSignal): Promise<BranchCompareResult> {
+  async compareBranches(scope: GitRepoScope, options: CompareOptions, signal?: AbortSignal): Promise<BranchCompareResult> {
     const base = requireRevision(options.base, 'compareBranches', 'base')
     const compare = requireRevision(options.compare, 'compareBranches', 'compare')
-    const repoRoot = await this.resolveRepoRoot('compareBranches', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'compareBranches', signal)
     const active = signalOf(signal)
     await this.requireRevisionResolvable(repoRoot, 'compareBranches', base, active)
     await this.requireRevisionResolvable(repoRoot, 'compareBranches', compare, active)
@@ -441,10 +450,11 @@ export class GraphEngine {
   /**
    * repo 发现（dsh forge git.ts:99-103 范式，diff.ts/status.ts 同款再应用）：
    * exit 128 + "not a git repository" ⇒ git/no-repository（details.probed = 工作区）。
+   * 0.5.0 提交序列 2：探测起点 = scope.workspaceRoot（计划 §3.3——resolveRepoRoot
+   * 改签 (scope, op, signal)，内部 WorkspaceResolver.resolve() 替换删除）。
    */
-  private async resolveRepoRoot(op: string, signal?: AbortSignal): Promise<string> {
-    const resolution = await this.workspace.resolve()
-    return resolve(resolution.root, await probeRepoRoot(this.git, resolution.root, op, signal))
+  private async resolveRepoRoot(scope: GitRepoScope, op: string, signal?: AbortSignal): Promise<string> {
+    return resolve(scope.workspaceRoot, await probeRepoRoot(this.git, scope.workspaceRoot, op, signal))
   }
 }
 

@@ -14,7 +14,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,9 +24,8 @@ import { AdminRepoEngine } from '../src/admin-repo.ts'
 import { GitService } from '../src/index.ts'
 import { createGitRunners } from '../src/git-runner.ts'
 import type { SubprocessFace } from '../src/git-runner.ts'
-import { WorkspaceResolver } from '../src/workspace.ts'
 import type { GitStatusFrame } from '../src/types.ts'
-import { git, makeGitService, scratchDir, scratchRepo } from './support.ts'
+import { git, localSubprocess, makeGitService, scratchDir, scratchRepo, scopeOf } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -231,12 +230,14 @@ describe('initRepository — stderr 脱敏契约（评审修复回归）', () =>
     }
   }
 
-  function makeScriptedEngine(face: SubprocessFace, workspace: string): AdminRepoEngine {
+  function makeScriptedEngine(face: SubprocessFace, _workspace: string): AdminRepoEngine {
     const runners = createGitRunners(face, {
       gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
       outputMaxBytes: 1_048_576,
     })
-    return new AdminRepoEngine(runners.write, runners.readonly, new WorkspaceResolver(workspace))
+    // 0.5.0 序列 2：AdminRepoEngine 无 WorkspaceResolver 依赖——目录由调用点
+    // scopeOf(workspace) 显式携带（initRepository 的首参）。
+    return new AdminRepoEngine(runners.write, runners.readonly)
   }
 
   it('git init 失败：message 内嵌 stderr 过 sanitizeStderr（凭证形明文不落 message）', async () => {
@@ -245,7 +246,7 @@ describe('initRepository — stderr 脱敏契约（评审修复回归）', () =>
       revParse: [{ exitCode: 128, stderr: 'fatal: not a git repository (or any of the parent directories): .git' }],
       init: { exitCode: 1, stderr: 'fatal: cannot set token=ghp_supersecretvalue for ownership' },
     }), dir)
-    const cause = await engine.initRepository().then(
+    const cause = await engine.initRepository(scopeOf(dir)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -267,7 +268,7 @@ describe('initRepository — stderr 脱敏契约（评审修复回归）', () =>
       init: { exitCode: 0 },
       symbolicRef: { exitCode: 1, stderr: 'error: api_key=AIzaSyBadsf9ExampleKey123 refused' },
     }), dir)
-    const cause = await engine.initRepository().then(
+    const cause = await engine.initRepository(scopeOf(dir)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -278,5 +279,28 @@ describe('initRepository — stderr 脱敏契约（评审修复回归）', () =>
     expect(details.stderr).toContain('api_key=***')
     expect(details.stderr).not.toContain('AIzaSyBadsf9ExampleKey123')
     expect(details.op).toBe('initRepository(symbolic-ref)')
+  })
+})
+
+// 0.5.0 提交序列 2（计划 §7.1）：双仓「写只落 A」。initRepository 的写目标 =
+// scope.workspaceRoot——两个同内容（init 前 unborn 等价世界）目录，scopeOf(dirA)
+// init 后 dirB 必须零接触（无 .git）。
+describe('initRepository — 双仓写只落 A（scope 隔离）', () => {
+  it('双仓同内容：scope A 的 init 只落 A 目录（B 目录零接触）', async () => {
+    const dirA = await scratchDir('dshgit-admin-twin-a-', cleanups)
+    const dirB = await scratchDir('dshgit-admin-twin-b-', cleanups)
+    writeFileSync(join(dirA, 'seed.txt'), 'twin\n', 'utf8')
+    writeFileSync(join(dirB, 'seed.txt'), 'twin\n', 'utf8')
+    const face = localSubprocess()
+    const runners = createGitRunners(face, {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: 1_048_576,
+    })
+    const engine = new AdminRepoEngine(runners.write, runners.readonly)
+    const result = await engine.initRepository(scopeOf(dirA))
+    expect(norm(result.repoRoot)).toBe(norm(dirA))
+    // world：A 已 init（HEAD 符号引用在）；B 无 .git（init 从不越过 scope）。
+    expect(existsSync(join(dirA, '.git'))).toBe(true)
+    expect(existsSync(join(dirB, '.git'))).toBe(false)
   })
 })

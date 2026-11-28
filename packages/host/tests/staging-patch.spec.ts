@@ -18,7 +18,9 @@ import { join } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GitService } from '../src/index.ts'
-import { git, makeGitService, scratchRepo } from './support.ts'
+import { git, makeGitService, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
+import { StagingPatchEngine } from '../src/staging-patch.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -330,5 +332,33 @@ describe('stagePatch — CRLF 与中文路径夹具（方案 §5.10 必测）', 
     expect(result.staged).toBe(1)
     expect(worldStagedPaths(repo)).toEqual(['docs/中文 说明.md'])
     expect(worldIndexBlob(repo, 'docs/中文 说明.md')).toBe('第一行\n改过的第二行\n')
+  })
+})
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——写只落 A ──
+describe('stagePatch — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 的 stagePatch 只落 A 的 index（B 零接触）', async () => {
+    const { a, b } = await twinRepos('dshgit-sp-twin-', cleanups)
+    const patch = [
+      'diff --git a/seed.txt b/seed.txt',
+      '--- a/seed.txt',
+      '+++ b/seed.txt',
+      '@@ -1 +1,2 @@',
+      ' twin',
+      '+added in A',
+    ].join('\n') + '\n'
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new StagingPatchEngine(runners.write, runners.readonly)
+    const result = await engine.stagePatch(scopeOf(a), { path: 'seed.txt', patch, direction: 'stage' })
+    expect(result.staged).toBe(1)
+    expect(git(a, 'diff', '--cached')).toContain('+added in A')
+    expect(git(b, 'diff', '--cached')).toBe('')
   })
 })

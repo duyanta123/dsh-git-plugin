@@ -20,7 +20,10 @@ import { join } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GitService } from '../src/index.ts'
-import { git, makeGitService, scratchRepo } from './support.ts'
+import { git, makeGitService, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
+import { StatusEngine } from '../src/status.ts'
+import { TimeTravelEngine } from '../src/time-travel.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -345,5 +348,32 @@ describe('time-travel — 守卫', () => {
     const detached = await rejectionOf(() => service.cherryPick({ oid: head, acknowledged: true, baseRevision: head }))
     expect(detached.code).toBe('git/no-branch')
     expect(detached.details.state).toBe('detached')
+  })
+})
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——写只落 A ──
+describe('timeTravel — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 的 revert 只回退 A 的 HEAD（B 不动）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-tt-twin-', cleanups)
+    await writeFile(join(a, 'extra.txt'), 'extra\n', 'utf8')
+    git(a, 'add', '.')
+    git(a, 'commit', '-qm', 'a extra')
+    const aExtra = git(a, 'rev-parse', 'HEAD').trim()
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new TimeTravelEngine(runners.write, runners.readonly, new StatusEngine(runners.readonly, {}))
+    const result = await engine.revert(scopeOf(a), { oid: aExtra, acknowledged: true, baseRevision: aExtra })
+    expect(result.op).toBe('revert')
+    // revert 语义 = 撤销提交（HEAD 是新的 revert commit，parent[0] = 被撤销的 aExtra）。
+    expect(git(a, 'rev-parse', 'HEAD').trim()).toBe(result.newOid!)
+    expect(git(a, 'rev-parse', 'HEAD~1').trim()).toBe(aExtra)
+    expect(existsSync(join(a, 'extra.txt'))).toBe(false)
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
   })
 })

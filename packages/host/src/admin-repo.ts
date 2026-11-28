@@ -21,6 +21,10 @@
  * fastTimeoutMs，refs-admin 变更类同款）；预检/回读走 **readonly** runner。
  * 解析器自研（零来源代码搬运——对照仅 refs-admin.ts 的编排骨架纪律：先预检再变更
  * 后回读）。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * initRepository() 首参改 `scope: GitRepoScope`（signal 保持最后）：init 目标目录 =
+ * scope.workspaceRoot——内部 WorkspaceResolver 依赖删除（构造项同删）。
  */
 
 import { resolve } from 'node:path'
@@ -28,8 +32,7 @@ import { gitError, sanitizeStderr } from './error-codes.ts'
 import type { GitRunner } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { isNotARepositoryProbe } from './repo-root.ts'
-import type { WorkspaceResolver } from './workspace.ts'
-import type { InitResult } from './types.ts'
+import type { GitRepoScope, InitResult } from './types.ts'
 
 /** admin-repo 引擎构造项（预留 logger 诊断位，MutationEngine 同款）。 */
 export interface AdminRepoEngineOptions {
@@ -45,8 +48,6 @@ export class AdminRepoEngine {
     private readonly gitWrite: GitRunner,
     /** 只读实例（rev-parse 预检/回读 + symbolic-ref 分支回读）。 */
     private readonly gitRead: GitRunner,
-    /** 工作区解析（init 目标目录 = 工作区根；解析失败 ⇒ git/session-workspace-unresolved 原样穿透）。 */
-    private readonly workspace: WorkspaceResolver,
     options: AdminRepoEngineOptions = {},
   ) {
     this.logger = options.logger
@@ -55,13 +56,12 @@ export class AdminRepoEngine {
   /**
    * 非仓库目录初始化（[清单 8]）：预检（非仓库态复核）→ `git init` → 回读
    * repoRoot/branch。
-   * @throws git/init-failed（已是仓库 / git init 失败）、git/session-workspace-unresolved、
-   *   git/no-repository（init 后 rev-parse 反常失败 = 契约破坏）、git/timeout、
-   *   git/git-error。
+   * @throws git/init-failed（已是仓库 / git init 失败）、git/no-repository（init 后
+   *   rev-parse 反常失败 = 契约破坏）、git/timeout、git/git-error。
+   *   0.5.0 提交序列 2：scope 首参（计划 §3.3）——init 目标目录 = scope.workspaceRoot。
    */
-  async initRepository(signal?: AbortSignal): Promise<InitResult> {
-    const resolution = await this.workspace.resolve()
-    const root = resolution.root
+  async initRepository(scope: GitRepoScope, signal?: AbortSignal): Promise<InitResult> {
+    const root = scope.workspaceRoot
     // 前置复核：非仓库态（§6.5 括注）。exit 128 + not a git repository = 预期放行；
     // exit 0 = 已是仓库（或位于仓库之内）⇒ init-failed；其余失败如实穿透。
     const probe = await this.gitRead.run(['rev-parse', '--show-toplevel'], {

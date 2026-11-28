@@ -34,6 +34,11 @@
  *   输入 = staged+未提交 diff（双 scope 归并去重）+ 最近提交（10 条）+ [清单 70]
  *   合并策略约定段（只读检测：PR 模板 / CONTRIBUTING / `git config` merge·pull 相
  *   关项——缺失即省略，零方法零码）。purpose 省略口径不变。
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * generate/generatePrDescription 首参改 `scope: GitRepoScope`（signal 保持最后）：
+ * 工作区由请求 scope 携带（内部 WorkspaceResolver 依赖删除，构造项同删）；staged/
+ * worktree diff 与本引擎读同一 scope（不变量 4）。路由捕获（capturedRoute）的单值
+ * 形态不变——按 sessionId 分片在提交序列 6（automation/后台写者批次）落地。
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -84,8 +89,7 @@ import type { GitRunner } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { currentBranchShortName } from './op-guards.ts'
 import { isNotARepositoryProbe } from './repo-root.ts'
-import type { WorkspaceResolver } from './workspace.ts'
-import type { GeneratedCommitMessage, PrDescription } from './types.ts'
+import type { GeneratedCommitMessage, GitRepoScope, PrDescription } from './types.ts'
 
 // 本模块 user 消息的来源身份（MessageSourceMap 可合并扩展面；session-title-llm
 // index.ts:19-23 同形态——'dsh-plugin-git-message-gen' 随消息过线供回放归因）。
@@ -596,7 +600,6 @@ export class MessageGenEngine {
     /** 只读实例（nothing-staged 守卫 / 分支查询——fastTimeoutMs）。 */
     private readonly gitRead: GitRunner,
     private readonly diffEngine: DiffEngine,
-    private readonly workspace: WorkspaceResolver,
     /** 宿主 ctx.llm 结构切片；undefined = llm 服务缺席（git/llm-failed call）。 */
     private readonly llm: GitLlmFace | undefined,
     /** 宿主上下文面；提供时注册 session/event 路由捕获（监听随宿主 fiber 清理）。 */
@@ -636,10 +639,12 @@ export class MessageGenEngine {
    *   git/llm-failed {stage:'trim'|'call'|'parse'}、git/timeout、
    *   git/git-error（diff listing 失败兜底）。
    */
-  async generate(signal?: AbortSignal): Promise<GeneratedCommitMessage> {
+  async generate(scope: GitRepoScope, signal?: AbortSignal): Promise<GeneratedCommitMessage> {
     const active = signalOf(signal)
     const startedAt = Date.now()
-    const { root } = await this.workspace.resolve()
+    // 0.5.0 提交序列 2（计划 §3.3）：工作区由请求 scope 携带（WorkspaceResolver 依赖
+    // 删除——构造项同删）；staged diff 与本引擎读同一 scope（不变量 4）。
+    const root = scope.workspaceRoot
 
     // 前置守卫：无 staged ⇒ git/nothing-staged（镜像 commit.ts 守卫 2；unborn
     // 仓库同命令可用——本机实测，diff --cached 对空树隐式比较）。exit 128 + 非
@@ -660,7 +665,7 @@ export class MessageGenEngine {
     }
 
     const branch = await this.currentBranch(root, active)
-    const diff = await this.diffEngine.diff('staged', null, active)
+    const diff = await this.diffEngine.diff(scope, 'staged', null, active)
     const prompt = buildCommitMessagePrompt(branch, diff.files)
     const raw = await this.dispatch(prompt.system, prompt.input, 'generateCommitMessage', active)
     const validation = validateCommitMessage(raw)
@@ -696,15 +701,16 @@ export class MessageGenEngine {
    *   git/session-workspace-unresolved、git/llm-route-unresolved、
    *   git/llm-failed {stage:'trim'|'call'|'parse'}、git/timeout、git/git-error。
    */
-  async generatePrDescription(signal?: AbortSignal): Promise<PrDescription> {
+  async generatePrDescription(scope: GitRepoScope, signal?: AbortSignal): Promise<PrDescription> {
     const active = signalOf(signal)
     const startedAt = Date.now()
-    const { root } = await this.workspace.resolve()
+    // 0.5.0 提交序列 2：同 generate——root = scope.workspaceRoot。
+    const root = scope.workspaceRoot
 
     const branch = await this.currentBranch(root, active)
     const recent = await this.recentCommits(root, active)
-    const stagedDiff = await this.diffEngine.diff('staged', null, active)
-    const unstagedDiff = await this.diffEngine.diff('worktree', null, active)
+    const stagedDiff = await this.diffEngine.diff(scope, 'staged', null, active)
+    const unstagedDiff = await this.diffEngine.diff(scope, 'worktree', null, active)
     // 双 scope 归并去重：staged 优先（同 path 的 staged patch 更贴近"将进 PR"的面），
     // worktree 侧只补 staged 未含的 path。
     const stagedPaths = new Set(stagedDiff.files.map((file) => file.path))

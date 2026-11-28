@@ -18,14 +18,18 @@
  *
  * 解析器自研（零来源代码搬运；对照仅 `git submodule status` 文档行形与本机实测）。
  * 不探 submodule 内部工作区脏净（status 只比较 commit；[61] 只列不递归）。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * submoduleStatus() 首参改 `scope: GitRepoScope`（signal 保持最后）；resolveRepoRoot
+ * 改签 (scope, op, signal)，探测起点 = scope.workspaceRoot——内部 WorkspaceResolver
+ * 依赖删除（构造项同删）。
  */
 
 import { assertGitOk } from './error-codes.ts'
 import type { GitRunner } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { probeRepoRoot } from './repo-root.ts'
-import type { WorkspaceResolver } from './workspace.ts'
-import type { SubmoduleEntry, SubmoduleStatusResult } from './types.ts'
+import type { GitRepoScope, SubmoduleEntry, SubmoduleStatusResult } from './types.ts'
 
 /** submodule 引擎构造项（预留 logger 诊断位，MutationEngine 同款）。 */
 export interface SubmoduleEngineOptions {
@@ -108,8 +112,6 @@ export class SubmoduleEngine {
   constructor(
     /** 只读实例（status 双读 + repo 发现）。 */
     private readonly gitRead: GitRunner,
-    /** 工作区解析（repoRoot 发现；graph.ts resolveRepoRoot 同款 probe）。 */
-    private readonly workspace: WorkspaceResolver,
     options: SubmoduleEngineOptions = {},
   ) {
     this.logger = options.logger
@@ -118,11 +120,12 @@ export class SubmoduleEngine {
   /**
    * submodule 状态列表（[清单 61] 只读，只列不递归）：`git submodule status` 与
    * `--cached` 双读归并。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
-   *   git/git-error（行解析契约破坏 / 命令失败兜底）。
+   * @throws git/no-repository（details.probed = scope.workspaceRoot）、git/timeout、
+   *   git/git-error（行解析契约破坏 / 命令失败兜底）。0.5.0 提交序列 2：scope 首参
+   * （计划 §3.3）。
    */
-  async submoduleStatus(signal?: AbortSignal): Promise<SubmoduleStatusResult> {
-    const repoRoot = await this.resolveRepoRoot('submoduleStatus', signal)
+  async submoduleStatus(scope: GitRepoScope, signal?: AbortSignal): Promise<SubmoduleStatusResult> {
+    const repoRoot = await this.resolveRepoRoot(scope, 'submoduleStatus', signal)
     const checkedOut = await this.gitRead.run(['submodule', 'status'], {
       cwd: repoRoot, op: 'submoduleStatus(git submodule status)', signal: signalOf(signal),
     })
@@ -136,10 +139,14 @@ export class SubmoduleEngine {
     return { submodules: entries }
   }
 
-  /** repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒ git/no-repository）。 */
-  private async resolveRepoRoot(op: string, signal?: AbortSignal): Promise<string> {
-    const resolution = await this.workspace.resolve()
-    return probeRepoRoot(this.gitRead, resolution.root, op, signal)
+  /**
+   * repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒
+   * git/no-repository）。0.5.0 提交序列 2：探测起点 = scope.workspaceRoot（计划 §3.3
+   * ——resolveRepoRoot 改签 (scope, op, signal)，内部 WorkspaceResolver.resolve() 替换
+   * 删除，构造项同删）。
+   */
+  private async resolveRepoRoot(scope: GitRepoScope, op: string, signal?: AbortSignal): Promise<string> {
+    return probeRepoRoot(this.gitRead, scope.workspaceRoot, op, signal)
   }
 }
 

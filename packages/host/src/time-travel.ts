@@ -33,6 +33,11 @@
  * abortOperation（v3 批次一 §3.3 扩展）：探测面 += MERGE_HEAD（`git merge --abort`）
  * 与 .git/rebase-merge / .git/rebase-apply（`git rebase --abort`）——消费共享
  * detectOperation，命令名与 op 词汇恒同形；无中间态仍幂等空成功（零命令）。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * 四个公有方法（cherryPick/revert/reset/abortOperation）首参改 `scope: GitRepoScope`
+ * （signal 保持最后）；runGuards/scanFresh 的 fresh 扫描同签（守卫世界读取与执行
+ * 同一 scope，不变量 4）。
  */
 
 import { assertGitOk, gitError, gitRunError } from './error-codes.ts'
@@ -43,7 +48,7 @@ import type { StatusEngine } from './status.ts'
 import { detectOperation } from './conflicts.ts'
 import { readHeadAfterOperation, throwOpFailure } from './op-guards.ts'
 import type {
-  AbortOperationResult, CherryPickOptions, RevertOptions, ResetOptions,
+  AbortOperationResult, CherryPickOptions, GitRepoScope, RevertOptions, ResetOptions,
   TimeTravelResult,
 } from './types.ts'
 import type { GitStatusSnapshot } from './types.ts'
@@ -75,10 +80,10 @@ export class TimeTravelEngine {
    * 冲突 ⇒ git/merge-conflict（仓库留中间态，abortOperation 治愈）。
    * @throws git/bad-request、git/operation-in-progress、git/no-branch、
    *   git/unknown-revision、git/merge-conflict、git/no-repository、
-   *   git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/timeout、git/git-error。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async cherryPick(options: CherryPickOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
-    const { repoRoot, oldOid } = await this.runGuards(options.acknowledged, options.baseRevision, 'cherryPick', signal)
+  async cherryPick(scope: GitRepoScope, options: CherryPickOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
+    const { repoRoot, oldOid } = await this.runGuards(scope, options.acknowledged, options.baseRevision, 'cherryPick', signal)
     const oid = await this.requireRevision(repoRoot, 'cherryPick', options.oid, signal)
     const result = await this.gitWrite.run(['cherry-pick', oid], {
       cwd: repoRoot, op: 'cherryPick(git cherry-pick)', signal: signalOf(signal),
@@ -97,8 +102,8 @@ export class TimeTravelEngine {
    * CONFLICT）⇒ git/git-error（方案 §4.3 指认）。
    * @throws 同 cherryPick。
    */
-  async revert(options: RevertOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
-    const { repoRoot, oldOid } = await this.runGuards(options.acknowledged, options.baseRevision, 'revert', signal)
+  async revert(scope: GitRepoScope, options: RevertOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
+    const { repoRoot, oldOid } = await this.runGuards(scope, options.acknowledged, options.baseRevision, 'revert', signal)
     const oid = await this.requireRevision(repoRoot, 'revert', options.oid, signal)
     const result = await this.gitWrite.run(['revert', '--no-edit', oid], {
       cwd: repoRoot, op: 'revert(git revert)', signal: signalOf(signal),
@@ -117,11 +122,11 @@ export class TimeTravelEngine {
    * `git reset --<kind> <target|HEAD>`（target 经 rev-parse 预检，`-` 开头的注入词
    * 无法通过预检）。
    * @throws git/bad-request、git/operation-in-progress、git/no-branch、
-   *   git/unknown-revision、git/no-repository、git/session-workspace-unresolved、
-   *   git/timeout、git/git-error。
+   *   git/unknown-revision、git/no-repository、git/timeout、git/git-error。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async reset(options: ResetOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
-    const { repoRoot, oldOid } = await this.runGuards(options.acknowledged, options.baseRevision, 'reset', signal)
+  async reset(scope: GitRepoScope, options: ResetOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
+    const { repoRoot, oldOid } = await this.runGuards(scope, options.acknowledged, options.baseRevision, 'reset', signal)
     const kind = options.kind
     if (kind !== 'soft' && kind !== 'mixed' && kind !== 'hard') {
       throw gitError('git/bad-request', `git reset: unknown reset kind ${JSON.stringify(kind)}`, {
@@ -148,11 +153,11 @@ export class TimeTravelEngine {
    * `git merge --abort`；rebase-merge|apply 目录 → `git rebase --abort`；无中间态 ⇒
    * 空成功（{ aborted: null }，零命令）。命令名与 op 词汇同形（'cherry-pick'|'revert'|
    * 'merge'|'rebase'）。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
-   *   git/git-error（abort 命令失败兜底）。
+   * @throws git/no-repository（details.probed = scope.workspaceRoot）、git/timeout、
+   *   git/git-error（abort 命令失败兜底）。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async abortOperation(signal?: AbortSignal): Promise<AbortOperationResult> {
-    const { repoRoot } = await this.scanFresh('abortOperation', signal)
+  async abortOperation(scope: GitRepoScope, signal?: AbortSignal): Promise<AbortOperationResult> {
+    const { repoRoot } = await this.scanFresh(scope, 'abortOperation', signal)
     const operation = await detectOperation(repoRoot, this.gitRead, signal)
     if (operation === null) {
       this.logger?.debug('git abortOperation: no operation in progress (idempotent no-op)')
@@ -174,6 +179,7 @@ export class TimeTravelEngine {
    * target 的 op 词汇不同）。
    */
   private async runGuards(
+    scope: GitRepoScope,
     acknowledged: boolean,
     baseRevision: string | null,
     op: string,
@@ -185,7 +191,7 @@ export class TimeTravelEngine {
         reason: 'unacknowledged', paths: [], expected: null, actual: null,
       })
     }
-    const { repoRoot, snapshot } = await this.scanFresh(op, signal)
+    const { repoRoot, snapshot } = await this.scanFresh(scope, op, signal)
     // 守卫 3：baseRevision 乐观并发（客户端视角的 HEAD 未变才许执行）。
     if (baseRevision !== null && baseRevision !== snapshot.branch.oid) {
       throw gitError('git/bad-request', `stale base revision: request was made against ${baseRevision}, HEAD is now ${snapshot.branch.oid ?? '(unborn)'}`, {
@@ -242,10 +248,11 @@ export class TimeTravelEngine {
 
   /** fresh status 扫描（守卫世界读取 + repoRoot；三态 error 就地抛出）。 */
   private scanFresh(
+    scope: GitRepoScope,
     op: string,
     signal?: AbortSignal,
   ): Promise<{ repoRoot: string; snapshot: GitStatusSnapshot }> {
-    return scanFresh(this.status, this.logger, op, signal)
+    return scanFresh(this.status, scope, this.logger, op, signal)
   }
 }
 

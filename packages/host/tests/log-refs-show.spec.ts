@@ -26,8 +26,7 @@ import {
 } from '../src/graph.ts'
 import { GitRunner, READONLY_PREFIX, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
 import { GitService } from '../src/index.ts'
-import { WorkspaceResolver } from '../src/workspace.ts'
-import { git, localSubprocess, makeGitService, scratchDir, scratchRepo } from './support.ts'
+import { git, localSubprocess, makeGitService, scratchDir, scratchRepo, scopeOf, twinRepos } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -39,15 +38,14 @@ interface EngineHarness {
   repo: string
 }
 
-/** 引擎装配（只读 runner + WorkspaceResolver 钉死工作区 + DiffEngine）。 */
+/** 引擎装配（只读 runner + DiffEngine；0.5.0 序列 2——目录由调用点 scopeOf(repo) 显式携带）。 */
 async function makeEngine(logMaxLimit?: number): Promise<EngineHarness> {
   const repo = await scratchRepo('dsh-git-log-refs-', cleanups, { name: 't', email: 't@example.com' })
   const runner = new GitRunner(localSubprocess(), 'git', {
     timeoutMs: 20_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
   }, READONLY_PREFIX)
-  const workspace = new WorkspaceResolver(repo)
-  const diff = new DiffEngine(runner, workspace)
-  return { engine: new GraphEngine(runner, workspace, diff, logMaxLimit !== undefined ? { logMaxLimit } : {}), repo }
+  const diff = new DiffEngine(runner)
+  return { engine: new GraphEngine(runner, diff, logMaxLimit !== undefined ? { logMaxLimit } : {}), repo }
 }
 
 function makeService(workspaceOverride: string): InstanceType<typeof GitService> {
@@ -98,7 +96,7 @@ async function knownDag(): Promise<EngineHarness & { oids: DagOids }> {
 describe('log — 分页与钳制（已知 DAG）', () => {
   it('分页串联 = 全量单呼 = world 重读 topo 序（children-first）', async () => {
     const { engine, repo, oids } = await knownDag()
-    const full = await engine.log({ limit: DEFAULT_LOG_MAX_LIMIT, skip: 0 })
+    const full = await engine.log(scopeOf(repo), { limit: DEFAULT_LOG_MAX_LIMIT, skip: 0 })
     expect(full.hasMore).toBe(false)
     expect(full.limitUsed).toBe(DEFAULT_LOG_MAX_LIMIT)
 
@@ -122,7 +120,7 @@ describe('log — 分页与钳制（已知 DAG）', () => {
     // 分页串联：limit 2 逐页直到 hasMore=false，拼接 = 全量。
     const paged: LogPage['commits'] = []
     for (let skip = 0; ; skip += 2) {
-      const page = await engine.log({ limit: 2, skip })
+      const page = await engine.log(scopeOf(repo), { limit: 2, skip })
       paged.push(...page.commits)
       if (!page.hasMore) break
     }
@@ -130,27 +128,27 @@ describe('log — 分页与钳制（已知 DAG）', () => {
   })
 
   it('hasMore 边界：limit=total 不多翻页；limit=total-1 恰好一页余量；skip 越界空页', async () => {
-    const { engine } = await knownDag()
-    const total = (await engine.log({ limit: DEFAULT_LOG_MAX_LIMIT, skip: 0 })).commits.length
+    const { engine, repo } = await knownDag()
+    const total = (await engine.log(scopeOf(repo), { limit: DEFAULT_LOG_MAX_LIMIT, skip: 0 })).commits.length
     expect(total).toBe(7)
 
-    const exact = await engine.log({ limit: total, skip: 0 })
+    const exact = await engine.log(scopeOf(repo), { limit: total, skip: 0 })
     expect(exact.hasMore).toBe(false)
     expect(exact.commits).toHaveLength(total)
 
-    const tight = await engine.log({ limit: total - 1, skip: 0 })
+    const tight = await engine.log(scopeOf(repo), { limit: total - 1, skip: 0 })
     expect(tight.hasMore).toBe(true)
     expect(tight.commits).toHaveLength(total - 1)
 
-    const atEnd = await engine.log({ limit: 4, skip: total })
+    const atEnd = await engine.log(scopeOf(repo), { limit: 4, skip: total })
     expect(atEnd).toEqual({ commits: [], hasMore: false, skipUsed: total, limitUsed: 4 })
 
-    const beyond = await engine.log({ limit: 4, skip: total + 100 })
+    const beyond = await engine.log(scopeOf(repo), { limit: 4, skip: total + 100 })
     expect(beyond.commits).toEqual([])
     expect(beyond.hasMore).toBe(false)
 
     // skip 尾页不满页：skip=6, limit=4 → 1 条且 hasMore=false。
-    const tail = await engine.log({ limit: 4, skip: 6 })
+    const tail = await engine.log(scopeOf(repo), { limit: 4, skip: 6 })
     expect(tail.commits).toHaveLength(1)
     expect(tail.hasMore).toBe(false)
   })
@@ -173,17 +171,17 @@ describe('log — 分页与钳制（已知 DAG）', () => {
       git(harness.repo, 'add', '--', `f${index}.txt`)
       git(harness.repo, 'commit', '-m', `c${index}`)
     }
-    const tiny = await engine.log({ limit: 0, skip: 0 })
+    const tiny = await engine.log(scopeOf(harness.repo), { limit: 0, skip: 0 })
     expect(tiny.limitUsed).toBe(1)
     expect(tiny.commits).toHaveLength(1)
-    const clamped = await engine.log({ limit: 999, skip: -5 })
+    const clamped = await engine.log(scopeOf(harness.repo), { limit: 999, skip: -5 })
     expect(clamped.limitUsed).toBe(3)
     expect(clamped.hasMore).toBe(true) // 4 提交 > 3 上限
   })
 
   it('unborn HEAD → 空页不抛错（[清单 64]）', async () => {
-    const { engine } = await makeEngine()
-    const page = await engine.log({ limit: 10, skip: 0 })
+    const { engine, repo } = await makeEngine()
+    const page = await engine.log(scopeOf(repo), { limit: 10, skip: 0 })
     expect(page).toEqual({ commits: [], hasMore: false, skipUsed: 0, limitUsed: 10 })
   })
 
@@ -192,7 +190,7 @@ describe('log — 分页与钳制（已知 DAG）', () => {
     writeFileSync(join(repo, 'f.txt'), 'x')
     git(repo, 'add', '--', 'f.txt')
     git(repo, 'commit', '-m', 'the subject', '-m', 'body line one\nbody line two')
-    const page = await engine.log({ limit: 5, skip: 0 })
+    const page = await engine.log(scopeOf(repo), { limit: 5, skip: 0 })
     const row = page.commits[0]!
     expect(row.subject).toBe('the subject')
     // %b 原样保留消息体（git commit -m 的消息以\n 收尾）。
@@ -208,7 +206,7 @@ describe('log — 分页与钳制（已知 DAG）', () => {
     const harness = await knownDag()
     const service = makeService(harness.repo)
     const viaService: LogPage = await service.log({ limit: 3, skip: 0 })
-    const viaEngine = await harness.engine.log({ limit: 3, skip: 0 })
+    const viaEngine = await harness.engine.log(scopeOf(harness.repo), { limit: 3, skip: 0 })
     expect(viaService.commits.map((row) => row.oid)).toEqual(viaEngine.commits.map((row) => row.oid))
     expect(viaService.hasMore).toBe(true)
   })
@@ -239,6 +237,30 @@ describe('parseLogCommits — 解析纯函数', () => {
   })
 })
 
+describe('refs — 双仓同 oid（scope 隔离）', () => {
+  // 0.5.0 提交序列 2（计划 §7.1）：双仓同 oid——读只落 A。两仓 HEAD 逐字节同 oid，
+  // scopeOf(b) 的 refs 世界必须恒为 B 仓（tag/branch 不串入）。
+  it('双仓同 oid：scope B 的 refs 只见 B 仓（A 仓独有 tag 不串）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-lrs-twin-', cleanups)
+    git(a, 'tag', 'only-in-a')
+    git(a, 'branch', 'feature-in-a')
+    const runner = new GitRunner(localSubprocess(), 'git', {
+      timeoutMs: 20_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    }, READONLY_PREFIX)
+    const engine = new GraphEngine(runner, new DiffEngine(runner))
+    const snapshotB = await engine.refs(scopeOf(b))
+    expect(snapshotB.head).toEqual({ kind: 'branch', name: 'main', oid })
+    expect(snapshotB.refs.map(ref => ref.fullName)).toEqual(['refs/heads/main'])
+    // 同一引擎换 scope A：A 仓独有 tag/branch 如实在列（世界随 scope 切换）。
+    const snapshotA = await engine.refs(scopeOf(a))
+    const namesA = snapshotA.refs.map(ref => ref.fullName)
+    expect(namesA).toContain('refs/tags/only-in-a')
+    expect(namesA).toContain('refs/heads/feature-in-a')
+    // B 仓从未被动过。
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
+  })
+})
+
 describe('refs — 单次查询与 head 三态', () => {
   it('三类 refs + shortName/fullName + annotated tag peeled oid 命中（B6）', async () => {
     const { engine, repo, oids } = await knownDag()
@@ -248,7 +270,7 @@ describe('refs — 单次查询与 head 三态', () => {
     git(repo, 'remote', 'add', 'origin', remote)
     git(repo, 'push', '-q', 'origin', 'main')
 
-    const snapshot: RefsSnapshot = await engine.refs()
+    const snapshot: RefsSnapshot = await engine.refs(scopeOf(repo))
     const byName = new Map(snapshot.refs.map((ref) => [ref.fullName, ref]))
     expect(snapshot.head).toEqual({ kind: 'branch', name: 'main', oid: oids.oct })
 
@@ -279,16 +301,16 @@ describe('refs — 单次查询与 head 三态', () => {
     git(repo, 'push', '-q', 'origin', 'main:feature')
     git(repo, 'branch', '-q', '-u', 'origin/feature')
     // 同步态：track 空串 → upstreamTrack null。
-    const synced = await engine.refs()
+    const synced = await engine.refs(scopeOf(repo))
     expect(synced.refs.find((ref) => ref.fullName === 'refs/heads/main')!.upstreamTrack).toBeNull()
     // 领先 1：track [ahead 1]。
     step(repo, 'ahead', 'f1.txt', 'x\n')
-    const ahead = await engine.refs()
+    const ahead = await engine.refs(scopeOf(repo))
     expect(ahead.refs.find((ref) => ref.fullName === 'refs/heads/main')!.upstreamTrack).toBe('[ahead 1]')
     // gone：远端分支删除后 track [gone]（删的是远端 feature 分支——bare 远端拒绝
     // 删除当前分支 main，实测 "refusing to delete the current branch"）。
     git(repo, 'push', '-q', 'origin', '--delete', 'feature')
-    const gone = await engine.refs()
+    const gone = await engine.refs(scopeOf(repo))
     expect(gone.refs.find((ref) => ref.fullName === 'refs/heads/main')!.upstreamTrack).toBe('[gone]')
   })
 
@@ -296,11 +318,11 @@ describe('refs — 单次查询与 head 三态', () => {
     const { engine, repo } = await makeEngine()
     const base = step(repo, 'base', 'f0.txt', 'base\n')
     git(repo, 'checkout', '-q', '--detach', base)
-    const detached = await engine.refs()
+    const detached = await engine.refs(scopeOf(repo))
     expect(detached.head).toEqual({ kind: 'detached', name: null, oid: base })
 
     const unborn = await makeEngine()
-    const snapshot = await unborn.engine.refs()
+    const snapshot = await unborn.engine.refs(scopeOf(unborn.repo))
     expect(snapshot.head).toEqual({ kind: 'unborn', name: 'main', oid: null })
     expect(snapshot.refs).toEqual([])
   })
@@ -309,7 +331,7 @@ describe('refs — 单次查询与 head 三态', () => {
 describe('getCommitDetail — 元数据/文件清单/refs 过滤', () => {
   it('meta 字段 = world 重读；merge 按第一父；refs 过滤命中 annotated tag', async () => {
     const { engine, repo, oids } = await knownDag()
-    const detail = await engine.getCommitDetail({ oid: oids.merge, path: null })
+    const detail = await engine.getCommitDetail(scopeOf(repo), { oid: oids.merge, path: null })
 
     // meta：world 重读逐字段对照。
     const worldSubject = git(repo, 'show', '-s', '--format=%s', oids.merge).trim()
@@ -331,7 +353,7 @@ describe('getCommitDetail — 元数据/文件清单/refs 过滤', () => {
     expect(detail.refs).toEqual([])
 
     // oct 提交：refs 过滤命中 annotated tag（peeled oid）与 main 分支。
-    const octDetail = await engine.getCommitDetail({ oid: oids.oct, path: null })
+    const octDetail = await engine.getCommitDetail(scopeOf(repo), { oid: oids.oct, path: null })
     const octRefs = octDetail.refs.map((ref) => ref.fullName).sort()
     expect(octRefs).toContain('refs/tags/v1')
     expect(octRefs).toContain('refs/heads/main')
@@ -340,38 +362,37 @@ describe('getCommitDetail — 元数据/文件清单/refs 过滤', () => {
 
   it('path 模式：仅该文件且含 patch 内容；文件不在提交内 ⇒ files 空', async () => {
     const { engine, repo, oids } = await knownDag()
-    const detail = await engine.getCommitDetail({ oid: oids.merge, path: 'fa.txt' })
+    const detail = await engine.getCommitDetail(scopeOf(repo), { oid: oids.merge, path: 'fa.txt' })
     expect(detail.files).toHaveLength(1)
     expect(detail.files[0]!.path).toBe('fa.txt')
     expect(detail.files[0]!.patch).toContain('feature')
     const worldPatch = git(repo, 'diff', oids.m1, oids.merge, '--', 'fa.txt')
     expect(detail.files[0]!.patch).toBe(worldPatch)
 
-    const absent = await engine.getCommitDetail({ oid: oids.merge, path: 'nope.txt' })
+    const absent = await engine.getCommitDetail(scopeOf(repo), { oid: oids.merge, path: 'nope.txt' })
     expect(absent.files).toEqual([])
   })
 
   it('根提交按 --root：文件清单 = world 重读 diff-tree --root', async () => {
     const { engine, repo, oids } = await knownDag()
-    const detail = await engine.getCommitDetail({ oid: oids.base, path: null })
+    const detail = await engine.getCommitDetail(scopeOf(repo), { oid: oids.base, path: null })
     const worldFiles = git(repo, 'diff-tree', '--root', '-r', '--name-only', '--no-commit-id', oids.base).trim().split('\n').filter((line) => line !== '')
     expect(detail.files.map((file) => file.path)).toEqual(worldFiles)
-    const withPatch = await engine.getCommitDetail({ oid: oids.base, path: 'f0.txt' })
+    const withPatch = await engine.getCommitDetail(scopeOf(repo), { oid: oids.base, path: 'f0.txt' })
     expect(withPatch.files[0]!.patch).toContain('base')
   })
 
   it('无效修订 / 非仓库：域错误', async () => {
-    const { engine } = await knownDag()
-    await expect(engine.getCommitDetail({ oid: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef', path: null }))
+    const { engine, repo } = await knownDag()
+    await expect(engine.getCommitDetail(scopeOf(repo), { oid: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef', path: null }))
       .rejects.toMatchObject({ code: 'git/git-error' })
 
     const emptyDir = await scratchDir('dsh-git-notrepo-', cleanups)
     const runner = new GitRunner(localSubprocess(), 'git', { timeoutMs: 20_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES }, READONLY_PREFIX)
-    const workspace = new WorkspaceResolver(emptyDir)
-    const wrongRepo = new GraphEngine(runner, workspace, new DiffEngine(runner, workspace))
-    await expect(wrongRepo.log({ limit: 5, skip: 0 })).rejects.toMatchObject({ code: 'git/no-repository' })
-    await expect(wrongRepo.refs()).rejects.toMatchObject({ code: 'git/no-repository' })
-    await expect(wrongRepo.getCommitDetail({ oid: 'HEAD', path: null })).rejects.toMatchObject({ code: 'git/no-repository' })
+    const wrongRepo = new GraphEngine(runner, new DiffEngine(runner))
+    await expect(wrongRepo.log(scopeOf(emptyDir), { limit: 5, skip: 0 })).rejects.toMatchObject({ code: 'git/no-repository' })
+    await expect(wrongRepo.refs(scopeOf(emptyDir))).rejects.toMatchObject({ code: 'git/no-repository' })
+    await expect(wrongRepo.getCommitDetail(scopeOf(emptyDir), { oid: 'HEAD', path: null })).rejects.toMatchObject({ code: 'git/no-repository' })
   })
 
   it('@Remote getCommitDetail / refs 接线（GitService）', async () => {
@@ -411,10 +432,9 @@ describe('错误形状', () => {
   it('域错误以 RemoteError 过线（按 code 判别）', async () => {
     const emptyDir = await scratchDir('dsh-git-notrepo2-', cleanups)
     const runner = new GitRunner(localSubprocess(), 'git', { timeoutMs: 20_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES }, READONLY_PREFIX)
-    const workspace = new WorkspaceResolver(emptyDir)
-    const engine = new GraphEngine(runner, workspace, new DiffEngine(runner, workspace))
+    const engine = new GraphEngine(runner, new DiffEngine(runner))
     try {
-      await engine.log({ limit: 1, skip: 0 })
+      await engine.log(scopeOf(emptyDir), { limit: 1, skip: 0 })
       expect.unreachable('expected git/no-repository')
     } catch (cause) {
       const remote = remoteErrorOf(cause)

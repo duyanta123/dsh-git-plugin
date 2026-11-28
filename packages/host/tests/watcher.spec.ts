@@ -31,9 +31,9 @@ import { GitService } from '../src/index.ts'
 import { StatusEngine } from '../src/status.ts'
 import { StatusWatcher } from '../src/watcher.ts'
 import type { GitFsWatchFace } from '../src/watcher.ts'
-import { WorkspaceResolver } from '../src/workspace.ts'
 import {
   chokidarFsFace, git, localSubprocess, manualFsFace, rejectingFsFace, scratchDir,
+  scopeOf, twinRepos,
   type SpawnRecord,
 } from './support.ts'
 import type { GitStatusFrame } from '../src/types.ts'
@@ -84,7 +84,9 @@ function makeWatcher(
   const runner = new GitRunner(localSubprocess(spawns), 'git', {
     timeoutMs: 15_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
   }, READONLY_PREFIX)
-  const engine = new StatusEngine(runner, new WorkspaceResolver(workspace), {})
+  // 0.5.0 提交序列 2：StatusEngine 无 WorkspaceResolver 依赖、StatusWatcher 以
+  // resolveScope 现读通道取扫描 scope——测试夹具固定返回 scopeOf(workspace)。
+  const engine = new StatusEngine(runner, {})
   const warns: string[] = []
   const infos: string[] = []
   const logger: GitLoggerFace = {
@@ -93,7 +95,7 @@ function makeWatcher(
     warn(message) { warns.push(message) },
     error() { /* 静音 */ },
   }
-  const watcher = new StatusWatcher(engine, fsFace, {
+  const watcher = new StatusWatcher(engine, fsFace, async () => scopeOf(workspace), {
     debounceMs: options.debounceMs ?? 20,
     pollIntervalMs: options.pollIntervalMs ?? 60_000,
     watchEnabled: options.watchEnabled ?? true,
@@ -209,6 +211,45 @@ async function watchTargetsReady(watcher: StatusWatcher, count = 3): Promise<boo
   // 同文件单跑恒绿、全量偶发 false）；这是测试前置条件，不是被测行为。
   return waitForCondition(() => watcher.openWatcherCount >= count, 15_000)
 }
+
+// 0.5.0 提交序列 2（计划 §7.1）：双仓同 oid——帧世界只落 resolveScope 注入的仓库。
+describe('双仓同 oid（resolveScope 注入决定帧世界）', () => {
+  m9it('双仓同 oid：resolveScope 指向 A ⇒ 帧 repoRoot=A；切 B ⇒ 帧切 B（B 零接触）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-wt-twin-', cleanups)
+    const spawns: SpawnRecord[] = []
+    const runner = new GitRunner(localSubprocess(spawns), 'git', {
+      timeoutMs: 15_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    }, READONLY_PREFIX)
+    const engine = new StatusEngine(runner, {})
+    // resolveScope 用可变闭包承载（c2 过渡通道的现读语义——c4 时换分片重解析）。
+    let current = a
+    const logger: GitLoggerFace = { debug() { /* 静音 */ }, info() { /* 静音 */ }, warn() { /* 静音 */ }, error() { /* 静音 */ } }
+    const watcher = new StatusWatcher(engine, undefined, async () => scopeOf(current), {
+      debounceMs: 20, pollIntervalMs: 60_000, watchEnabled: false, logger,
+    })
+    const controller = new AbortController()
+    const pump = new FramePump(watcher.follow(controller.signal))
+    try {
+      expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
+      const first = pump.frames[0]
+      if (first?.kind !== 'status') throw new Error(`unreachable: ${String(first?.kind)}`)
+      expect(first.snapshot.repoRoot.toLowerCase()).toBe(a.toLowerCase())
+      expect(first.snapshot.branch.oid).toBe(oid)
+      // resolveScope 切到 B：manual 重算无条件出帧（R5），世界切到 B。
+      current = b
+      watcher.refresh()
+      expect(await pump.waitFor(frames => frames.length >= 2, 10_000)).toBe(true)
+      const second = pump.frames[1]
+      if (second?.kind !== 'status') throw new Error(`unreachable: ${String(second?.kind)}`)
+      expect(second.snapshot.repoRoot.toLowerCase()).toBe(b.toLowerCase())
+      expect(second.snapshot.branch.oid).toBe(oid)
+      // B 仓零接触（watcher 是读面；world 重读佐证）。
+      expect(git(b, 'status', '--porcelain')).toBe('')
+    } finally {
+      await pump.stop(controller)
+    }
+  })
+})
 
 // ─────────────────────────────── R1 initial ───────────────────────────────
 

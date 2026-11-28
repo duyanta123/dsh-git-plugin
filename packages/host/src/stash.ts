@@ -29,6 +29,12 @@
  *     入 stash、untracked 留在工作区）——stashPush 对该单条命令以 env 墓碑摘除该变量
  *     （stash push 不传用户 pathspec，摘除零注入面；git-runner.ts GitRunOptions.env
  *     墓碑语义承载）。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * 四个公有方法（stashPush/stashList/stashPop/stashDrop）首参改 `scope: GitRepoScope`
+ * （signal 保持最后）；resolveRepoRoot 改签 `(scope, op, signal)`（探测起点 =
+ * scope.workspaceRoot）、push 的 fresh 扫描同签——内部 WorkspaceResolver 依赖删除
+ * （构造项同删）。
  */
 
 import { detectOperation } from './conflicts.ts'
@@ -39,8 +45,8 @@ import { signalOf } from './git-runner.ts'
 import { scanFresh } from './scan-fresh.ts'
 import { probeRepoRoot } from './repo-root.ts'
 import type { StatusEngine } from './status.ts'
-import type { WorkspaceResolver } from './workspace.ts'
 import type {
+  GitRepoScope,
   StashDropOptions, StashEntry, StashListResult, StashOpResult, StashPopOptions, StashPushOptions,
 } from './types.ts'
 import type { GitStatusSnapshot } from './types.ts'
@@ -123,8 +129,6 @@ export class StashEngine {
     private readonly gitRead: GitRunner,
     /** 最新世界读取（push 的「无可 stash 改动」前置判定；fresh 扫描）。 */
     private readonly status: StatusEngine,
-    /** 工作区解析（repoRoot 发现；graph.ts resolveRepoRoot 同款 probe）。 */
-    private readonly workspace: WorkspaceResolver,
     options: StashEngineOptions = {},
   ) {
     this.logger = options.logger
@@ -138,10 +142,11 @@ export class StashEngine {
    * includeUntracked=false 时 untracked 不计（仅 untracked ⇒ no-paths）。
    * @returns { index: 0 }（新建 stash 恒落 stash@{0}——git 语义）。
    * @throws git/bad-request（'stale-base-revision'）、git/no-paths（op 'stash'）、
-   *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/no-repository、git/timeout、git/git-error。0.5.0 提交序列 2：scope 首参
+   * （计划 §3.3）。
    */
-  async stashPush(options: StashPushOptions, signal?: AbortSignal): Promise<StashOpResult> {
-    const { repoRoot, snapshot } = await this.scanFresh('stashPush', signal)
+  async stashPush(scope: GitRepoScope, options: StashPushOptions, signal?: AbortSignal): Promise<StashOpResult> {
+    const { repoRoot, snapshot } = await this.scanFresh(scope, 'stashPush', signal)
     // 守卫：baseRevision 乐观基线（可选沿用——非 null 才参与校验，零命令拒绝）。
     if (options.baseRevision !== null && options.baseRevision !== undefined
       && options.baseRevision !== snapshot.branch.oid) {
@@ -176,11 +181,11 @@ export class StashEngine {
   /**
    * stash 列表（只读）：`git stash list --pretty=format:<STASH_LIST_FORMAT>` 解析；
    * 空 stash ⇒ 空数组（不抛错）。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
-   *   git/git-error（行解析契约破坏 / 命令失败兜底）。
+   * @throws git/no-repository、git/timeout、git/git-error（行解析契约破坏 / 命令失败兜底）。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async stashList(signal?: AbortSignal): Promise<StashListResult> {
-    const repoRoot = await this.resolveRepoRoot('stashList', signal)
+  async stashList(scope: GitRepoScope, signal?: AbortSignal): Promise<StashListResult> {
+    const repoRoot = await this.resolveRepoRoot(scope, 'stashList', signal)
     const listed = await this.gitRead.run(['stash', 'list', `--pretty=format:${STASH_LIST_FORMAT}`], {
       cwd: repoRoot, op: 'stashList(git stash list)', signal: signalOf(signal),
     })
@@ -195,12 +200,12 @@ export class StashEngine {
    * `git stash pop stash@{N}`；冲突 ⇒ git/merge-conflict（op 'stash-pop'）。
    * @returns { index }（弹出的序号——成功路径 git 会把后续条目前移，回传入参语义）。
    * @throws git/bad-request 'invalid-options'、git/stash-not-found、git/merge-conflict
-   *   （op 'stash-pop'）、git/no-repository、git/session-workspace-unresolved、
-   *   git/timeout、git/git-error。
+   *   （op 'stash-pop'）、git/no-repository、git/timeout、git/git-error。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async stashPop(options: StashPopOptions, signal?: AbortSignal): Promise<StashOpResult> {
+  async stashPop(scope: GitRepoScope, options: StashPopOptions, signal?: AbortSignal): Promise<StashOpResult> {
     const index = normalizeIndex(options.index, 'stashPop')
-    const repoRoot = await this.resolveRepoRoot('stashPop', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'stashPop', signal)
     await this.requireStashEntry(repoRoot, index, signal)
     const popped = await this.gitWrite.run(['stash', 'pop', stashRef(index)], {
       cwd: repoRoot, op: 'stashPop(git stash pop)', signal: signalOf(signal),
@@ -218,10 +223,10 @@ export class StashEngine {
    * stash drop：acknowledged danger 闸（零命令）→ 序号预检 → `git stash drop stash@{N}`。
    * @returns { index }。
    * @throws git/bad-request（'unacknowledged' / 'invalid-options'）、
-   *   git/stash-not-found、git/no-repository、git/session-workspace-unresolved、
-   *   git/timeout、git/git-error。
+   *   git/stash-not-found、git/no-repository、git/timeout、git/git-error。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async stashDrop(options: StashDropOptions, signal?: AbortSignal): Promise<StashOpResult> {
+  async stashDrop(scope: GitRepoScope, options: StashDropOptions, signal?: AbortSignal): Promise<StashOpResult> {
     // 守卫 1：danger 闸（最先判，零命令执行——删除不可恢复）。
     if (options.acknowledged !== true) {
       throw gitError('git/bad-request', 'git stashDrop requires acknowledged=true (destructive confirmation gate)', {
@@ -229,7 +234,7 @@ export class StashEngine {
       })
     }
     const index = normalizeIndex(options.index, 'stashDrop')
-    const repoRoot = await this.resolveRepoRoot('stashDrop', signal)
+    const repoRoot = await this.resolveRepoRoot(scope, 'stashDrop', signal)
     await this.requireStashEntry(repoRoot, index, signal)
     const dropped = await this.gitWrite.run(['stash', 'drop', stashRef(index)], {
       cwd: repoRoot, op: 'stashDrop(git stash drop)', signal: signalOf(signal),
@@ -284,16 +289,21 @@ export class StashEngine {
 
   /** fresh status 扫描（守卫世界读取 + repoRoot；三态 error 就地抛出）。 */
   private scanFresh(
+    scope: GitRepoScope,
     op: string,
     signal?: AbortSignal,
   ): Promise<{ repoRoot: string; snapshot: GitStatusSnapshot }> {
-    return scanFresh(this.status, this.logger, op, signal)
+    return scanFresh(this.status, scope, this.logger, op, signal)
   }
 
-  /** repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒ git/no-repository）。 */
-  private async resolveRepoRoot(op: string, signal?: AbortSignal): Promise<string> {
-    const resolution = await this.workspace.resolve()
-    return probeRepoRoot(this.gitRead, resolution.root, op, signal)
+  /**
+   * repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒
+   * git/no-repository）。0.5.0 提交序列 2：探测起点 = scope.workspaceRoot（计划 §3.3
+   * ——resolveRepoRoot 改签 (scope, op, signal)，内部 WorkspaceResolver.resolve() 替换
+   * 删除，构造项同删）。
+   */
+  private async resolveRepoRoot(scope: GitRepoScope, op: string, signal?: AbortSignal): Promise<string> {
+    return probeRepoRoot(this.gitRead, scope.workspaceRoot, op, signal)
   }
 }
 

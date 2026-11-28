@@ -24,8 +24,7 @@ import { GitService } from '../src/index.ts'
 import { PrEngine, parsePrUrl } from '../src/pr.ts'
 import { createGitRunners } from '../src/git-runner.ts'
 import type { GhTransport } from '../src/pr.ts'
-import { WorkspaceResolver } from '../src/workspace.ts'
-import { git, localSubprocess, makeGitService, scratchRepo } from './support.ts'
+import { git, localSubprocess, makeGitService, scratchRepo, scopeOf, twinRepos } from './support.ts'
 import type { SpawnRecord } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
@@ -86,7 +85,6 @@ function fakeGhTransport(script: GhScript, calls: GhCall[], opts: { resolve: str
 }
 
 function makeEngine(
-  repo: string,
   transport: GhTransport,
   overrides: { ghCommand?: string; networkTimeoutMs?: number } = {},
 ): PrEngine {
@@ -94,7 +92,9 @@ function makeEngine(
     gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
     outputMaxBytes: 1_048_576,
   })
-  return new PrEngine(transport, runners.readonly, new WorkspaceResolver(repo), {
+  // 0.5.0 序列 2：PrEngine 无 WorkspaceResolver 依赖——gh 的 cwd 由调用点
+  // scopeOf(repo) 显式携带（createPr/prForBranch 的首参）。
+  return new PrEngine(transport, runners.readonly, {
     ghCommand: overrides.ghCommand ?? 'gh',
     networkTimeoutMs: overrides.networkTimeoutMs ?? 15_000,
   })
@@ -123,8 +123,8 @@ describe('createPr — [清单 46]（transport 切片假 gh）', () => {
   it('成功形状：auth 预检 → pr create（argv 序列 / body 走 stdin / --base --head --draft 条件拼装）→ URL+number', async () => {
     const repo = await bornRepo('dshgit-pr-ok-')
     const calls: GhCall[] = []
-    const engine = makeEngine(repo, fakeGhTransport({}, calls))
-    const result = await engine.createPr({
+    const engine = makeEngine(fakeGhTransport({}, calls))
+    const result = await engine.createPr(scopeOf(repo), {
       title: 'feat: add login',
       body: '## What\n\nAdds login.',
       base: 'main',
@@ -152,16 +152,16 @@ describe('createPr — [清单 46]（transport 切片假 gh）', () => {
   it('base/head 缺省 = 不传旗标（gh 自行推断）；draft=false 不传 --draft', async () => {
     const repo = await bornRepo('dshgit-pr-defaults-')
     const calls: GhCall[] = []
-    const engine = makeEngine(repo, fakeGhTransport({}, calls))
-    await engine.createPr({ title: 'chore: tidy', body: '', acknowledged: true })
+    const engine = makeEngine(fakeGhTransport({}, calls))
+    await engine.createPr(scopeOf(repo), { title: 'chore: tidy', body: '', acknowledged: true })
     expect(calls[1]!.argv).toEqual(['C:/fake/gh', 'pr', 'create', '--title', 'chore: tidy', '--body-file', '-'])
   })
 
   it('无 acknowledged ⇒ git/bad-request unacknowledged（零命令——danger 闸最前）', async () => {
     const repo = await bornRepo('dshgit-pr-unack-')
     const calls: GhCall[] = []
-    const engine = makeEngine(repo, fakeGhTransport({}, calls))
-    const rejection = await rejectionOf(() => engine.createPr({ title: 't', body: 'b', acknowledged: false }))
+    const engine = makeEngine(fakeGhTransport({}, calls))
+    const rejection = await rejectionOf(() => engine.createPr(scopeOf(repo), { title: 't', body: 'b', acknowledged: false }))
     expect(rejection.code).toBe('git/bad-request')
     expect(rejection.details.reason).toBe('unacknowledged')
     expect(calls).toHaveLength(0)
@@ -170,41 +170,41 @@ describe('createPr — [清单 46]（transport 切片假 gh）', () => {
   it('title 空白 / branch 参数首字符 - ⇒ bad-request invalid-options（零命令——防旗标注入）', async () => {
     const repo = await bornRepo('dshgit-pr-shape-')
     const calls: GhCall[] = []
-    const engine = makeEngine(repo, fakeGhTransport({}, calls))
-    const emptyTitle = await rejectionOf(() => engine.createPr({ title: '   ', body: '', acknowledged: true }))
+    const engine = makeEngine(fakeGhTransport({}, calls))
+    const emptyTitle = await rejectionOf(() => engine.createPr(scopeOf(repo), { title: '   ', body: '', acknowledged: true }))
     expect(emptyTitle.code).toBe('git/bad-request')
     expect(emptyTitle.details.reason).toBe('invalid-options')
-    const dashBase = await rejectionOf(() => engine.createPr({ title: 't', body: '', base: '--exec', acknowledged: true }))
+    const dashBase = await rejectionOf(() => engine.createPr(scopeOf(repo), { title: 't', body: '', base: '--exec', acknowledged: true }))
     expect(dashBase.details.reason).toBe('invalid-options')
-    const dashHead = await rejectionOf(() => engine.createPr({ title: 't', body: '', head: '-x', acknowledged: true }))
+    const dashHead = await rejectionOf(() => engine.createPr(scopeOf(repo), { title: 't', body: '', head: '-x', acknowledged: true }))
     expect(dashHead.details.reason).toBe('invalid-options')
     expect(calls).toHaveLength(0)
   })
 
   it('gh 解析失败（null / 抛错）⇒ git/pr-tool-missing details.tool=gh', async () => {
     const repo = await bornRepo('dshgit-pr-resolve-')
-    const nullEngine = makeEngine(repo, fakeGhTransport({}, [], { resolve: null }))
-    const nullRejection = await rejectionOf(() => nullEngine.createPr({ title: 't', body: '', acknowledged: true }))
+    const nullEngine = makeEngine(fakeGhTransport({}, [], { resolve: null }))
+    const nullRejection = await rejectionOf(() => nullEngine.createPr(scopeOf(repo), { title: 't', body: '', acknowledged: true }))
     expect(nullRejection.code).toBe('git/pr-tool-missing')
     expect(nullRejection.details.tool).toBe('gh')
-    const throwEngine = makeEngine(repo, fakeGhTransport({}, [], { resolve: 'throw' }))
-    const throwRejection = await rejectionOf(() => throwEngine.createPr({ title: 't', body: '', acknowledged: true }))
+    const throwEngine = makeEngine(fakeGhTransport({}, [], { resolve: 'throw' }))
+    const throwRejection = await rejectionOf(() => throwEngine.createPr(scopeOf(repo), { title: 't', body: '', acknowledged: true }))
     expect(throwRejection.code).toBe('git/pr-tool-missing')
   })
 
   it('auth 预检未过（未装/未登录）⇒ git/pr-tool-missing；pr create 非零 ⇒ git/pr-create-failed（stderr 脱敏）', async () => {
     const repo = await bornRepo('dshgit-pr-auth-')
     const calls: GhCall[] = []
-    const authFail = makeEngine(repo, fakeGhTransport({ auth: 1 }, calls))
-    const authRejection = await rejectionOf(() => authFail.createPr({ title: 't', body: '', acknowledged: true }))
+    const authFail = makeEngine(fakeGhTransport({ auth: 1 }, calls))
+    const authRejection = await rejectionOf(() => authFail.createPr(scopeOf(repo), { title: 't', body: '', acknowledged: true }))
     expect(authRejection.code).toBe('git/pr-tool-missing')
     expect(calls).toHaveLength(1)
     // pr create 失败：stderr 含凭证形态 → details.stderr 过 sanitizeStderr（明文不落）。
     const failCalls: GhCall[] = []
-    const createFail = makeEngine(repo, fakeGhTransport({
+    const createFail = makeEngine(fakeGhTransport({
       create: { exitCode: 4, stdout: '', stderr: 'gh: validation failed token=ghp_supersecretvalue value' },
     }, failCalls))
-    const createRejection = await rejectionOf(() => createFail.createPr({ title: 't', body: '', acknowledged: true }))
+    const createRejection = await rejectionOf(() => createFail.createPr(scopeOf(repo), { title: 't', body: '', acknowledged: true }))
     expect(createRejection.code).toBe('git/pr-create-failed')
     expect(createRejection.details.stderr).not.toContain('ghp_supersecretvalue')
     expect(createRejection.details.stderr).toContain('***')
@@ -222,7 +222,7 @@ describe('createPr — [清单 46]（transport 切片假 gh）', () => {
       throw new Error('unreachable')
     }
     const calls: GhCall[] = []
-    const hanging = makeEngine(repo, {
+    const hanging = makeEngine({
       async resolveExecutable() { return 'C:/fake/gh' },
       async run(spec) {
         calls.push({ argv: spec.argv, cwd: spec.cwd, stdin: spec.stdin })
@@ -230,20 +230,20 @@ describe('createPr — [清单 46]（transport 切片假 gh）', () => {
         throw new Error('unreachable')
       },
     }, { networkTimeoutMs: 250 })
-    const outcome = await rejectionOf(() => hanging.createPr({ title: 't', body: '', acknowledged: true }))
+    const outcome = await rejectionOf(() => hanging.createPr(scopeOf(repo), { title: 't', body: '', acknowledged: true }))
     expect(outcome.code).toBe('git/timeout')
     expect(outcome.details.op).toBe('createPr')
     expect(outcome.details.timeoutMs).toBe(250)
     // 调用方取消：外部 AbortController 先中止 → 原始 cause 穿透（非 RemoteError）。
     const controller = new AbortController()
-    const cancelling = makeEngine(repo, {
+    const cancelling = makeEngine({
       async resolveExecutable() { return 'C:/fake/gh' },
       async run(spec) {
         await hangRun(spec)
         throw new Error('unreachable')
       },
     }, { networkTimeoutMs: 15_000 })
-    const pending = cancelling.createPr({ title: 't', body: '', acknowledged: true }, controller.signal)
+    const pending = cancelling.createPr(scopeOf(repo), { title: 't', body: '', acknowledged: true }, controller.signal)
     setTimeout(() => controller.abort(), 50)
     const cancelOutcome = await rejectionOf(() => pending)
     expect(cancelOutcome.code).toBeNull()
@@ -263,41 +263,41 @@ describe('createPr — [清单 46]（transport 切片假 gh）', () => {
     expect(execFileSync('git', ['rev-parse', '--abbrev-ref', 'topic@{upstream}'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()).toBe('origin/topic-x')
     git(repo, 'switch', '-q', 'main')
     const calls: GhCall[] = []
-    const engine = makeEngine(repo, fakeGhTransport({}, calls))
-    const result = await engine.prForBranch('topic')
+    const engine = makeEngine(fakeGhTransport({}, calls))
+    const result = await engine.prForBranch(scopeOf(repo), 'topic')
     expect(result).toEqual({ url: 'https://github.com/acme/repo/pull/7', state: 'OPEN' })
     expect(calls[0]!.argv).toEqual(['C:/fake/gh', 'pr', 'view', 'topic-x', '--json', 'url,state'])
     expect(calls).toHaveLength(1)
     // 无 upstream：head 回落 branch 本名。
     const fallbackCalls: GhCall[] = []
-    const fallback = makeEngine(repo, fakeGhTransport({}, fallbackCalls))
-    await fallback.prForBranch('main')
+    const fallback = makeEngine(fakeGhTransport({}, fallbackCalls))
+    await fallback.prForBranch(scopeOf(repo), 'main')
     expect(fallbackCalls[0]!.argv).toEqual(['C:/fake/gh', 'pr', 'view', 'main', '--json', 'url,state'])
   })
 
   it('prForBranch：gh 解析失败 ⇒ pr-tool-missing；查询失败/不可解析 ⇒ null（[69] 静默降级）', async () => {
     const repo = await bornRepo('dshgit-pr-view-null-')
-    const nullEngine = makeEngine(repo, fakeGhTransport({}, [], { resolve: null }))
-    const missing = await rejectionOf(() => nullEngine.prForBranch('main'))
+    const nullEngine = makeEngine(fakeGhTransport({}, [], { resolve: null }))
+    const missing = await rejectionOf(() => nullEngine.prForBranch(scopeOf(repo), 'main'))
     expect(missing.code).toBe('git/pr-tool-missing')
     // gh 在但查询失败（非零退出——无关联 PR/网络失败）⇒ null。
-    const notFound = await makeEngine(repo, fakeGhTransport({ view: { exitCode: 1, stdout: '', stderr: 'no pull requests found' } }, [])).prForBranch('main')
+    const notFound = await makeEngine(fakeGhTransport({ view: { exitCode: 1, stdout: '', stderr: 'no pull requests found' } }, [])).prForBranch(scopeOf(repo), 'main')
     expect(notFound).toBeNull()
     // exit 0 但 JSON 不可解析 ⇒ null（查询失败态降级）。
-    const garbage = await makeEngine(repo, fakeGhTransport({ view: { exitCode: 0, stdout: 'not json at all' } }, [])).prForBranch('main')
+    const garbage = await makeEngine(fakeGhTransport({ view: { exitCode: 0, stdout: 'not json at all' } }, [])).prForBranch(scopeOf(repo), 'main')
     expect(garbage).toBeNull()
     // 无 url 字段 ⇒ null。
-    const noUrl = await makeEngine(repo, fakeGhTransport({ view: { exitCode: 0, stdout: '{"state":"OPEN"}' } }, [])).prForBranch('main')
+    const noUrl = await makeEngine(fakeGhTransport({ view: { exitCode: 0, stdout: '{"state":"OPEN"}' } }, [])).prForBranch(scopeOf(repo), 'main')
     expect(noUrl).toBeNull()
   })
 
   it('prForBranch branch 形状守卫：空串/首字符 - ⇒ bad-request invalid-options（零命令）', async () => {
     const repo = await bornRepo('dshgit-pr-view-shape-')
     const calls: GhCall[] = []
-    const engine = makeEngine(repo, fakeGhTransport({}, calls))
-    const empty = await rejectionOf(() => engine.prForBranch(''))
+    const engine = makeEngine(fakeGhTransport({}, calls))
+    const empty = await rejectionOf(() => engine.prForBranch(scopeOf(repo), ''))
     expect(empty.details.reason).toBe('invalid-options')
-    const dash = await rejectionOf(() => engine.prForBranch('-evil'))
+    const dash = await rejectionOf(() => engine.prForBranch(scopeOf(repo), '-evil'))
     expect(dash.details.reason).toBe('invalid-options')
     expect(calls).toHaveLength(0)
   })
@@ -351,3 +351,21 @@ describe('parsePrUrl — 纯函数', () => {
     expect(parsePrUrl('')).toEqual({ url: '', number: null })
   })
 })
+
+// 0.5.0 提交序列 2（计划 §7.1）：双仓同 oid——写只落 A。createPr 的 gh cwd 必须 =
+// scope.workspaceRoot（B 仓零接触）；守卫失败段（gh 缺失）在 spawn 前零命令，此处
+// 用 auth 预检路径断言 cwd 来源。两仓 HEAD 逐字节同 oid（twinRepos）。
+describe('createPr — 双仓同 oid（scope 隔离）', () => {
+  it('双仓同 oid：createPr 的 gh 进程 cwd 只落 scope A（B 仓零接触）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-pr-twin-', cleanups)
+    const calls: GhCall[] = []
+    const engine = makeEngine(fakeGhTransport({}, calls))
+    const result = await engine.createPr(scopeOf(a), { title: 't', body: 'b', acknowledged: true })
+    expect(result.number).toBe(42)
+    // scope 隔离着眼点：gh 进程 cwd 只可能是 A（B 仓零接触）。
+    for (const call of calls) expect(call.cwd.toLowerCase()).toBe(a.toLowerCase())
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
+    expect(git(b, 'status', '--porcelain')).toBe('')
+  })
+})
+

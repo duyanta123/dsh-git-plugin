@@ -22,11 +22,13 @@ import { join } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GitService } from '../src/index.ts'
-import { repoRelativePath, serializeCheckpointFilePatch, serializeCheckpointPatch } from '../src/checkpoints.ts'
+import { repoRelativePath, serializeCheckpointFilePatch, serializeCheckpointPatch, CheckpointsEngine } from '../src/checkpoints.ts'
 import { SessionWatch } from '../src/session-watch.ts'
 import type { CheckpointIndexEntry, GitChangesSummaryFace, GitWorkspaceChangesFace, SessionWatchHost } from '../src/session-watch.ts'
 import type { AttributionResult, CheckpointFileDiff, CheckpointListResult, CheckpointRestoreResult } from '../src/types.ts'
-import { git, makeGitService, scratchRepo } from './support.ts'
+import { git, makeGitService, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
+import { StatusEngine } from '../src/status.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -701,5 +703,32 @@ describe('降级路径 — workspaceChanges face 缺失（plan §6.7 降级行�
     expect((await service.checkpointList(null)).entries).toEqual([])
     const unavailable = await rejectionOf(() => service.checkpointDiff({ seq: 0, index: 0 }))
     expect(unavailable.code).toBe('git/checkpoint-unavailable')
+  })
+})
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——读只落 A（attributionGet 快照世界随 scope）──
+describe('checkpoints — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：attributionGet 的快照世界只来自 scope（A 有改动、B 空集）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-ckpt-twin-', cleanups)
+    await writeFile(join(a, 'seed.txt'), 'modified in A\n', 'utf8')
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new CheckpointsEngine(
+      runners.write, runners.readonly, new StatusEngine(runners.readonly, {}), new SessionWatch(),
+      { readFace: () => undefined },
+    )
+    const resultA = await engine.attributionGet(scopeOf(a))
+    expect(resultA.entries.map((entry) => entry.path)).toEqual(['seed.txt'])
+    // face 缺席 = 无覆盖（DE=A 如实降级）⇒ unknown。
+    expect(resultA.entries[0]!.attribution).toBe('unknown')
+    const resultB = await engine.attributionGet(scopeOf(b))
+    expect(resultB.entries).toEqual([])
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
   })
 })

@@ -23,8 +23,10 @@ import { join, resolve } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GitService } from '../src/index.ts'
-import { git, makeGitService, scratchRepo } from './support.ts'
+import { git, makeGitService, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
 import type { SpawnRecord } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
+import { ConflictsEngine } from '../src/conflicts.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -605,3 +607,33 @@ async function makeConflictWorld(name: string): Promise<{ repo: string; service:
   const mainOid = await commitFile(repo, 'a.txt', 'main line\n', 'main edit')
   return { repo, service, sideOid, mainOid }
 }
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——读只落 A（conflictList 世界隔离）──
+describe('conflicts — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 的 conflictList 只见 A 的冲突（B 干净）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-cf-twin-', cleanups)
+    // a 造真冲突：双分支同改 seed.txt 同一行 → merge exit 1（预期冲突，spawnSync 不抛）。
+    git(a, 'checkout', '-qb', 'side')
+    await writeFile(join(a, 'seed.txt'), 'side line\n', 'utf8')
+    git(a, 'commit', '-qam', 'side edit')
+    git(a, 'checkout', '-q', 'main')
+    await writeFile(join(a, 'seed.txt'), 'main line\n', 'utf8')
+    git(a, 'commit', '-qam', 'main edit')
+    spawnSync('git', ['merge', 'side'], { cwd: a, stdio: 'ignore' })
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new ConflictsEngine(runners.write, runners.readonly)
+    const result = await engine.conflictList(scopeOf(a))
+    expect(result.conflicts).toHaveLength(1)
+    expect(result.conflicts[0]!.code).toBe('UU')
+    expect(result.conflicts[0]!.path).toBe('seed.txt')
+    expect(git(b, 'status', '--porcelain')).toBe('')
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
+  })
+})

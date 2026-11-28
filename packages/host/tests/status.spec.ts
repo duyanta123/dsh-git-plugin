@@ -20,8 +20,7 @@ import type { SubprocessFace } from '../src/git-runner.ts'
 import { DEFAULT_OUTPUT_MAX_BYTES, GitRunner, READONLY_PREFIX } from '../src/git-runner.ts'
 import { GitService } from '../src/index.ts'
 import { StatusEngine } from '../src/status.ts'
-import { WorkspaceResolver } from '../src/workspace.ts'
-import { git, localSubprocess, makeGitService, scratchDir, type SpawnRecord } from './support.ts'
+import { git, localSubprocess, makeGitService, scratchDir, scopeOf, twinRepos, type SpawnRecord } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -46,9 +45,12 @@ function makeService(workspaceOverride: string, subprocess: SubprocessFace = loc
   }
 }
 
-/** status 引擎（engine 级缓存/去重断言用；cacheTtlMs 可控；subprocess 可注入包装替身）。 */
+/**
+ * status 引擎（engine 级缓存/去重断言用；cacheTtlMs 可控；subprocess 可注入包装替身）。
+ * 0.5.0 提交序列 2：StatusEngine 无 WorkspaceResolver 依赖——扫描世界由调用点的
+ * scope 夹具 scopeOf(repo) 显式携带（current 的首参）。
+ */
 function makeEngine(
-  workspaceOverride: string,
   cacheTtlMs: number,
   record?: SpawnRecord[],
   subprocess?: SubprocessFace,
@@ -57,7 +59,7 @@ function makeEngine(
   const runner = new GitRunner(face, 'git', {
     timeoutMs: 15_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
   }, READONLY_PREFIX)
-  return new StatusEngine(runner, new WorkspaceResolver(workspaceOverride), { cacheTtlMs })
+  return new StatusEngine(runner, { cacheTtlMs })
 }
 
 function statusSpawnCount(spawns: SpawnRecord[]): number {
@@ -331,34 +333,34 @@ describe('<2s 缓存与失效、并发去重（engine 级）', () => {
   it('TTL 内复用快照（不重扫）；invalidate 后重扫；TTL=0 每次重扫', async () => {
     const repo = await baseRepo('dshgit-st-cache-')
     const spawns: SpawnRecord[] = []
-    const engine = makeEngine(repo, 60_000, spawns)
-    const first = await engine.current()
+    const engine = makeEngine(60_000, spawns)
+    const first = await engine.current(scopeOf(repo))
     expect(first.availability).toBe('ready')
     expect(statusSpawnCount(spawns)).toBe(1)
-    const second = await engine.current()
+    const second = await engine.current(scopeOf(repo))
     expect(second).toBe(first) // 缓存命中：同一状态对象
     expect(statusSpawnCount(spawns)).toBe(1)
     engine.invalidate()
-    const third = await engine.current()
+    const third = await engine.current(scopeOf(repo))
     expect(third).not.toBe(first)
     expect(statusSpawnCount(spawns)).toBe(2)
 
     const freshSpawns: SpawnRecord[] = []
-    const noCache = makeEngine(repo, 0, freshSpawns)
-    await noCache.current()
-    await noCache.current()
+    const noCache = makeEngine(0, freshSpawns)
+    await noCache.current(scopeOf(repo))
+    await noCache.current(scopeOf(repo))
     expect(statusSpawnCount(freshSpawns)).toBe(2)
   })
 
   it('缓存感知外部变化：TTL=0 时工作区文件变化如实反映（快照是重扫结果，非陈旧缓存）', async () => {
     const repo = await baseRepo('dshgit-st-fresh-')
-    const engine = makeEngine(repo, 0)
-    const before = await engine.current()
+    const engine = makeEngine(0)
+    const before = await engine.current(scopeOf(repo))
     expect(before.availability).toBe('ready')
     if (before.availability !== 'ready') throw new Error('unreachable')
     expect(before.snapshot.clean).toBe(true)
     await writeFile(join(repo, 'tracked.txt'), 'changed\n', 'utf8')
-    const after = await engine.current()
+    const after = await engine.current(scopeOf(repo))
     if (after.availability !== 'ready') throw new Error('unreachable')
     expect(after.snapshot.clean).toBe(false)
     expect(after.snapshot.unstaged.some(change => change.path === 'tracked.txt')).toBe(true)
@@ -367,26 +369,49 @@ describe('<2s 缓存与失效、并发去重（engine 级）', () => {
   it('进行中扫描去重（ZCode statusRequests 语义）：并发 current 共享同一 Promise', async () => {
     const repo = await baseRepo('dshgit-st-dedup-')
     const spawns: SpawnRecord[] = []
-    const engine = makeEngine(repo, 0, spawns)
-    const [a, b] = await Promise.all([engine.current(), engine.current()])
+    const engine = makeEngine(0, spawns)
+    const [a, b] = await Promise.all([engine.current(scopeOf(repo)), engine.current(scopeOf(repo))])
     expect(a).toBe(b)
     expect(statusSpawnCount(spawns)).toBe(1) // 一次扫描（3 条并发命令 + rev-parse）
+  })
+
+  // 0.5.0 提交序列 2（计划 §7.1）：双仓同 oid——读只落 A。两仓 HEAD 逐字节同 oid
+  //（twinRepos 夹具钉死身份/日期/内容），唯一自由变量 = scope 指向：scopeOf(a) 的
+  // 快照世界必须恒为 A 仓（repoRoot/改动都来自 A），B 仓零接触。
+  it('双仓同 oid：scope A 的扫描只落 A 仓（B 世界不串入快照）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-st-twin-', cleanups)
+    expect(git(a, 'rev-parse', 'HEAD').trim()).toBe(oid)
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
+    // A 仓制造工作区改动（B 保持 clean）。
+    await writeFile(join(a, 'seed.txt'), 'changed in A\n', 'utf8')
+    const engine = makeEngine(0)
+    const snapshotA = await engine.current(scopeOf(a))
+    if (snapshotA.availability !== 'ready') throw new Error(`unreachable: ${snapshotA.availability}`)
+    expect(snapshotA.snapshot.repoRoot.toLowerCase()).toBe(a.toLowerCase())
+    expect(snapshotA.snapshot.unstaged.some(change => change.path === 'seed.txt')).toBe(true)
+    expect(snapshotA.snapshot.branch.oid).toBe(oid)
+    // 同一引擎换 scope B：世界整体切到 B（B 干净、同 HEAD oid——内容相同但 repoRoot 不同）。
+    const snapshotB = await engine.current(scopeOf(b))
+    if (snapshotB.availability !== 'ready') throw new Error(`unreachable: ${snapshotB.availability}`)
+    expect(snapshotB.snapshot.repoRoot.toLowerCase()).toBe(b.toLowerCase())
+    expect(snapshotB.snapshot.clean).toBe(true)
+    expect(snapshotB.snapshot.branch.oid).toBe(oid)
   })
 
   it('not-repository 态同样进缓存（稳定事实）；瞬时域错误不缓存', async () => {
     const plain = await scratchDir('dshgit-st-plain2-', cleanups)
     const spawns: SpawnRecord[] = []
-    const engine = makeEngine(plain, 60_000, spawns)
-    const first = await engine.current()
+    const engine = makeEngine(60_000, spawns)
+    const first = await engine.current(scopeOf(plain))
     expect(first.availability).toBe('not-repository')
     const revParseCount = spawns.filter(spawn => (spawn.argv as readonly string[]).includes('rev-parse')).length
-    const second = await engine.current()
+    const second = await engine.current(scopeOf(plain))
     expect(second).toBe(first)
     expect(spawns.filter(spawn => (spawn.argv as readonly string[]).includes('rev-parse'))).toHaveLength(revParseCount)
     // 工作区变成仓库后：TTL 内仍缓存旧态 → invalidate 后 ready。
     git(plain, 'init', '-q', '-b', 'main')
     engine.invalidate()
-    const third = await engine.current()
+    const third = await engine.current(scopeOf(plain))
     expect(third.availability).toBe('ready')
   })
 })
@@ -395,11 +420,11 @@ describe('竞态回归（P2-1 信号串扰 / P2-2 失效不感知）', () => {
   it('P2-1：并发双调用一方 abort 只拒绝自己，另一方必须成功（共享扫描不链接调用方 signal）', async () => {
     const repo = await baseRepo('dshgit-st-race-signal-')
     const spawns: SpawnRecord[] = []
-    const engine = makeEngine(repo, 0, spawns)
+    const engine = makeEngine(0, spawns)
     const callerA = new AbortController()
     const callerB = new AbortController()
-    const promiseA = engine.current(callerA.signal)
-    const promiseB = engine.current(callerB.signal)
+    const promiseA = engine.current(scopeOf(repo), callerA.signal)
+    const promiseB = engine.current(scopeOf(repo), callerB.signal)
     // 立即挂接 A 的结局（防 unhandledRejection），再同步 abort——abort 必然落在扫描
     // 在飞窗口内（同步先于任何 git 子进程收尾）。
     const settledA = promiseA.then(
@@ -444,8 +469,8 @@ describe('竞态回归（P2-1 信号串扰 / P2-2 失效不感知）', () => {
         return handle
       },
     }
-    const engine = makeEngine(repo, 60_000, undefined, face)
-    const pending = engine.current() // 写前扫描启动（status 本体随即被闸门扣住）
+    const engine = makeEngine(60_000, undefined, face)
+    const pending = engine.current(scopeOf(repo)) // 写前扫描启动（status 本体随即被闸门扣住）
     pending.catch(() => {}) // 防御：失败路径上不让共享 Promise 的拒绝变成 unhandledRejection
     await gateArmed // 确定性：写前扫描的 status 本体已 spawn 且被扣住（仍在飞）
 
@@ -456,7 +481,7 @@ describe('竞态回归（P2-1 信号串扰 / P2-2 失效不感知）', () => {
 
     // afterWrite() 语义：写后失效 → fresh 守卫读取必须看到写后世界。
     engine.invalidate()
-    const freshPromise = engine.current(undefined, { fresh: true })
+    const freshPromise = engine.current(scopeOf(repo), undefined, { fresh: true })
     // 不先放闸门：新代码下 fresh 是独立扫描（闸门只咬写前那一次），能独立完成；
     // 旧代码下 fresh 去重到被扣住的写前扫描 → 看门狗快速失败（而非 60s 超时挂死）。
     const fresh = await Promise.race([
@@ -479,7 +504,7 @@ describe('竞态回归（P2-1 信号串扰 / P2-2 失效不感知）', () => {
     // 不得回填 TTL 缓存——否则写后缓存被写前世界污染。
     const stale = await pending
     expect(stale.availability).toBe('ready')
-    const cachedAfter = await engine.current() // TTL 内非 fresh 读取
+    const cachedAfter = await engine.current(scopeOf(repo)) // TTL 内非 fresh 读取
     expect(cachedAfter).toBe(fresh)
     if (cachedAfter.availability !== 'ready') throw new Error(`unreachable: ${cachedAfter.availability}`)
     expect(cachedAfter.snapshot.clean).toBe(false)
@@ -508,8 +533,8 @@ describe('竞态回归（P2-1 信号串扰 / P2-2 失效不感知）', () => {
         return handle
       },
     }
-    const engine = makeEngine(repo, 60_000, undefined, face)
-    const pending = engine.current() // 写前扫描启动（status 本体随即被闸门扣住）
+    const engine = makeEngine(60_000, undefined, face)
+    const pending = engine.current(scopeOf(repo)) // 写前扫描启动（status 本体随即被闸门扣住）
     pending.catch(() => {}) // 防御：失败路径上不让共享 Promise 的拒绝变成 unhandledRejection
     await gateArmed
 
@@ -520,7 +545,7 @@ describe('竞态回归（P2-1 信号串扰 / P2-2 失效不感知）', () => {
       .toContain(' M tracked.txt')
 
     // 窗口内的 fresh 守卫读取：不得去重到被扣住的写前扫描，必须自扫见写后世界。
-    const freshPromise = engine.current(undefined, { fresh: true })
+    const freshPromise = engine.current(scopeOf(repo), undefined, { fresh: true })
     // 修复前代码在窗口内仍按 inFlight 查表去重 → fresh 扣死在闸门上 → 看门狗快速失败。
     const fresh = await Promise.race([
       freshPromise,
@@ -545,7 +570,7 @@ describe('竞态回归（P2-1 信号串扰 / P2-2 失效不感知）', () => {
 
     // 窗口闭合：迟到的 afterWrite()→invalidate() 清掉写前回填，世界收敛到写后。
     engine.invalidate()
-    const converged = await engine.current()
+    const converged = await engine.current(scopeOf(repo))
     if (converged.availability !== 'ready') throw new Error(`unreachable: ${converged.availability}`)
     expect(converged.snapshot.clean).toBe(false)
     expect(converged.snapshot.unstaged.some(change => change.path === 'tracked.txt')).toBe(true)

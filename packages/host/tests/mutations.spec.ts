@@ -18,8 +18,10 @@ import { join } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GitService } from '../src/index.ts'
-import { isOldGitRestore } from '../src/mutations.ts'
-import { git, makeGitService, scratchRepo } from './support.ts'
+import { isOldGitRestore, MutationEngine } from '../src/mutations.ts'
+import { git, makeGitService, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
+import { StatusEngine } from '../src/status.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 
@@ -367,5 +369,28 @@ describe('isOldGitRestore（极老 git 兜底的触发条件；无旧 git 可端
     expect(isOldGitRestore({
       exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', truncated: false,
     })).toBe(false)
+  })
+})
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——写只落 A（引擎级直构；service 面无法表达 scope 指向）──
+describe('mutations — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 的 unstage 只动 A 的 index（B 零接触）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-mu-twin-', cleanups)
+    await writeFile(join(a, 'seed.txt'), 'staged in A\n', 'utf8')
+    git(a, 'add', 'seed.txt')
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new MutationEngine(runners.write, new StatusEngine(runners.readonly, {}))
+    const result = await engine.unstage(scopeOf(a), ['seed.txt'])
+    expect(result.unstaged).toBe(1)
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: a, encoding: 'utf8' })).toContain(' M seed.txt')
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
+    expect(git(b, 'status', '--porcelain')).toBe('')
   })
 })

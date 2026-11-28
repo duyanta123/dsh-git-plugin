@@ -59,7 +59,7 @@ import { detectOperation } from './conflicts.ts'
 import { readHeadAfterOperation, throwOpFailure } from './op-guards.ts'
 import type { StatusEngine } from './status.ts'
 import type {
-  BranchMergeOptions, BranchMergeResult, GitStatusSnapshot, RebaseOptions, RebaseResult,
+  BranchMergeOptions, BranchMergeResult, GitRepoScope, GitStatusSnapshot, RebaseOptions, RebaseResult,
 } from './types.ts'
 
 /** merge/rebase 引擎构造项（logger 诊断位，conflicts.ts 同款）。 */
@@ -89,14 +89,15 @@ export class MergeRebaseEngine {
    * 分支合并（§4.3）：守卫链（文件头 1→7）→ `git merge <branch> [--ff-only|--no-ff]
    * [-m <msg>|--no-edit]` → HEAD 回读。冲突 ⇒ git/merge-conflict（op 'merge'，仓库留
    * 中间态，abortOperation 治愈）；up-to-date ⇒ 幂等成功（零提交，fastForward=false）。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    * @throws git/bad-request（'unacknowledged' / 'stale-base-revision' /
    *   'invalid-options'）、git/unknown-revision、git/operation-in-progress、
    *   git/dirty-worktree、git/no-branch、git/merge-conflict、git/no-repository、
-   *   git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/timeout、git/git-error。
    */
-  async branchMerge(options: BranchMergeOptions, signal?: AbortSignal): Promise<BranchMergeResult> {
+  async branchMerge(scope: GitRepoScope, options: BranchMergeOptions, signal?: AbortSignal): Promise<BranchMergeResult> {
     const op = 'branchMerge'
-    const { repoRoot, snapshot, oldOid } = await this.runGuards(op, options.acknowledged, options.baseRevision, signal)
+    const { repoRoot, snapshot, oldOid } = await this.runGuards(scope, op, options.acknowledged, options.baseRevision, signal)
     if (typeof options.branch !== 'string' || options.branch.trim() === '') {
       throw gitError('git/bad-request', `git ${op}: branch must be a non-empty string`, {
         reason: 'invalid-options', paths: [], expected: null, actual: null,
@@ -135,9 +136,9 @@ export class MergeRebaseEngine {
    * （op 'rebase'——continue 由批次一 operationContinue 驱动）；up-to-date ⇒ 幂等成功。
    * @throws 同 branchMerge。
    */
-  async rebase(options: RebaseOptions, signal?: AbortSignal): Promise<RebaseResult> {
+  async rebase(scope: GitRepoScope, options: RebaseOptions, signal?: AbortSignal): Promise<RebaseResult> {
     const op = 'rebase'
-    const { repoRoot, snapshot, oldOid } = await this.runGuards(op, options.acknowledged, options.baseRevision, signal)
+    const { repoRoot, snapshot, oldOid } = await this.runGuards(scope, op, options.acknowledged, options.baseRevision, signal)
     if (typeof options.upstream !== 'string' || options.upstream.trim() === '') {
       throw gitError('git/bad-request', `git ${op}: upstream must be a non-empty string`, {
         reason: 'invalid-options', paths: [], expected: null, actual: null,
@@ -178,6 +179,7 @@ export class MergeRebaseEngine {
    * 由各方法在入参校验后调 requireRevision + rejectOverlapsAndDirty（方案的 ③ 在 ④⑤ 前）。
    */
   private async runGuards(
+    scope: GitRepoScope,
     op: string,
     acknowledged: boolean,
     baseRevision: string | null,
@@ -190,7 +192,8 @@ export class MergeRebaseEngine {
       })
     }
     // 守卫 2：fresh status 扫描（绕 TTL 缓存——此刻的世界；error 三态就地抛出）。
-    const { repoRoot, snapshot } = await scanFresh(this.status, this.logger, op, signal)
+    // 0.5.0 提交序列 2：守卫世界读取与执行同一 scope（计划 §3.3，不变量 4）。
+    const { repoRoot, snapshot } = await scanFresh(this.status, scope, this.logger, op, signal)
     // 守卫 3：baseRevision 乐观并发（客户端视角的 HEAD 未变才许执行）。
     if (baseRevision !== null && baseRevision !== snapshot.branch.oid) {
       throw gitError('git/bad-request', `stale base revision: request was made against ${baseRevision}, HEAD is now ${snapshot.branch.oid ?? '(unborn)'}`, {

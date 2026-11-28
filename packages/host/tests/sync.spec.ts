@@ -38,13 +38,15 @@ import { execFileSync } from 'node:child_process'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi , afterEach } from 'vitest'
 import { GitService } from '../src/index.ts'
 import { sanitizeStderr } from '../src/error-codes.ts'
-import { classifyRemoteStderr, rejectionReason, upstreamStateOf } from '../src/remote-ops.ts'
+import { classifyRemoteStderr, rejectionReason, upstreamStateOf, RemoteOpsEngine } from '../src/remote-ops.ts'
 import type { RemoteStderrClass } from '../src/remote-ops.ts'
-import { git, makeGitService, scratchDir, scratchRepo } from './support.ts'
+import { git, makeGitService, scratchDir, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
 import type { SpawnRecord } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
+import { StatusEngine } from '../src/status.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 const envCleanups: Array<() => Promise<unknown>> = []
@@ -820,5 +822,41 @@ describe('定时 fetch — autoFetchIntervalMs（[清单 58]；失败仅 warn �
     // 两轮只产生一轮的 git 命令面（status/fetch 各一次；无第二次 fetch）。
     const fetchSpawns = record.filter(entry => entry.argv.includes('fetch'))
     expect(fetchSpawns).toHaveLength(1)
+  })
+})
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——写只落 A（fetch 只动 A 的 remote-tracking 面）──
+describe('remoteOps.fetch — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 的 fetch 只前进 A 的 origin/main（B 无 remote 零接触）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-sync-twin-', cleanups)
+    const bare = await scratchDir('dshgit-sync-twin-bare-', cleanups)
+    git(bare, 'init', '-q', '--bare', '-b', 'main')
+    git(a, 'remote', 'add', 'origin', bare)
+    git(a, 'push', '-q', 'origin', 'main')
+    // 第三方 clone 推进 bare（a 的 origin/main 落后一格——fetch 的意义面）。
+    const mirror = await scratchDir('dshgit-sync-twin-mirror-', cleanups)
+    git(mirror, 'clone', '-q', bare, '.')
+    await writeFile(join(mirror, 'seed.txt'), 'advanced\n', 'utf8')
+    git(mirror, 'add', '.')
+    git(mirror, 'commit', '-qm', 'advance')
+    git(mirror, 'push', '-q', 'origin', 'main')
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new RemoteOpsEngine(runners.network, runners.readonly, new StatusEngine(runners.readonly, {}))
+    const result = await engine.fetch(scopeOf(a), { remote: 'origin' })
+    expect(result.remote).toBe('origin')
+    expect(result.pruned).toBe(false)
+    const bareHead = git(bare, 'rev-parse', 'HEAD').trim()
+    expect(git(a, 'rev-parse', 'refs/remotes/origin/main').trim()).toBe(bareHead)
+    // B 零接触：无 remote、无 remote-tracking 引用、HEAD 不动。
+    expect(git(b, 'remote')).toBe('')
+    expect(git(b, 'for-each-ref', 'refs/remotes')).toBe('')
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
   })
 })

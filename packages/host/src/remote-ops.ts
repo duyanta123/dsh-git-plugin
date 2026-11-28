@@ -73,6 +73,10 @@
  * （剥 refs/heads/ 前缀——权威面；upstream 短名首段拆分为回落，remote 名含 '/' 的
  * 仓库短名拆分会错，ZCode parseTrackingRemoteName 语义仅作回落）；set-upstream 路径
  * 的两侧都用本地分支名（此时无 upstream 可拆，spec §1.5-3）。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * push/pull/fetch 首参改 `scope: GitRepoScope`（signal 保持最后）；守卫用的 fresh
+ * 扫描（scan-fresh.ts）与执行命令同一 scope（不变量 4）。
  */
 
 import { assertGitOk, classifyStderr, gitError, sanitizeStderr } from './error-codes.ts'
@@ -84,7 +88,7 @@ import { configGetScalar } from './op-guards.ts'
 import { scanFresh } from './scan-fresh.ts'
 import type { GitRunResult } from './git-runner.ts'
 import type { StatusEngine } from './status.ts'
-import type { FetchResult, GitStatusSnapshot, PullResult, PushResult } from './types.ts'
+import type { FetchResult, GitRepoScope, GitStatusSnapshot, PullResult, PushResult } from './types.ts'
 import type { FetchOptions, PushOptions } from './types.ts'
 
 // ---------- stderr 脱敏分类器（任务口径 ①：四类，导出供夹具单测） ----------
@@ -188,17 +192,18 @@ export class RemoteOpsEngine {
    *     由运行期 stderr 分类落 git/push-rejected）。
    * @throws git/bad-request 'force-unacknowledged'、git/no-branch、git/no-upstream、
    *   git/no-remote、git/choose-remote、git/diverged、git/push-rejected、git/auth-failed、
-   *   git/session-workspace-unresolved、git/no-repository（fresh 扫描顺带发现）、
-   *   git/timeout、git/git-error。
+   *   git/no-repository（fresh 扫描顺带发现）、git/timeout、git/git-error。
+   * 0.5.0 提交序列 2（计划 §3.3）：scope 首参（signal 保持最后）——守卫与执行同一
+   * scope（不变量 4），scanFresh 世界读取随之改签。
    */
-  async push(options: PushOptions, signal?: AbortSignal): Promise<PushResult> {
+  async push(scope: GitRepoScope, options: PushOptions, signal?: AbortSignal): Promise<PushResult> {
     // 守卫 0（v2 批次一）：force 的 C 级二次确认旗标——最先判，零命令执行。
     if (options.force === true && options.acknowledged !== true) {
       throw gitError('git/bad-request', 'git push: force push requires acknowledged=true (destructive confirmation gate; force overwrites the remote)', {
         reason: 'force-unacknowledged', paths: [], expected: null, actual: null,
       })
     }
-    const { repoRoot, snapshot } = await this.scanFresh('push', signal)
+    const { repoRoot, snapshot } = await this.scanFresh(scope, 'push', signal)
     const branch = this.requireBranch(snapshot)
     const up = upstreamStateOf(snapshot.branch)
     this.logger?.debug(`git push: upstream state=${up.state} upstream=${String(up.upstream)}`)
@@ -321,11 +326,11 @@ export class RemoteOpsEngine {
    * git/no-upstream，gone 态不跑 rev-list 也不跑 pull）→ diverged 预检 ⇒
    * git/pull-diverged → `git pull --ff-only --no-rebase`。
    * @throws git/no-branch、git/dirty-worktree、git/no-upstream、git/pull-diverged、
-   *   git/auth-failed、git/session-workspace-unresolved、git/no-repository、
-   *   git/timeout、git/git-error。
+   *   git/auth-failed、git/no-repository、git/timeout、git/git-error。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async pull(signal?: AbortSignal): Promise<PullResult> {
-    const { repoRoot, snapshot } = await this.scanFresh('pull', signal)
+  async pull(scope: GitRepoScope, signal?: AbortSignal): Promise<PullResult> {
+    const { repoRoot, snapshot } = await this.scanFresh(scope, 'pull', signal)
     const branch = this.requireBranch(snapshot)
 
     // 脏区拒绝（任务口径 ②）：快照非 clean 即拒（staged/unstaged/untracked/conflicted
@@ -419,11 +424,11 @@ export class RemoteOpsEngine {
    * fetch（spec §1.6；权限 B）：remote 解析链（显式入参 → 上游 remote（gone 也读）→
    * origin → 唯一 → no-remote/choose-remote）→ `git fetch --prune <remote>`；
    * detached/unborn 合法（fetch 不依赖当前分支）。
-   * @throws git/no-remote、git/choose-remote、git/auth-failed、
-   *   git/session-workspace-unresolved、git/no-repository、git/timeout、git/git-error。
+   * @throws git/no-remote、git/choose-remote、git/auth-failed、git/no-repository、
+   *   git/timeout、git/git-error。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async fetch(options: FetchOptions, signal?: AbortSignal): Promise<FetchResult> {
-    const { repoRoot, snapshot } = await this.scanFresh('fetch', signal)
+  async fetch(scope: GitRepoScope, options: FetchOptions, signal?: AbortSignal): Promise<FetchResult> {
+    const { repoRoot, snapshot } = await this.scanFresh(scope, 'fetch', signal)
     const branch = snapshot.branch.detached || snapshot.branch.unborn ? null : snapshot.branch.name
 
     let remote = typeof options.remote === 'string' && options.remote !== '' ? options.remote : null
@@ -533,10 +538,11 @@ export class RemoteOpsEngine {
 
   /** fresh status 扫描（守卫世界读取 + repoRoot；三态 error 就地抛出）。 */
   private scanFresh(
+    scope: GitRepoScope,
     op: string,
     signal?: AbortSignal,
   ): Promise<{ repoRoot: string; snapshot: GitStatusSnapshot }> {
-    return scanFresh(this.status, this.logger, op, signal)
+    return scanFresh(this.status, scope, this.logger, op, signal)
   }
 }
 

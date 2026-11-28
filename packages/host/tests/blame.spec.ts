@@ -25,8 +25,7 @@ import {
 } from '../src/blame.ts'
 import { DEFAULT_OUTPUT_MAX_BYTES, GitRunner, READONLY_PREFIX } from '../src/git-runner.ts'
 import { GitService } from '../src/index.ts'
-import { WorkspaceResolver } from '../src/workspace.ts'
-import { git, localSubprocess, makeGitService, scratchRepo } from './support.ts'
+import { git, localSubprocess, makeGitService, scratchRepo, scopeOf, twinRepos } from './support.ts'
 
 // 真实 git 子进程用例（含 50k 行 blame）——testTimeout 90s 高于全局 60s 基线的
 // 文件级放宽（60s 全局基线之上仍需裕量；hookTimeout 60s 与基线同值），非重复键，保留。
@@ -37,11 +36,14 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()!()
 })
 
+// 0.5.0 提交序列 2：BlameEngine 无 WorkspaceResolver 依赖——repo 目录由调用点的
+// scope 夹具 scopeOf(repo) 显式携带（blame 的首参）。
 function makeEngine(repo: string, outputMaxBytes?: number): BlameEngine {
+  void repo
   const runner = new GitRunner(localSubprocess(), 'git', {
     timeoutMs: 30_000, outputMaxBytes: outputMaxBytes ?? DEFAULT_OUTPUT_MAX_BYTES,
   }, READONLY_PREFIX)
-  return new BlameEngine(runner, new WorkspaceResolver(repo), outputMaxBytes !== undefined ? { outputMaxBytes } : {})
+  return new BlameEngine(runner, outputMaxBytes !== undefined ? { outputMaxBytes } : {})
 }
 
 function makeService(workspaceOverride: string, outputMaxBytes?: number): InstanceType<typeof GitService> {
@@ -101,6 +103,28 @@ async function rejectionOf(run: () => Promise<unknown>): Promise<{ code: string;
 const alice = { name: 'Alice', email: 'alice@example.com' }
 const bob = { name: 'Bob', email: 'bob@example.com' }
 
+// 0.5.0 提交序列 2（计划 §7.1）：双仓同 oid——读只落 A。两仓 HEAD 逐字节同 oid，
+// 唯一自由变量 = scope 指向：scopeOf(a) 的 blame 世界必须恒为 A 仓的文件。
+describe('blame — 双仓同 oid（scope 隔离）', () => {
+  it('双仓同 oid：scope A 的 blame 只读 A 仓文件（B 仓同 oid 不串世界）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-blame-twin-', cleanups)
+    // A 仓改 seed.txt 内容且不提交（第二行 = 全零 oid 的工作区行）；B 仓保持 seed-only。
+    writeFileSync(join(a, 'seed.txt'), 'twin\nchanged in A\n', 'utf8')
+    const result = await makeEngine(a).blame(scopeOf(a), { path: 'seed.txt' })
+    expect(result.lineCount).toBe(2)
+    expect(result.ranges).toHaveLength(2)
+    expect(result.ranges[0]?.oid).toBe(oid) // 第一行 = 两仓共同的 HEAD 提交
+    expect(result.ranges[1]?.oid).toBe('0'.repeat(40)) // 第二行 = A 仓未提交修改
+    // 同一 path 在 B 仓仍 = 共同提交的世界（1 行、无全零段）——scope 隔离的硬证据。
+    const worldB = await makeEngine(b).blame(scopeOf(b), { path: 'seed.txt' })
+    expect(worldB.lineCount).toBe(1)
+    expect(worldB.ranges[0]?.oid).toBe(oid)
+    // B 仓从未被动过（读操作不落盘的另一半佐证）。
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
+    expect(git(b, 'status', '--porcelain')).toBe('')
+  })
+})
+
 describe('blame — 全区多作者（world 对照）', () => {
   it('多作者多提交：区间合并正确、author/authorAt/subject 与 world 逐字段一致（pickaxe oracle）', async () => {
     const repo = await scratchRepo('dshgit-blame-multi-', cleanups)
@@ -112,7 +136,7 @@ describe('blame — 全区多作者（world 对照）', () => {
     const aliceOid = pickaxeOid(repo, 'alpha-1', 'f.txt')
     const bobOid = pickaxeOid(repo, 'beta-4', 'f.txt')
 
-    const result = await makeEngine(repo).blame({ path: 'f.txt' })
+    const result = await makeEngine(repo).blame(scopeOf(repo), { path: 'f.txt' })
     expect(result.path).toBe('f.txt')
     expect(result.ref).toBeNull()
     expect(result.truncated).toBe(false)
@@ -140,7 +164,7 @@ describe('blame — 全区多作者（world 对照）', () => {
     writeFileSync(join(repo, 'empty.txt'), '', 'utf8')
     git(repo, 'add', 'empty.txt')
     git(repo, 'commit', '-qm', 'empty file')
-    const result = await makeEngine(repo).blame({ path: 'empty.txt' })
+    const result = await makeEngine(repo).blame(scopeOf(repo), { path: 'empty.txt' })
     expect(result).toMatchObject({ path: 'empty.txt', ref: null, lineCount: 0, truncated: false, ranges: [], commits: [] })
   })
 
@@ -151,7 +175,7 @@ describe('blame — 全区多作者（world 对照）', () => {
     git(repo, 'commit', '-qm', 'committed line')
     const committedOid = git(repo, 'rev-parse', 'HEAD').trim()
     writeFileSync(join(repo, 'f.txt'), 'committed\nuncommitted edit\n', 'utf8')
-    const result = await makeEngine(repo).blame({ path: 'f.txt' })
+    const result = await makeEngine(repo).blame(scopeOf(repo), { path: 'f.txt' })
     expect(result.ranges).toHaveLength(2)
     expect(result.ranges[0]).toMatchObject({ startLine: 1, count: 1, oid: committedOid })
     expect(result.ranges[1]).toMatchObject({
@@ -172,7 +196,7 @@ describe('blame — -L 区间（D3=B 分片纪律）', () => {
     const c1 = pickaxeOid(repo, 'l1', 'f.txt')
     const c2 = pickaxeOid(repo, 'l5-x', 'f.txt')
 
-    const full = await makeEngine(repo).blame({ path: 'f.txt' })
+    const full = await makeEngine(repo).blame(scopeOf(repo), { path: 'f.txt' })
     expect(full.ranges).toEqual([
       { startLine: 1, count: 4, oid: c1, authorName: expect.any(String), authoredAt: expect.any(String) },
       { startLine: 5, count: 1, oid: c2, authorName: expect.any(String), authoredAt: expect.any(String) },
@@ -180,7 +204,7 @@ describe('blame — -L 区间（D3=B 分片纪律）', () => {
     ])
 
     // 区间 2..4：行号与全区一致（同 oid 同行号）；区间结果按行号展开 == 全区切片。
-    const slice = await makeEngine(repo).blame({ path: 'f.txt', range: { start: 2, end: 4 } })
+    const slice = await makeEngine(repo).blame(scopeOf(repo), { path: 'f.txt', range: { start: 2, end: 4 } })
     expect(slice.truncated).toBe(false)
     const fullOwners = lineOwnerOids(full)
     const sliceOwners = lineOwnerOids(slice)
@@ -191,7 +215,7 @@ describe('blame — -L 区间（D3=B 分片纪律）', () => {
       { startLine: 2, count: 3, oid: c1, authorName: expect.any(String), authoredAt: expect.any(String) },
     ])
     // 区间 5..6 跨两段：边界行 5（c2）与 6（c1）与全区一致。
-    const cross = await makeEngine(repo).blame({ path: 'f.txt', range: { start: 5, end: 6 } })
+    const cross = await makeEngine(repo).blame(scopeOf(repo), { path: 'f.txt', range: { start: 5, end: 6 } })
     expect(cross.ranges).toEqual([
       { startLine: 5, count: 1, oid: c2, authorName: expect.any(String), authoredAt: expect.any(String) },
       { startLine: 6, count: 1, oid: c1, authorName: expect.any(String), authoredAt: expect.any(String) },
@@ -212,20 +236,20 @@ describe('blame — -L 区间（D3=B 分片纪律）', () => {
     const c2 = pickaxeOid(repo, 'c2 line 25001', 'big.txt')
 
     const engine = makeEngine(repo)
-    const oversize = await rejectionOf(() => engine.blame({ path: 'big.txt' }))
+    const oversize = await rejectionOf(() => engine.blame(scopeOf(repo), { path: 'big.txt' }))
     expect(oversize.code).toBe('git/blame-oversized')
     expect(oversize.details).toEqual({ path: 'big.txt', lineCount: 50_001, maxLines: BLAME_MAX_LINES })
 
     // 分片 1：-L 1,50_000（恰在硬顶内）成功，truncated=false；首段归属 c1。
-    const slice = await engine.blame({ path: 'big.txt', range: { start: 1, end: 50_000 } })
+    const slice = await engine.blame(scopeOf(repo), { path: 'big.txt', range: { start: 1, end: 50_000 } })
     expect(slice.truncated).toBe(false)
     expect(slice.lineCount).toBe(50_001)
     expect(slice.ranges[0]).toMatchObject({ startLine: 1, count: 25_000, oid: c1 })
     expect(slice.ranges[1]).toMatchObject({ startLine: 25_001, count: 25_000, oid: c2 })
 
     // 相邻窗口边界一致：窗口 A 尾行（25_000）与窗口 B 首行（25_001）归属与 pickaxe 同。
-    const windowA = await engine.blame({ path: 'big.txt', range: { start: 24_999, end: 25_000 } })
-    const windowB = await engine.blame({ path: 'big.txt', range: { start: 25_001, end: 25_002 } })
+    const windowA = await engine.blame(scopeOf(repo), { path: 'big.txt', range: { start: 24_999, end: 25_000 } })
+    const windowB = await engine.blame(scopeOf(repo), { path: 'big.txt', range: { start: 25_001, end: 25_002 } })
     expect(windowA.ranges).toEqual([
       { startLine: 24_999, count: 2, oid: c1, authorName: expect.any(String), authoredAt: expect.any(String) },
     ])
@@ -240,7 +264,7 @@ describe('blame — -L 区间（D3=B 分片纪律）', () => {
     writeFileSync(join(repo, 'big.txt'), body, 'utf8')
     git(repo, 'add', 'big.txt')
     git(repo, 'commit', '-qm', '50k lines')
-    const result = await makeEngine(repo).blame({ path: 'big.txt', range: { start: 1, end: 60_000 } })
+    const result = await makeEngine(repo).blame(scopeOf(repo), { path: 'big.txt', range: { start: 1, end: 60_000 } })
     expect(result.truncated).toBe(true)
     expect(result.lineCount).toBe(50_001)
     // 同 oid 连续行合并为一段（单提交写入全部行）。
@@ -257,10 +281,10 @@ describe('blame — -L 区间（D3=B 分片纪律）', () => {
     git(repo, 'commit', '-qm', '150 lines')
     // floor(12_800/128) = 100 ⇒ 有效上限 100（< BLAME_MAX_LINES）。
     const engine = makeEngine(repo, 12_800)
-    const oversize = await rejectionOf(() => engine.blame({ path: 'f.txt' }))
+    const oversize = await rejectionOf(() => engine.blame(scopeOf(repo), { path: 'f.txt' }))
     expect(oversize.code).toBe('git/blame-oversized')
     expect(oversize.details).toEqual({ path: 'f.txt', lineCount: 150, maxLines: 100 })
-    const clamped = await engine.blame({ path: 'f.txt', range: { start: 1, end: 150 } })
+    const clamped = await engine.blame(scopeOf(repo), { path: 'f.txt', range: { start: 1, end: 150 } })
     expect(clamped.truncated).toBe(true)
     expect(clamped.ranges[0]!.count).toBe(100)
   })
@@ -278,7 +302,7 @@ describe('blame — ref 模式与错误形状', () => {
       Number(git(repo, 'count-objects', '-v').split('\n')
         .find((line) => line.startsWith('count:'))!.slice('count:'.length).trim())
     const before = looseObjectCount()
-    const result = await makeEngine(repo).blame({ path: 'f.txt', ref: 'HEAD' })
+    const result = await makeEngine(repo).blame(scopeOf(repo), { path: 'f.txt', ref: 'HEAD' })
     expect(result.lineCount).toBe(2) // 探测照常出精确值（numstat 路径工作）
     expect(looseObjectCount()).toBe(before)
     // 命令等价性（hash 算法无关）：`hash-object -t tree --stdin`（无 -w）与 `mktree`
@@ -299,14 +323,14 @@ describe('blame — ref 模式与错误形状', () => {
     git(repo, 'commit', '-qam', 'v2')
     const headOid = git(repo, 'rev-parse', 'HEAD').trim()
 
-    const atV1 = await makeEngine(repo).blame({ path: 'f.txt', ref: 'HEAD~1' })
+    const atV1 = await makeEngine(repo).blame(scopeOf(repo), { path: 'f.txt', ref: 'HEAD~1' })
     expect(atV1.ref).toBe('HEAD~1')
     expect(atV1.lineCount).toBe(1)
     expect(atV1.ranges).toEqual([
       { startLine: 1, count: 1, oid: v1Oid, authorName: expect.any(String), authoredAt: expect.any(String) },
     ])
 
-    const atHead = await makeEngine(repo).blame({ path: 'f.txt', ref: 'HEAD' })
+    const atHead = await makeEngine(repo).blame(scopeOf(repo), { path: 'f.txt', ref: 'HEAD' })
     expect(atHead.lineCount).toBe(2)
     expect(atHead.ranges.map((range) => range.oid)).toEqual([v1Oid, headOid])
   })
@@ -317,7 +341,7 @@ describe('blame — ref 模式与错误形状', () => {
     git(repo, 'add', 'bin.dat')
     git(repo, 'commit', '-qm', 'binary with two text lines')
     const oid = git(repo, 'rev-parse', 'HEAD').trim()
-    const result = await makeEngine(repo).blame({ path: 'bin.dat', ref: 'HEAD' })
+    const result = await makeEngine(repo).blame(scopeOf(repo), { path: 'bin.dat', ref: 'HEAD' })
     expect(result.lineCount).toBe(2)
     expect(result.ranges).toEqual([
       { startLine: 1, count: 2, oid, authorName: expect.any(String), authoredAt: expect.any(String) },
@@ -329,7 +353,7 @@ describe('blame — ref 模式与错误形状', () => {
     writeFileSync(join(repo, 'f.txt'), 'x\n', 'utf8')
     git(repo, 'add', 'f.txt')
     git(repo, 'commit', '-qm', 'seed')
-    const rejection = await rejectionOf(() => makeEngine(repo).blame({ path: 'nope.txt' }))
+    const rejection = await rejectionOf(() => makeEngine(repo).blame(scopeOf(repo), { path: 'nope.txt' }))
     expect(rejection.code).toBe('git/git-error')
     // git 原文进 details.stderr（sanitizeStderr 后）——message 只有 op 与退出码。
     expect(String(rejection.details.stderr)).toContain("no such path 'nope.txt' in HEAD")
@@ -340,7 +364,7 @@ describe('blame — ref 模式与错误形状', () => {
     writeFileSync(join(repo, 'f.txt'), 'x\n', 'utf8')
     git(repo, 'add', 'f.txt')
     git(repo, 'commit', '-qm', 'seed')
-    const rejection = await rejectionOf(() => makeEngine(repo).blame({ path: '../outside.txt' }))
+    const rejection = await rejectionOf(() => makeEngine(repo).blame(scopeOf(repo), { path: '../outside.txt' }))
     expect(rejection.code).toBe('git/git-error')
   })
 
@@ -350,16 +374,16 @@ describe('blame — ref 模式与错误形状', () => {
     git(repo, 'add', 'f.txt')
     git(repo, 'commit', '-qm', 'seed')
     const engine = makeEngine(repo)
-    const emptyPath = await rejectionOf(() => engine.blame({ path: '' }))
+    const emptyPath = await rejectionOf(() => engine.blame(scopeOf(repo), { path: '' }))
     expect(emptyPath.code).toBe('git/bad-request')
     expect(emptyPath.details.reason).toBe('invalid-options')
-    const badRange = await rejectionOf(() => engine.blame({ path: 'f.txt', range: { start: 3, end: 1 } }))
+    const badRange = await rejectionOf(() => engine.blame(scopeOf(repo), { path: 'f.txt', range: { start: 3, end: 1 } }))
     expect(badRange.code).toBe('git/bad-request')
     expect(badRange.details.reason).toBe('invalid-options')
-    const zeroStart = await rejectionOf(() => engine.blame({ path: 'f.txt', range: { start: 0, end: 1 } }))
+    const zeroStart = await rejectionOf(() => engine.blame(scopeOf(repo), { path: 'f.txt', range: { start: 0, end: 1 } }))
     expect(zeroStart.details.reason).toBe('invalid-options')
     // start 超出文件行数：git 自身拒绝（"file f.txt has only 1 lines"）。
-    const beyond = await rejectionOf(() => engine.blame({ path: 'f.txt', range: { start: 100, end: 200 } }))
+    const beyond = await rejectionOf(() => engine.blame(scopeOf(repo), { path: 'f.txt', range: { start: 100, end: 200 } }))
     expect(beyond.code).toBe('git/git-error')
     expect(String(beyond.details.stderr)).toContain('has only 1 line')
   })
@@ -371,7 +395,7 @@ describe('blame — ref 模式与错误形状', () => {
     git(repo, 'commit', '-qm', 'two lines')
     const service = makeService(repo)
     const viaService = await service.blame({ path: 'f.txt' })
-    const viaEngine = await makeEngine(repo).blame({ path: 'f.txt' })
+    const viaEngine = await makeEngine(repo).blame(scopeOf(repo), { path: 'f.txt' })
     expect(viaService).toEqual(viaEngine)
   })
 })

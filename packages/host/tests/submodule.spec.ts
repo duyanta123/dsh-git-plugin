@@ -18,8 +18,9 @@ import { join } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GitService } from '../src/index.ts'
-import { assembleSubmoduleEntries, parseSubmoduleLines } from '../src/submodule.ts'
-import { git, makeGitService, scratchDir, scratchRepo } from './support.ts'
+import { assembleSubmoduleEntries, parseSubmoduleLines, SubmoduleEngine } from '../src/submodule.ts'
+import { git, makeGitService, scratchDir, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
 
 // submodule 递归夹具慢（真仓嵌套 add/deinit/推进）——90s 文件级放宽高于全局基线，
 // 非 60s 重复，保留（vi.setConfig 收敛任务的豁免面）。
@@ -187,5 +188,33 @@ describe('submoduleStatus — [清单 61] 只列不递归（§6.7）', () => {
       [{ prefix: ' ', oid: '0123456789012345678901234567890123456789', path: 'a' }],
       [{ prefix: ' ', oid: 'fedcba9876543210fedcba9876543210fedcba98', path: 'b' }],
     )).toThrow()
+  })
+})
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——读只落 A（submoduleStatus 世界隔离）──
+describe('submoduleStatus — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 只见 A 的 submodule（B 空）', async () => {
+    const { a, b } = await twinRepos('dshgit-sub-twin-', cleanups)
+    const child = await scratchDir('dshgit-sub-twin-child-', cleanups)
+    git(child, 'init', '-q', '-b', 'main')
+    writeFileSync(join(child, 'c.txt'), 'child content\n', 'utf8')
+    git(child, 'add', 'c.txt')
+    git(child, 'commit', '-qm', 'child seed')
+    addSubmodule(a, child, 'sub')
+    git(a, 'commit', '-qm', 'add sub')
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new SubmoduleEngine(runners.readonly)
+    const worldA = await engine.submoduleStatus(scopeOf(a))
+    expect(worldA.submodules.map((entry) => entry.path)).toEqual(['sub'])
+    expect(worldA.submodules[0]!.state).toBe('clean')
+    const worldB = await engine.submoduleStatus(scopeOf(b))
+    expect(worldB.submodules).toEqual([])
   })
 })

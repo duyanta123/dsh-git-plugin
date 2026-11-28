@@ -32,6 +32,12 @@
  *      有 worktree 侧变更 → `git restore --worktree`；仅暂存条目 / 冲突文件 / 未知路径 ⇒
  *      'not-discardable' **整请求拒绝**（spec §1.3 的 unmerged 路径 restore 非零退出
  *      git-error 升级为前置拒绝——错误可读、零副作用）。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * stage/unstage/discard 首参改 `scope: GitRepoScope`（signal 保持最后）；守卫用的
+ * fresh 扫描与命令执行同一 scope（不变量 4）；原「git/session-workspace-unresolved
+ * 经 WorkspaceResolver 解析」链路随之消失——scope 由请求携带，缺仓由 fresh 扫描
+ * 的 git/no-repository 承担。
  */
 
 import { assertGitOk, gitError } from './error-codes.ts'
@@ -40,7 +46,7 @@ import type { GitRunner, GitRunResult } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { scanFresh } from './scan-fresh.ts'
 import type { StatusEngine } from './status.ts'
-import type { GitStatusSnapshot, DiscardOptions, DiscardResult, StageResult, UnstageResult } from './types.ts'
+import type { GitRepoScope, GitStatusSnapshot, DiscardOptions, DiscardResult, StageResult, UnstageResult } from './types.ts'
 
 /** git 全局位字面路径旗标（runner 环境变量 GIT_LITERAL_PATHSPECS=1 的命令行双保险）。 */
 const LITERAL_PATHSPECS = ['--literal-pathspecs'] as const
@@ -79,13 +85,14 @@ export class MutationEngine {
    * 空数组 ⇒ `git/no-paths`（任务口径；spec §1.3 的 `paths=[] ⇒ git add -A` 语义按任务
    * 口径收敛为拒绝——见 ModuleResult.openIssues）。
    * @returns 去重后的路径数（命令一次处理全部，全成 ⇒ 该数；部分不成 ⇒ 整命令非零失败）。
-   * @throws git/no-paths、git/session-workspace-unresolved、git/no-repository（经
-   *   fresh 扫描顺带发现）、git/git-error、git/timeout。
+   * @throws git/no-paths、git/no-repository（经 fresh 扫描顺带发现）、git/git-error、
+   *   git/timeout。0.5.0 提交序列 2：scope 首参（计划 §3.3——守卫与执行同一 scope，
+   *   不变量 4）。
    */
-  async stage(paths: readonly string[], signal?: AbortSignal): Promise<StageResult> {
+  async stage(scope: GitRepoScope, paths: readonly string[], signal?: AbortSignal): Promise<StageResult> {
     const unique = dedupe(paths)
     if (unique.length === 0) throw noPaths('stage')
-    const { repoRoot } = await this.scanFresh('stage', signal)
+    const { repoRoot } = await this.scanFresh(scope, 'stage', signal)
     const result = await this.git.run(
       [...LITERAL_PATHSPECS, 'add', '--', ...unique],
       { cwd: repoRoot, op: 'stage(git add)', signal: signalOf(signal) },
@@ -100,13 +107,13 @@ export class MutationEngine {
    * 回落 `git reset HEAD -- <paths>`。不在暂存视图内的路径按 no-op 跳过（幂等：
    * 本机实测 restore --staged 对未知路径 exit 1 "did not match"，重击不报错）。
    * @returns 实际参与命令的去重路径数。
-   * @throws git/no-paths、git/session-workspace-unresolved、git/no-repository、
-   *   git/git-error、git/timeout。
+   * @throws git/no-paths、git/no-repository、git/git-error、git/timeout。
+   * 0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async unstage(paths: readonly string[], signal?: AbortSignal): Promise<UnstageResult> {
+  async unstage(scope: GitRepoScope, paths: readonly string[], signal?: AbortSignal): Promise<UnstageResult> {
     const unique = dedupe(paths)
     if (unique.length === 0) throw noPaths('unstage')
-    const { repoRoot, snapshot } = await this.scanFresh('unstage', signal)
+    const { repoRoot, snapshot } = await this.scanFresh(scope, 'unstage', signal)
     const stagedPaths = new Set(snapshot.staged.map(change => change.path))
     const target = unique.filter(path => stagedPaths.has(path))
     if (target.length === 0) return { unstaged: 0 }
@@ -144,10 +151,10 @@ export class MutationEngine {
    * untracked ⇒ `git clean -fd -- <paths>`（混合列表拆两批，先 restore 后 clean——
    * 不可逆删除只在实际回退成功后发生）。任一守卫失败 ⇒ `git/bad-request`，零命令执行。
    * @returns restore 批 + clean 批的去重路径合计。
-   * @throws git/no-paths、git/bad-request（三守卫）、git/session-workspace-unresolved、
-   *   git/no-repository、git/git-error、git/timeout。
+   * @throws git/no-paths、git/bad-request（三守卫）、git/no-repository、git/git-error、
+   *   git/timeout。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async discard(options: DiscardOptions, signal?: AbortSignal): Promise<DiscardResult> {
+  async discard(scope: GitRepoScope, options: DiscardOptions, signal?: AbortSignal): Promise<DiscardResult> {
     const unique = dedupe(options.paths)
     if (unique.length === 0) throw noPaths('discard')
 
@@ -158,7 +165,7 @@ export class MutationEngine {
     }
 
     // 守卫 2+3 的世界读取：fresh 扫描（绕 TTL 缓存——路由要此刻的世界）。
-    const { repoRoot, snapshot } = await this.scanFresh('discard', signal)
+    const { repoRoot, snapshot } = await this.scanFresh(scope, 'discard', signal)
 
     // 守卫 2：baseRevision 乐观并发（客户端视角的 HEAD 未变才许执行）。
     if (options.baseRevision !== null && options.baseRevision !== snapshot.branch.oid) {
@@ -207,10 +214,11 @@ export class MutationEngine {
 
   /** fresh status 扫描（守卫世界读取 + repoRoot；三态的 error 就地抛出）。 */
   private scanFresh(
+    scope: GitRepoScope,
     op: string,
     signal?: AbortSignal,
   ): Promise<{ repoRoot: string; snapshot: GitStatusSnapshot }> {
-    return scanFresh(this.status, this.logger, op, signal)
+    return scanFresh(this.status, scope, this.logger, op, signal)
   }
 }
 

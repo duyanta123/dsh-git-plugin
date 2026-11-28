@@ -29,6 +29,10 @@
  * 通道（Config 是 schemastery JSON 面带不了函数；fs/llm 切片源是宿主能力服务
  * ctx.get，gh 无对应宿主能力源——方案 §6.7/§6.10），verify-load 的 createPr/prForBranch
  * 只断负路径（ghCommand 指向解析不到的固件名 ⇒ pr-tool-missing）。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * createPr/prForBranch 首参改 `scope: GitRepoScope`（signal 保持最后）：gh 的 cwd =
+ * scope.workspaceRoot——内部 WorkspaceResolver 依赖删除（构造项同删）。
  */
 
 import { sanitizeStderr } from './error-codes.ts'
@@ -36,8 +40,7 @@ import { gitError } from './error-codes.ts'
 import type { SubprocessFace } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import type { GitRunner } from './git-runner.ts'
-import type { WorkspaceResolver } from './workspace.ts'
-import type { PrCreateOptions, PrLinkResult, PrResult } from './types.ts'
+import type { GitRepoScope, PrCreateOptions, PrLinkResult, PrResult } from './types.ts'
 
 /** gh 单次调用的默认 stdout 上限字节（URL/JSON 输出远小于此——防失控回显）。 */
 export const GH_OUTPUT_MAX_BYTES = 4 * 1024 * 1024
@@ -119,8 +122,6 @@ export class PrEngine {
     private readonly transport: GhTransport,
     /** 只读 git 实例（prForBranch 的 upstream 推断探测）。 */
     private readonly gitRead: GitRunner,
-    /** 工作区解析（gh 的 cwd = 仓库根；解析失败 ⇒ session-workspace-unresolved 穿透）。 */
-    private readonly workspace: WorkspaceResolver,
     options: PrEngineOptions = {},
   ) {
     this.ghCommand = options.ghCommand ?? 'gh'
@@ -133,10 +134,10 @@ export class PrEngine {
   /**
    * 创建 PR（写操作）：守卫链（零命令段）→ auth 预检 → `gh pr create`。
    * @throws git/bad-request（'unacknowledged' / 'invalid-options'）、
-   *   git/pr-tool-missing、git/pr-create-failed、git/session-workspace-unresolved、
-   *   git/timeout。
+   *   git/pr-tool-missing、git/pr-create-failed、git/timeout。
+   *   0.5.0 提交序列 2：scope 首参（计划 §3.3）——gh 的 cwd = scope.workspaceRoot。
    */
-  async createPr(options: PrCreateOptions, signal?: AbortSignal): Promise<PrResult> {
+  async createPr(scope: GitRepoScope, options: PrCreateOptions, signal?: AbortSignal): Promise<PrResult> {
     // 守卫 1：danger 闸（最先判，零命令执行——创建 PR 是外部可见写动作）。
     if (options.acknowledged !== true) {
       throw gitError('git/bad-request', 'git createPr requires acknowledged=true (destructive confirmation gate)', {
@@ -150,7 +151,7 @@ export class PrEngine {
     }
     const base = requireBranchArg(options.base, 'base')
     const head = requireBranchArg(options.head, 'head')
-    const { root } = await this.workspace.resolve()
+    const root = scope.workspaceRoot
     const executable = await this.resolveGh('createPr', signal)
     await this.requireGhAuth('createPr', executable, root, signal)
 
@@ -176,14 +177,14 @@ export class PrEngine {
    * 查询分支关联 PR（[69]，只读）：gh 缺失 ⇒ pr-tool-missing；查询失败/无关联/
    * 不可解析 ⇒ **null**（UI 静默降级）。
    * @throws git/bad-request 'invalid-options'（branch 形状）、git/pr-tool-missing、
-   *   git/session-workspace-unresolved、git/timeout。
+   *   git/timeout。0.5.0 提交序列 2：scope 首参（计划 §3.3）。
    */
-  async prForBranch(branch: string, signal?: AbortSignal): Promise<PrLinkResult | null> {
+  async prForBranch(scope: GitRepoScope, branch: string, signal?: AbortSignal): Promise<PrLinkResult | null> {
     const headBranch = requireBranchArg(branch, 'branch')
     if (headBranch === null) {
       throw badRequestInvalid('git prForBranch: a non-empty branch name is required')
     }
-    const { root } = await this.workspace.resolve()
+    const root = scope.workspaceRoot
     const executable = await this.resolveGh('prForBranch', signal)
     const head = await this.inferUpstreamHead(root, headBranch, signal)
     const result = await this.runGh('prForBranch', executable, ['pr', 'view', head, '--json', 'url,state'], root, undefined, signal)

@@ -63,7 +63,7 @@ import type {
   CheckpointDiffOptions, CheckpointFileDiff, CheckpointListResult, CheckpointRestoreOptions, CheckpointRestoreResult,
   CommitDetail, CommitOptions, CommitResult, CommitScanResult, CompareOptions, ConflictListResult,
   ConflictMarkOptions, ConflictMarkResult, ConflictResolveOptions, ConflictResolveResult, DiffResult, DiffScope,
-  DiscardOptions, DiscardResult, FetchOptions, FetchResult, GeneratedCommitMessage, GitFollowCommand, GitIdentityResult,
+  DiscardOptions, DiscardResult, FetchOptions, FetchResult, GeneratedCommitMessage, GitFollowCommand, GitIdentityResult, GitRepoScope,
   GitIdentityScope, GitPingResult, GitStatusFrame, GitStatusSnapshot, InitResult, LogOptions, LogPage, OperationContinueResult, PrCreateOptions,
   PrDescription, PrLinkResult, PrResult, PullResult, PushOptions,
   PushResult, RebaseOptions, RebaseResult, RefsSnapshot, RepoDiagnostics, RemoteListResult, ResetOptions, RevertOptions, ShowOptions,
@@ -106,6 +106,15 @@ const IDENTITY_SCOPE_FLAGS: Readonly<Record<GitIdentityScope, readonly string[]>
   global: ['--global'],
   system: ['--system'],
 })
+
+/**
+ * c2 过渡 scope 的 sessionId 占位（0.5.0 提交序列 2 中间态，提交序列 5 删除）：
+ * lookup 接线（c5）前 wire 面仍无 sessionId，index 的旧签名 Remote/withWrite 以旧
+ * WorkspaceResolver 解析包过渡 scope 时填本常量。本序列内无人消费 sessionId
+ * （status 缓存键 workspaceRoot、audit 条目尚无 sessionId 字段、watcher 仍全局单
+ * 管线）——纯身份占位，语义「旧全局解析」。
+ */
+const LEGACY_SCOPE_SESSION_ID = 'legacy'
 
 /** GitRunner bounds 与工作区解析（Config；超时分档照 spec §1.0.2）。 */
 export interface Config {
@@ -371,10 +380,10 @@ export class GitService extends TypertRemoteService {
       outputMaxBytes: resolved.outputMaxBytes,
     })
     this.workspace = new WorkspaceResolver(resolved.workspaceOverride, ctx as unknown as GitWorkspaceQueryHost)
-    this.statusEngine = new StatusEngine(this.runners.readonly, this.workspace, {
+    this.statusEngine = new StatusEngine(this.runners.readonly, {
       cacheTtlMs: STATUS_CACHE_TTL_MS,
     })
-    this.diffEngine = new DiffEngine(this.runners.readonly, this.workspace, {
+    this.diffEngine = new DiffEngine(this.runners.readonly, {
       filePatchMaxBytes: resolved.diffFilePatchMaxBytes,
       totalPatchMaxBytes: resolved.diffTotalPatchMaxBytes,
     })
@@ -388,10 +397,10 @@ export class GitService extends TypertRemoteService {
     // refs 管理引擎（v2 批次一 [清单 23/30/57/62/68]）：变更类走 write 实例（hooks
     // 不相关但 WRITE_PREFIX 前缀集一致），查询/预检/回读走只读实例 + fresh 扫描（脏区
     // 守卫）+ workspace 探测（repoRoot 发现，graph.ts 同款）。
-    this.refsAdmin = new RefsAdminEngine(this.runners.write, this.runners.readonly, this.statusEngine, this.workspace)
+    this.refsAdmin = new RefsAdminEngine(this.runners.write, this.runners.readonly, this.statusEngine)
     // blame 引擎（v2 批次二 [清单 34]）：只读实例 + workspace 探测 + outputMaxBytes
     // 互相校验（单次 50_000 行硬顶 = min(50_000, floor(outputMaxBytes/128))）。
-    this.blameEngine = new BlameEngine(this.runners.readonly, this.workspace, {
+    this.blameEngine = new BlameEngine(this.runners.readonly, {
       outputMaxBytes: resolved.outputMaxBytes,
     })
     // 时间旅行引擎（v2 批次二 [清单 37]）：执行走 write 实例（fastTimeoutMs——§4.5
@@ -408,7 +417,7 @@ export class GitService extends TypertRemoteService {
     // 冲突解决引擎（v3 批次一 [清单 13]）：resolve/mark/continue 执行走 write 实例、
     // fresh porcelain v2 扫描与中间态探测（共享 detectOperation）走只读实例；repo 发现
     // 走 workspace 探测（stash.ts 同款）。fresh 扫描不经 StatusEngine TTL 缓存（§3.2）。
-    this.conflicts = new ConflictsEngine(this.runners.write, this.runners.readonly, this.workspace, {
+    this.conflicts = new ConflictsEngine(this.runners.write, this.runners.readonly, {
       logger: this.logger,
     })
     // merge/rebase 引擎（v3 批次二 [清单 28/29]）：执行走 write 实例（fastTimeoutMs——
@@ -426,30 +435,30 @@ export class GitService extends TypertRemoteService {
       buildPatterns: resolved.guardBuildPatterns ?? [...DEFAULT_BUILD_PATTERNS],
       secretPatterns: resolved.guardSecretPatterns ?? [],
     }
-    this.commitEngine = new CommitEngine(this.runners.commit, this.runners.readonly, this.workspace, {
+    this.commitEngine = new CommitEngine(this.runners.commit, this.runners.readonly, {
       logger: this.logger,
       guard: guardOptions,
     })
     // hunk/行级暂存引擎（v2 批次三 [清单 10]，D7=B 两态）：执行走 write 实例、
     // repoRoot probe 走只读实例（staging-patch.ts）。
-    this.stagingPatch = new StagingPatchEngine(this.runners.write, this.runners.readonly, this.workspace, {
+    this.stagingPatch = new StagingPatchEngine(this.runners.write, this.runners.readonly, {
       logger: this.logger,
     })
     // stash 引擎（v2 批次三 [清单 14]，D4=B）：push/pop/drop 走 write 实例、list 与
     // 序号预检走只读实例、守卫走 fresh 扫描（stash.ts）。
-    this.stash = new StashEngine(this.runners.write, this.runners.readonly, this.statusEngine, this.workspace, {
+    this.stash = new StashEngine(this.runners.write, this.runners.readonly, this.statusEngine, {
       logger: this.logger,
     })
     // 提交护栏扫描引擎（v2 批次三 [清单 21/22]）：只读实例（cat-file 面）+ Config
     // 护栏三键（guard-scan.ts；模式表自研零新依赖，redactedMatch 脱敏）——同一
     // guardOptions（与 commit 守卫共用一份归一后的参数源）。
-    this.guardScan = new GuardScanEngine(this.runners.readonly, this.workspace, {
+    this.guardScan = new GuardScanEngine(this.runners.readonly, {
       ...guardOptions,
       logger: this.logger,
     })
     // 仓库诊断引擎（v2 批次三 [清单 56]）：只读实例 + node fs 顶层 CRLF 抽样
     // （diagnostics.ts）。
-    this.diagnostics = new DiagnosticsEngine(this.runners.readonly, this.workspace, {
+    this.diagnostics = new DiagnosticsEngine(this.runners.readonly, {
       logger: this.logger,
     })
     // 写操作审计环缓冲引擎（v2 批次四 [清单 66]，§6.5 双出口挂钩）：不依赖 git 实例
@@ -459,18 +468,18 @@ export class GitService extends TypertRemoteService {
     this.audit = new AuditEngine({ maxEntries: resolved.auditMaxEntries ?? DEFAULT_AUDIT_MAX_ENTRIES })
     // 仓库初始化引擎（v2 批次四 [清单 8]）：init 走 write 实例、非仓库态预检/回读
     // 走只读实例（admin-repo.ts）。
-    this.adminRepo = new AdminRepoEngine(this.runners.write, this.runners.readonly, this.workspace, {
+    this.adminRepo = new AdminRepoEngine(this.runners.write, this.runners.readonly, {
       logger: this.logger,
     })
     // submodule 状态引擎（v2 批次四 [清单 61]，只列不递归）：只读实例双读归并
     // （submodule.ts）。
-    this.submodule = new SubmoduleEngine(this.runners.readonly, this.workspace, {
+    this.submodule = new SubmoduleEngine(this.runners.readonly, {
       logger: this.logger,
     })
     // PR 引擎（v2 批次四 [清单 46/69]，D1=A gh CLI 载体）：transport 结构切片缺省
     // 包真 SubprocessFace（单测可注入假实现——pr.ts；真宿主无 face 注入通道），
     // ghCommand 经 resolveExecutable 解析（gitCommand 先例），超时档 = network。
-    this.pr = new PrEngine(subprocessGhTransport(subprocess), this.runners.readonly, this.workspace, {
+    this.pr = new PrEngine(subprocessGhTransport(subprocess), this.runners.readonly, {
       ghCommand: resolved.ghCommand ?? 'gh',
       networkTimeoutMs: resolved.networkTimeoutMs,
       logger: this.logger,
@@ -481,7 +490,6 @@ export class GitService extends TypertRemoteService {
     this.messageGen = new MessageGenEngine(
       this.runners.readonly,
       this.diffEngine,
-      this.workspace,
       GitService.readLlmFace(ctx),
       ctx as unknown as GitRouteEventHost,
       {
@@ -492,7 +500,10 @@ export class GitService extends TypertRemoteService {
         logger: this.logger,
       },
     )
-    this.statusWatcher = new StatusWatcher(this.statusEngine, GitService.readFsFace(ctx), {
+    // 0.5.0 提交序列 2 过渡（计划 §3.5 的分片重写在提交序列 4）：全局单管线仍
+    // 独立解析 scope——每帧重算经 legacyScope（旧 WorkspaceResolver 解析包 GitRepoScope），
+    // 与 Remote 读面同源（编译器驱动的接线半；c4 时换成分片键 sessionId 的重解析）。
+    this.statusWatcher = new StatusWatcher(this.statusEngine, GitService.readFsFace(ctx), () => this.legacyScope(), {
       debounceMs: resolved.debounceMs,
       pollIntervalMs: resolved.pollIntervalMs,
       watchEnabled: resolved.watchEnabled,
@@ -500,7 +511,7 @@ export class GitService extends TypertRemoteService {
     })
     // 提交图数据层引擎（spec §1.8 + F7 任务口径）：只读实例 + DiffEngine（commitDiff
     // 的 merge 第一父/根提交 --root/预算环复用）+ log 两钳制常量。
-    this.graph = new GraphEngine(this.runners.readonly, this.workspace, this.diffEngine, {
+    this.graph = new GraphEngine(this.runners.readonly, this.diffEngine, {
       logDefaultLimit: resolved.logDefaultLimit,
       logMaxLimit: resolved.logMaxLimit,
     })
@@ -563,7 +574,7 @@ export class GitService extends TypertRemoteService {
     // 检查点/归因引擎（v3 批次四）：restore 的 apply 走 write 实例、repoRoot/HEAD 探测
     // 走只读实例（staging-patch 同款 probe 面）、attribution 走 StatusEngine 快照，
     // 环索引走 SessionWatch；readFace 闭包逐次现读（服务 fiber 时序跟随——ctx.tools 同款）。
-    this.checkpoints = new CheckpointsEngine(this.runners.write, this.runners.readonly, this.statusEngine, this.workspace, this.sessionWatch, {
+    this.checkpoints = new CheckpointsEngine(this.runners.write, this.runners.readonly, this.statusEngine, this.sessionWatch, {
       readFace: () => GitService.readWorkspaceChangesFace(ctx),
       logger: this.logger,
     })
@@ -705,7 +716,9 @@ export class GitService extends TypertRemoteService {
   @Remote
   async status(signal?: AbortSignal): Promise<GitStatusSnapshot> {
     const startedAt = Date.now()
-    const state = await this.statusEngine.current(signal)
+    // c2 过渡（提交序列 5 删除）：wire 面尚未带 sessionId，引擎 scope 由旧解析包出。
+    const repoScope = await this.legacyScope()
+    const state = await this.statusEngine.current(repoScope, signal)
     if (state.error !== null) {
       logFailure(this.logger, 'status', state.error.code)
       throw state.error
@@ -731,7 +744,9 @@ export class GitService extends TypertRemoteService {
   @Remote
   async diff(scope: DiffScope, path: string | null, signal?: AbortSignal): Promise<DiffResult> {
     const startedAt = Date.now()
-    const result = await this.diffEngine.diff(scope, path, signal)
+    // c2 过渡：repoScope = 会话仓库作用域（c5 wire 面 diffScope/会话 scope 同落）。
+    const repoScope = await this.legacyScope()
+    const result = await this.diffEngine.diff(repoScope, scope, path, signal)
     logRead(this.logger, 'diff', {
       scope,
       pathCount: result.files.length,
@@ -750,7 +765,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async stage(paths: string[], signal?: AbortSignal): Promise<StageResult> {
-    return this.withWrite('stage', () => this.mutations.stage(paths, signal), (result, durationMs) => ({
+    return this.withWrite('stage', (scope) => this.mutations.stage(scope, paths, signal), (result, durationMs) => ({
       log: { pathCount: result.staged, durationMs },
       audit: { pathCount: result.staged },
     }))
@@ -765,7 +780,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async unstage(paths: string[], signal?: AbortSignal): Promise<UnstageResult> {
-    return this.withWrite('unstage', () => this.mutations.unstage(paths, signal), (result, durationMs) => ({
+    return this.withWrite('unstage', (scope) => this.mutations.unstage(scope, paths, signal), (result, durationMs) => ({
       log: { pathCount: result.unstaged, durationMs },
       audit: { pathCount: result.unstaged },
     }))
@@ -781,7 +796,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async discard(options: DiscardOptions, signal?: AbortSignal): Promise<DiscardResult> {
-    return this.withWrite('discard', () => this.mutations.discard(options, signal), (result, durationMs) => ({
+    return this.withWrite('discard', (scope) => this.mutations.discard(scope, options, signal), (result, durationMs) => ({
       log: { pathCount: result.discarded, durationMs },
       audit: { pathCount: result.discarded },
     }))
@@ -800,7 +815,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async commit(options: CommitOptions, signal?: AbortSignal): Promise<CommitResult> {
-    return this.withWrite('commit', () => this.commitEngine.commit(options, signal), (_result, durationMs) => ({
+    return this.withWrite('commit', (scope) => this.commitEngine.commit(scope, options, signal), (_result, durationMs) => ({
       // 日志不含 message 正文（spec §1.0.6）；durationMs 居首 = v1 四方法 logWrite 字段序。
       log: { durationMs, amend: options.amend, skipHooks: options.skipHooks },
       audit: { amend: options.amend, skipHooks: options.skipHooks, trailerCount: options.trailers?.length ?? 0 },
@@ -820,7 +835,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async push(options: PushOptions, signal?: AbortSignal): Promise<PushResult> {
-    return this.withWrite('push', () => this.remoteOps.push(options, signal), (result, durationMs) => ({
+    return this.withWrite('push', (scope) => this.remoteOps.push(scope, options, signal), (result, durationMs) => ({
       log: { durationMs, setUpstream: result.setUpstreamUsed, remote: result.remote, branch: result.branch },
       audit: { remote: result.remote, branch: result.branch, setUpstream: result.setUpstreamUsed, force: options.force === true },
     }))
@@ -837,7 +852,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async pull(signal?: AbortSignal): Promise<PullResult> {
-    return this.withWrite('pull', () => this.remoteOps.pull(signal), (result, durationMs) => ({
+    return this.withWrite('pull', (scope) => this.remoteOps.pull(scope, signal), (result, durationMs) => ({
       log: { durationMs, remote: result.remote },
       audit: { remote: result.remote },
     }))
@@ -852,7 +867,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async fetch(options: FetchOptions, signal?: AbortSignal): Promise<FetchResult> {
-    return this.withWrite('fetch', () => this.remoteOps.fetch(options, signal), (result, durationMs) => ({
+    return this.withWrite('fetch', (scope) => this.remoteOps.fetch(scope, options, signal), (result, durationMs) => ({
       log: { durationMs, remote: result.remote, pruned: result.pruned },
       audit: { remote: result.remote, pruned: result.pruned },
     }))
@@ -874,7 +889,7 @@ export class GitService extends TypertRemoteService {
   async generateCommitMessage(signal?: AbortSignal): Promise<GeneratedCommitMessage> {
     const startedAt = Date.now()
     try {
-      const result = await this.messageGen.generate(signal)
+      const result = await this.messageGen.generate(await this.legacyScope(), signal)
       // 成功日志在引擎内已记（含 conventional/filesConsidered）；此处补服务面耗时。
       logRead(this.logger, 'generateCommitMessage', { durationMs: Date.now() - startedAt })
       return result
@@ -894,7 +909,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async log(options: LogOptions, signal?: AbortSignal): Promise<LogPage> {
     const startedAt = Date.now()
-    const page = await this.graph.log(options, signal)
+    const page = await this.graph.log(await this.legacyScope(), options, signal)
     logRead(this.logger, 'log', {
       count: page.commits.length,
       hasMore: page.hasMore,
@@ -914,7 +929,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async refs(signal?: AbortSignal): Promise<RefsSnapshot> {
     const startedAt = Date.now()
-    const snapshot = await this.graph.refs(signal)
+    const snapshot = await this.graph.refs(await this.legacyScope(), signal)
     logRead(this.logger, 'refs', {
       refCount: snapshot.refs.length,
       head: snapshot.head.kind,
@@ -933,7 +948,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async getCommitDetail(options: ShowOptions, signal?: AbortSignal): Promise<CommitDetail> {
     const startedAt = Date.now()
-    const detail = await this.graph.getCommitDetail(options, signal)
+    const detail = await this.graph.getCommitDetail(await this.legacyScope(), options, signal)
     logRead(this.logger, 'getCommitDetail', {
       oid: detail.commit.oid.slice(0, 12),
       pathCount: detail.files.length,
@@ -994,6 +1009,29 @@ export class GitService extends TypertRemoteService {
   }
 
   /**
+   * c2 过渡 scope 构造（0.5.0 提交序列 2 的中间态；提交序列 5 lookup 接线后删除）：
+   * 旧 {@link WorkspaceResolver.resolve()} 的解析结果包成 {@link GitRepoScope} 传给
+   * 已 scope 化的引擎公有方法——wire 面仍无 sessionId（c5 才注册 lookup），行为与
+   * 0.4.1 逐字等价（同一解析器、同一 realpath 语义、同一域错误）。
+   *
+   * 映射登记：`GitWorkspaceSource` → `GitScopeSource`——'workspace-override' 同名
+   * 直传；'session'（最近顶层会话 cwd 记忆）四态词汇中最近似 'header-cwd'（旧解析
+   * 器无 workingDirectory/投影缓存面，来源即会话头 cwd 的记忆值）。过渡态的 source
+   * 只被 status 的「已固定」徽标判定消费（scope.source === 'workspace-override'），
+   * 该支与旧直读等价；sessionId 恒 {@link LEGACY_SCOPE_SESSION_ID}（序列内无消费面）。
+   * delegated 恒 false（旧解析器不感知委托形态——诊断字段无输入）。
+   */
+  private async legacyScope(): Promise<GitRepoScope> {
+    const workspace = await this.workspace.resolve()
+    return {
+      sessionId: LEGACY_SCOPE_SESSION_ID,
+      workspaceRoot: workspace.root,
+      source: workspace.source === 'workspace-override' ? 'workspace-override' : 'header-cwd',
+      delegated: false,
+    }
+  }
+
+  /**
    * 31 个写 op（30 个 @Remote 写方法 + {@link autoFetchOnce}）共用的
    * startedAt/try/logWrite/auditOk/afterWrite/return/catch/errorCodeOf/logFailure/
    * auditFail/throw 样板本体——auditOk/auditFail 的全部调用点唯一化到这里，逐 op
@@ -1014,19 +1052,19 @@ export class GitService extends TypertRemoteService {
    */
   private async withWrite<T>(
     op: string,
-    run: () => Promise<T>,
+    run: (scope: GitRepoScope) => Promise<T>,
     fieldsOf: (result: T, durationMs: number) => WriteTelemetry,
     options: { notify?: boolean; logRead?: boolean; swallow: true },
   ): Promise<T | undefined>
   private async withWrite<T>(
     op: string,
-    run: () => Promise<T>,
+    run: (scope: GitRepoScope) => Promise<T>,
     fieldsOf: (result: T, durationMs: number) => WriteTelemetry,
     options?: { notify?: boolean; logRead?: boolean; swallow?: boolean },
   ): Promise<T>
   private async withWrite<T>(
     op: string,
-    run: () => Promise<T>,
+    run: (scope: GitRepoScope) => Promise<T>,
     fieldsOf: (result: T, durationMs: number) => WriteTelemetry,
     options: { notify?: boolean; logRead?: boolean; swallow?: boolean } = {},
   ): Promise<T | undefined> {
@@ -1036,7 +1074,11 @@ export class GitService extends TypertRemoteService {
       // 一次 git 子进程都没起）。拒绝走同一失败出口（logFailure + auditFail 入环 +
       // 原样抛出），audit 环里 op 可辨、code=git/scope-required。
       this.assertWriteAllowed()
-      const result = await run()
+      // 0.5.0 提交序列 2（计划 §3.3「withWrite 的 30 个调用点补首参」的过渡半）：
+      // scope 在 run() 之前构造（run 回调携带 scope 进引擎）——c5 lookup 接线后本
+      // 行换成 wire 解析的请求 scope，run 回调签名不变。
+      const scope = await this.legacyScope()
+      const result = await run(scope)
       const telemetry = fieldsOf(result, Date.now() - startedAt)
       if (options.logRead === true) logRead(this.logger, op, telemetry.log)
       else logWrite(this.logger, op, telemetry.log)
@@ -1063,7 +1105,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async branchCreate(options: BranchCreateOptions, signal?: AbortSignal): Promise<BranchCreateResult> {
-    return this.withWrite('branchCreate', () => this.refsAdmin.branchCreate(options, signal), (result, durationMs) => ({
+    return this.withWrite('branchCreate', (scope) => this.refsAdmin.branchCreate(scope, options, signal), (result, durationMs) => ({
       log: { name: result.name, checkedOut: result.checkedOut, durationMs },
       audit: { name: result.name, checkedOut: result.checkedOut },
     }))
@@ -1077,7 +1119,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async branchSwitch(name: string, signal?: AbortSignal): Promise<BranchSwitchResult> {
-    return this.withWrite('branchSwitch', () => this.refsAdmin.branchSwitch(name, signal), (result, durationMs) => ({
+    return this.withWrite('branchSwitch', (scope) => this.refsAdmin.branchSwitch(scope, name, signal), (result, durationMs) => ({
       log: { from: result.from ?? '(detached)', to: result.to, durationMs },
       audit: { from: result.from ?? '(detached)', to: result.to },
     }))
@@ -1093,7 +1135,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async branchDelete(options: BranchDeleteOptions, signal?: AbortSignal): Promise<BranchDeleteResult> {
-    return this.withWrite('branchDelete', () => this.refsAdmin.branchDelete(options, signal), (result, durationMs) => ({
+    return this.withWrite('branchDelete', (scope) => this.refsAdmin.branchDelete(scope, options, signal), (result, durationMs) => ({
       log: { name: result.deleted, force: options.force === true, wasMerged: result.wasMerged, durationMs },
       audit: { name: result.deleted, force: options.force === true, wasMerged: result.wasMerged },
     }))
@@ -1108,7 +1150,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async tagCreate(options: TagCreateOptions, signal?: AbortSignal): Promise<TagCreateResult> {
-    return this.withWrite('tagCreate', () => this.refsAdmin.tagCreate(options, signal), (result, durationMs) => ({
+    return this.withWrite('tagCreate', (scope) => this.refsAdmin.tagCreate(scope, options, signal), (result, durationMs) => ({
       log: { name: result.name, annotated: result.annotated, force: options.force === true, durationMs },
       audit: { name: result.name, annotated: result.annotated, force: options.force === true },
     }))
@@ -1121,7 +1163,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async tagDelete(name: string, signal?: AbortSignal): Promise<TagDeleteResult> {
-    return this.withWrite('tagDelete', () => this.refsAdmin.tagDelete(name, signal), (result, durationMs) => ({
+    return this.withWrite('tagDelete', (scope) => this.refsAdmin.tagDelete(scope, name, signal), (result, durationMs) => ({
       log: { name: result.deleted, durationMs },
       audit: { name: result.deleted },
     }))
@@ -1136,7 +1178,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async remoteList(signal?: AbortSignal): Promise<RemoteListResult> {
     const startedAt = Date.now()
-    const result = await this.refsAdmin.remoteList(signal)
+    const result = await this.refsAdmin.remoteList(await this.legacyScope(), signal)
     logRead(this.logger, 'remoteList', { count: result.remotes.length, durationMs: Date.now() - startedAt })
     return result
   }
@@ -1149,7 +1191,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async worktreeList(signal?: AbortSignal): Promise<WorktreeListResult> {
     const startedAt = Date.now()
-    const result = await this.refsAdmin.worktreeList(signal)
+    const result = await this.refsAdmin.worktreeList(await this.legacyScope(), signal)
     logRead(this.logger, 'worktreeList', { count: result.worktrees.length, durationMs: Date.now() - startedAt })
     return result
   }
@@ -1164,7 +1206,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async worktreeAdd(options: WorktreeAddOptions, signal?: AbortSignal): Promise<WorktreeAddResult> {
-    return this.withWrite('worktreeAdd', () => this.refsAdmin.worktreeAdd(options, signal), (result, durationMs) => ({
+    return this.withWrite('worktreeAdd', (scope) => this.refsAdmin.worktreeAdd(scope, options, signal), (result, durationMs) => ({
       log: { path: result.path, branch: result.branch ?? '(detached)', durationMs },
       audit: { path: result.path, branch: result.branch ?? '(detached)' },
     }))
@@ -1180,7 +1222,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async worktreeRemove(options: WorktreeRemoveOptions, signal?: AbortSignal): Promise<WorktreeRemoveResult> {
-    return this.withWrite('worktreeRemove', () => this.refsAdmin.worktreeRemove(options, signal), (result, durationMs) => ({
+    return this.withWrite('worktreeRemove', (scope) => this.refsAdmin.worktreeRemove(scope, options, signal), (result, durationMs) => ({
       log: { path: result.removed, force: options.force === true, durationMs },
       audit: { path: result.removed, force: options.force === true },
     }))
@@ -1200,7 +1242,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async blame(options: BlameOptions, signal?: AbortSignal): Promise<BlameResult> {
     const startedAt = Date.now()
-    const result = await this.blameEngine.blame(options, signal)
+    const result = await this.blameEngine.blame(await this.legacyScope(), options, signal)
     logRead(this.logger, 'blame', {
       path: options.path,
       ref: result.ref ?? '(worktree)',
@@ -1222,7 +1264,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async compareBranches(options: CompareOptions, signal?: AbortSignal): Promise<BranchCompareResult> {
     const startedAt = Date.now()
-    const result = await this.graph.compareBranches(options, signal)
+    const result = await this.graph.compareBranches(await this.legacyScope(), options, signal)
     logRead(this.logger, 'compareBranches', {
       base: result.base,
       compare: result.compare,
@@ -1245,7 +1287,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async cherryPick(options: CherryPickOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
-    return this.withWrite('cherryPick', () => this.timeTravel.cherryPick(options, signal), (result, durationMs) => ({
+    return this.withWrite('cherryPick', (scope) => this.timeTravel.cherryPick(scope, options, signal), (result, durationMs) => ({
       log: {
         oid: options.oid.slice(0, 12),
         oldOid: result.oldOid.slice(0, 12),
@@ -1264,7 +1306,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async revert(options: RevertOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
-    return this.withWrite('revert', () => this.timeTravel.revert(options, signal), (result, durationMs) => ({
+    return this.withWrite('revert', (scope) => this.timeTravel.revert(scope, options, signal), (result, durationMs) => ({
       log: {
         oid: options.oid.slice(0, 12),
         oldOid: result.oldOid.slice(0, 12),
@@ -1285,7 +1327,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async reset(options: ResetOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
-    return this.withWrite('reset', () => this.timeTravel.reset(options, signal), (result, durationMs) => ({
+    return this.withWrite('reset', (scope) => this.timeTravel.reset(scope, options, signal), (result, durationMs) => ({
       log: {
         kind: options.kind,
         target: options.target ?? '(HEAD)',
@@ -1310,7 +1352,7 @@ export class GitService extends TypertRemoteService {
   async abortOperation(signal?: AbortSignal): Promise<AbortOperationResult> {
     // abort 只在清掉中间态时改仓库状态——null 短路也走 afterWrite（幂等失效无害，
     // 包装器 notify 缺省 true 同口径）。
-    return this.withWrite('abortOperation', () => this.timeTravel.abortOperation(signal), (result, durationMs) => ({
+    return this.withWrite('abortOperation', (scope) => this.timeTravel.abortOperation(scope, signal), (result, durationMs) => ({
       log: { aborted: result.aborted ?? '(none)', durationMs },
       audit: { aborted: result.aborted ?? '(none)' },
     }))
@@ -1329,7 +1371,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async conflictList(signal?: AbortSignal): Promise<ConflictListResult> {
     const startedAt = Date.now()
-    const result = await this.conflicts.conflictList(signal)
+    const result = await this.conflicts.conflictList(await this.legacyScope(), signal)
     logRead(this.logger, 'conflictList', {
       count: result.conflicts.length,
       operation: result.operation ?? '(none)',
@@ -1349,7 +1391,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async conflictResolve(options: ConflictResolveOptions, signal?: AbortSignal): Promise<ConflictResolveResult> {
-    return this.withWrite('conflictResolve', () => this.conflicts.conflictResolve(options, signal), (result, durationMs) => ({
+    return this.withWrite('conflictResolve', (scope) => this.conflicts.conflictResolve(scope, options, signal), (result, durationMs) => ({
       log: { resolvedCount: result.resolved.length, durationMs },
       audit: { resolvedCount: result.resolved.length },
     }))
@@ -1364,7 +1406,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async conflictMarkResolved(options: ConflictMarkOptions, signal?: AbortSignal): Promise<ConflictMarkResult> {
-    return this.withWrite('conflictMarkResolved', () => this.conflicts.conflictMarkResolved(options, signal), (result, durationMs) => ({
+    return this.withWrite('conflictMarkResolved', (scope) => this.conflicts.conflictMarkResolved(scope, options, signal), (result, durationMs) => ({
       log: { resolvedCount: result.resolved.length, durationMs },
       audit: { resolvedCount: result.resolved.length },
     }))
@@ -1382,7 +1424,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async operationContinue(signal?: AbortSignal): Promise<OperationContinueResult> {
-    return this.withWrite('operationContinue', () => this.conflicts.operationContinue(signal), (result, durationMs) => ({
+    return this.withWrite('operationContinue', (scope) => this.conflicts.operationContinue(scope, signal), (result, durationMs) => ({
       log: { op: result.op, done: result.done, conflicted: result.conflicted.length, durationMs },
       audit: { op: result.op, done: result.done, conflicted: result.conflicted.length },
     }))
@@ -1404,7 +1446,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async branchMerge(options: BranchMergeOptions, signal?: AbortSignal): Promise<BranchMergeResult> {
-    return this.withWrite('branchMerge', () => this.mergeRebase.branchMerge(options, signal), (result, durationMs) => ({
+    return this.withWrite('branchMerge', (scope) => this.mergeRebase.branchMerge(scope, options, signal), (result, durationMs) => ({
       log: {
         branch: options.branch,
         fastForward: options.fastForward,
@@ -1431,7 +1473,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async rebase(options: RebaseOptions, signal?: AbortSignal): Promise<RebaseResult> {
-    return this.withWrite('rebase', () => this.mergeRebase.rebase(options, signal), (result, durationMs) => ({
+    return this.withWrite('rebase', (scope) => this.mergeRebase.rebase(scope, options, signal), (result, durationMs) => ({
       log: {
         upstream: options.upstream,
         onto: options.onto ?? '(none)',
@@ -1518,7 +1560,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async checkpointRestore(options: CheckpointRestoreOptions, signal?: AbortSignal): Promise<CheckpointRestoreResult> {
-    return this.withWrite('checkpointRestore', () => this.checkpoints.checkpointRestore(options, signal), (result, durationMs) => ({
+    return this.withWrite('checkpointRestore', (scope) => this.checkpoints.checkpointRestore(scope, options, signal), (result, durationMs) => ({
       log: { seq: options.seq, applied: result.applied.length, failed: result.failed.length, durationMs },
       audit: { seq: options.seq, applied: result.applied.length, failed: result.failed.length },
     }))
@@ -1535,7 +1577,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async attributionGet(signal?: AbortSignal): Promise<AttributionResult> {
     const startedAt = Date.now()
-    const result = await this.checkpoints.attributionGet(signal)
+    const result = await this.checkpoints.attributionGet(await this.legacyScope(), signal)
     logRead(this.logger, 'attributionGet', {
       count: result.entries.length,
       durationMs: Date.now() - startedAt,
@@ -1578,7 +1620,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async stagePatch(options: StagePatchOptions, signal?: AbortSignal): Promise<StagePatchResult> {
-    return this.withWrite('stagePatch', () => this.stagingPatch.stagePatch(options, signal), (result, durationMs) => ({
+    return this.withWrite('stagePatch', (scope) => this.stagingPatch.stagePatch(scope, options, signal), (result, durationMs) => ({
       log: { path: options.path, direction: options.direction ?? 'stage', staged: result.staged, durationMs },
       audit: { path: options.path, direction: options.direction ?? 'stage', staged: result.staged },
     }))
@@ -1594,7 +1636,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async stashPush(options: StashPushOptions, signal?: AbortSignal): Promise<StashOpResult> {
-    return this.withWrite('stashPush', () => this.stash.stashPush(options, signal), (_result, durationMs) => ({
+    return this.withWrite('stashPush', (scope) => this.stash.stashPush(scope, options, signal), (_result, durationMs) => ({
       log: {
         includeUntracked: options.includeUntracked === true,
         hasMessage: typeof options.message === 'string' && options.message !== '',
@@ -1616,7 +1658,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async stashList(signal?: AbortSignal): Promise<StashListResult> {
     const startedAt = Date.now()
-    const result = await this.stash.stashList(signal)
+    const result = await this.stash.stashList(await this.legacyScope(), signal)
     logRead(this.logger, 'stashList', { count: result.stashes.length, durationMs: Date.now() - startedAt })
     return result
   }
@@ -1631,7 +1673,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async stashPop(options: StashPopOptions, signal?: AbortSignal): Promise<StashOpResult> {
-    return this.withWrite('stashPop', () => this.stash.stashPop(options, signal), (result, durationMs) => ({
+    return this.withWrite('stashPop', (scope) => this.stash.stashPop(scope, options, signal), (result, durationMs) => ({
       log: { index: result.index, durationMs },
       audit: { index: result.index },
     }))
@@ -1645,7 +1687,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async stashDrop(options: StashDropOptions, signal?: AbortSignal): Promise<StashOpResult> {
-    return this.withWrite('stashDrop', () => this.stash.stashDrop(options, signal), (result, durationMs) => ({
+    return this.withWrite('stashDrop', (scope) => this.stash.stashDrop(scope, options, signal), (result, durationMs) => ({
       log: { index: result.index, durationMs },
       audit: { index: result.index },
     }))
@@ -1664,7 +1706,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async scanStaged(signal?: AbortSignal): Promise<CommitScanResult> {
     const startedAt = Date.now()
-    const result = await this.guardScan.scanStaged(signal)
+    const result = await this.guardScan.scanStaged(await this.legacyScope(), signal)
     logRead(this.logger, 'scanStaged', {
       blocked: result.blocked,
       violationCount: result.violations.length,
@@ -1683,7 +1725,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async repoDiagnostics(signal?: AbortSignal): Promise<RepoDiagnostics> {
     const startedAt = Date.now()
-    const result = await this.diagnostics.repoDiagnostics(signal)
+    const result = await this.diagnostics.repoDiagnostics(await this.legacyScope(), signal)
     logRead(this.logger, 'repoDiagnostics', {
       autocrlf: result.autocrlf ?? '(unset)',
       crlfCount: result.worktreeCrlfCount,
@@ -1708,7 +1750,7 @@ export class GitService extends TypertRemoteService {
    */
   @Remote
   async initRepository(signal?: AbortSignal): Promise<InitResult> {
-    return this.withWrite('initRepository', () => this.adminRepo.initRepository(signal), (result, durationMs) => ({
+    return this.withWrite('initRepository', (scope) => this.adminRepo.initRepository(scope, signal), (result, durationMs) => ({
       log: { branch: result.branch, durationMs },
       audit: { repoRoot: result.repoRoot, branch: result.branch },
     }))
@@ -1725,7 +1767,7 @@ export class GitService extends TypertRemoteService {
   @Remote
   async submoduleStatus(signal?: AbortSignal): Promise<SubmoduleStatusResult> {
     const startedAt = Date.now()
-    const result = await this.submodule.submoduleStatus(signal)
+    const result = await this.submodule.submoduleStatus(await this.legacyScope(), signal)
     logRead(this.logger, 'submoduleStatus', { count: result.submodules.length, durationMs: Date.now() - startedAt })
     return result
   }
@@ -1759,7 +1801,7 @@ export class GitService extends TypertRemoteService {
   async generatePrDescription(signal?: AbortSignal): Promise<PrDescription> {
     const startedAt = Date.now()
     try {
-      const result = await this.messageGen.generatePrDescription(signal)
+      const result = await this.messageGen.generatePrDescription(await this.legacyScope(), signal)
       logRead(this.logger, 'generatePrDescription', { durationMs: Date.now() - startedAt })
       return result
     } catch (cause) {
@@ -1783,7 +1825,7 @@ export class GitService extends TypertRemoteService {
   async createPr(options: PrCreateOptions, signal?: AbortSignal): Promise<PrResult> {
     // 特例 [清单 46]：notify:false——成功出口无 afterWrite（创建 PR 是外部可见写动作
     // 但不改本仓 status 世界——零 invalidate/notify-mutation，[清单 46] 双出口仍入环）。
-    return this.withWrite('createPr', () => this.pr.createPr(options, signal), (result, durationMs) => ({
+    return this.withWrite('createPr', (scope) => this.pr.createPr(scope, options, signal), (result, durationMs) => ({
       log: { draft: options.draft === true, number: result.number, durationMs },
       audit: { base: options.base ?? '(default)', head: options.head ?? '(current)', draft: options.draft === true, titleChars: options.title.length },
     }), { notify: false })
@@ -1801,7 +1843,7 @@ export class GitService extends TypertRemoteService {
   async prForBranch(branch: string, signal?: AbortSignal): Promise<PrLinkResult | null> {
     const startedAt = Date.now()
     try {
-      const result = await this.pr.prForBranch(branch, signal)
+      const result = await this.pr.prForBranch(await this.legacyScope(), branch, signal)
       logRead(this.logger, 'prForBranch', { found: result !== null, durationMs: Date.now() - startedAt })
       return result
     } catch (cause) {
@@ -1833,7 +1875,7 @@ export class GitService extends TypertRemoteService {
       // 'autoFetch' 与显式 fetch 在环内可辨。logRead:true = 成功日志走 debug 级
       // （读操作纪律，无 logWrite info 行）；swallow:true = 后台任务失败面仅 warn
       // （code 附带），绝不向上抛、不进错误帧/错误面板（§7.4 的 fetch 版）。
-      await this.withWrite('autoFetch', () => this.remoteOps.fetch({ remote: null }), (result) => ({
+      await this.withWrite('autoFetch', (scope) => this.remoteOps.fetch(scope, { remote: null }), (result) => ({
         log: { remote: result.remote, pruned: result.pruned },
         audit: { remote: result.remote, pruned: result.pruned },
       }), { logRead: true, swallow: true })

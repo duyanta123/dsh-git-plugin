@@ -44,13 +44,19 @@
  *
  * 引用计数：订阅数 0→1 启动（轮询定时器 + 等首个 ready 帧解析出 repoRoot 后开三目标
  * watch），1→0 全部关闭（定时器清空、watch close、未决防抖丢弃、基线帧复位）。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * 构造项新增 `resolveScope(): Promise<GitRepoScope>`（必填位置参数）：buildFrame 的
+ * 扫描世界改为该通道现读的会话仓库作用域（StatusEngine.current(scope, …) 首参随
+ * 引擎面 scope 化）。全局单管线/单 lastFrame 形态不变——分片键 sessionId、逐帧重
+ * 解析与 `'scope'` 帧在提交序列 4 落地（§3.5），本步只做编译器驱动的接线半。
  */
 
 import { join } from 'node:path'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { GitLoggerFace } from './error-codes.ts'
 import type { StatusEngine, StatusState } from './status.ts'
-import type { GitFrameError, GitStatusFrame, GitStatusFrameReason } from './types.ts'
+import type { GitFrameError, GitRepoScope, GitStatusFrame, GitStatusFrameReason } from './types.ts'
 
 /** fs 事件防抖默认毫秒（ZCode fileWatcherService.ts:13 DEBOUNCE_MS；spec §1.0.2 debounceMs）。 */
 export const DEFAULT_DEBOUNCE_MS = 150
@@ -175,6 +181,13 @@ export class StatusWatcher {
     private readonly statusEngine: StatusEngine,
     /** 宿主 fs 能力切片；undefined = 能力缺失 → R6 纯轮询。 */
     private readonly fs: GitFsWatchFace | undefined,
+    /**
+     * 重算 scope 的现读通道（0.5.0 提交序列 2 过渡——计划 §3.5 的分片重写在提交
+     * 序列 4）：c2 全局单管线下每次 buildFrame 经它取一个 `GitRepoScope`（index.ts
+     * 传 legacyScope = 旧 WorkspaceResolver 解析包壳）；c4 时换成分片键 sessionId 的
+     * 逐帧重解析（§3.5「分片不钉死 scope」）。
+     */
+    private readonly resolveScope: () => Promise<GitRepoScope>,
     options: StatusWatcherOptions = {},
   ) {
     this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS
@@ -399,9 +412,14 @@ export class StatusWatcher {
     this.statusEngine.invalidate()
     let state: StatusState
     try {
-      state = await this.statusEngine.current()
+      // 0.5.0 提交序列 2：扫描世界 = resolveScope() 现读的会话仓库作用域（引擎不再
+      // 自行解析工作区）；解析失败（override 失效/无会话目录）与扫描三态同样投影
+      // 错误帧，流不断开。
+      const scope = await this.resolveScope()
+      state = await this.statusEngine.current(scope)
     } catch (cause) {
-      // 工作区解析不出（git/session-workspace-unresolved）等：错误帧，流不断开。
+      // 工作区解析不出（git/session-workspace-unresolved / git/scope-unavailable）等：
+      // 错误帧，流不断开。
       return { kind: 'error', reason, error: frameErrorOf(cause) }
     }
     if (state.availability !== 'ready') {

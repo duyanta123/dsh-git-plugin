@@ -26,8 +26,11 @@ import { join, resolve } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GitService } from '../src/index.ts'
-import { git, makeGitService, scratchRepo } from './support.ts'
+import { git, makeGitService, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
 import type { SpawnRecord } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
+import { StatusEngine } from '../src/status.ts'
+import { MergeRebaseEngine } from '../src/merge-rebase.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -564,5 +567,29 @@ describe('rebase — 冲突循环与 abort（[29] × 批次一组合）', () => 
     // 零命令：HEAD 仍在 side tip、无 rebase 目录。
     expect(worldHead(repo)).toBe(sideTip)
     expect(gitDirState(repo, 'rebase-merge') || gitDirState(repo, 'rebase-apply')).toBe(false)
+  })
+})
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——写只落 A ──
+describe('mergeRebase — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 的 branchMerge 只前进 A 的 main（B 不动）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-mr-twin-', cleanups)
+    git(a, 'checkout', '-qb', 'feature')
+    await writeFile(join(a, 'seed.txt'), 'feature\n', 'utf8')
+    git(a, 'commit', '-qam', 'feature work')
+    git(a, 'checkout', '-q', 'main')
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new MergeRebaseEngine(runners.write, runners.readonly, new StatusEngine(runners.readonly, {}))
+    const result = await engine.branchMerge(scopeOf(a), { branch: 'feature', fastForward: 'ff-only', acknowledged: true, baseRevision: oid })
+    expect(result.fastForward).toBe(true)
+    expect(git(a, 'rev-parse', 'HEAD').trim()).toBe(git(a, 'rev-parse', 'feature').trim())
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
   })
 })

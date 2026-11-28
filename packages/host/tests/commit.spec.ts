@@ -18,7 +18,9 @@ import { join } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { GitService } from '../src/index.ts'
-import { git, makeGitService, scratchDir, scratchRepo } from './support.ts'
+import { git, makeGitService, scratchDir, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
+import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
+import { CommitEngine } from '../src/commit.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 const envCleanups: Array<() => Promise<unknown>> = []
@@ -399,5 +401,32 @@ describe('git.commit — trailers（[清单 18]）与 process 捕获（[清单 6
     // hook 的 stdout 由 git 转发进进程输出（git 不做 per-hook 归因——诚实命名注）。
     expect(result.process!.stdout + result.process!.stderr).toContain('hook-stdout-marker')
     expect(result.process!.stdout + result.process!.stderr).toContain('hook-stderr-marker')
+  })
+})
+
+// ── 0.5.0 序列 2（计划 §7.1）：双仓同 oid——写只落 A ──
+describe('commit — 双仓同 oid（scope 隔离）', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+  it('双仓同 oid：scope A 的 commit 只落 A 的 HEAD（B 不动）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-cm-twin-', cleanups)
+    // commit 引擎的身份守卫读 repo 级 config——A 仓显式配置（隔离的 GIT_CONFIG_GLOBAL
+    // 不提供键，twinRepos 的 -c 注入不落盘）。
+    git(a, 'config', 'user.name', 't')
+    git(a, 'config', 'user.email', 't@example.com')
+    await writeFile(join(a, 'seed.txt'), 'staged in A\n', 'utf8')
+    git(a, 'add', 'seed.txt')
+    const runners = createGitRunners(localSubprocess(), {
+      gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
+      outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
+    })
+    const engine = new CommitEngine(runners.commit, runners.readonly)
+    const result = await engine.commit(scopeOf(a), { message: 'feat: a-side', amend: false, skipHooks: false })
+    expect(result.branch).toBe('main')
+    expect(git(a, 'rev-parse', 'HEAD').trim()).toBe(result.oid)
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
+    expect(git(b, 'status', '--porcelain')).toBe('')
   })
 })

@@ -22,8 +22,7 @@ import type { SubprocessFace } from '../src/git-runner.ts'
 import { DEFAULT_OUTPUT_MAX_BYTES, GitRunner, READONLY_PREFIX } from '../src/git-runner.ts'
 import { DiffEngine, analyzeUntrackedPatch, assembleDiffFiles, parseNameStatus } from '../src/diff.ts'
 import { GitService } from '../src/index.ts'
-import { WorkspaceResolver } from '../src/workspace.ts'
-import { git, localSubprocess, makeGitService, scratchDir, type SpawnRecord } from './support.ts'
+import { git, localSubprocess, makeGitService, scratchDir, scopeOf, twinRepos, type SpawnRecord } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -44,7 +43,6 @@ interface EngineHarness {
 }
 
 function makeEngine(
-  workspaceOverride: string,
   options: { filePatchMaxBytes?: number; totalPatchMaxBytes?: number } = {},
   record?: SpawnRecord[],
 ): EngineHarness {
@@ -53,7 +51,9 @@ function makeEngine(
     timeoutMs: 20_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
   }, READONLY_PREFIX)
   return {
-    engine: new DiffEngine(runner, new WorkspaceResolver(workspaceOverride), options),
+    // 0.5.0 提交序列 2：DiffEngine 无 WorkspaceResolver 依赖——目录由调用点的
+    // scope 夹具 scopeOf(repo) 显式携带（diff/commitDiff 的首参）。
+    engine: new DiffEngine(runner, options),
     spawns: record ?? [],
   }
 }
@@ -181,9 +181,9 @@ describe('diff 双路一致性（spec §1.2 [清单 2/3]）', () => {
     await writeFile(join(repo, 'c.txt'), 'c-new\n', 'utf8')
     git(repo, 'add', 'c.txt')
 
-    const { engine } = makeEngine(repo)
-    const staged = await engine.diff('staged', null)
-    const worktree = await engine.diff('worktree', null)
+    const { engine } = makeEngine()
+    const staged = await engine.diff(scopeOf(repo), 'staged', null)
+    const worktree = await engine.diff(scopeOf(repo), 'worktree', null)
 
     // world 对照：两条独立 git diff --numstat（行序不敏感 → 双侧 sort）。
     const worldStaged = execFileSync('git', ['diff', '--cached', '--numstat'], { cwd: repo, encoding: 'utf8' }).trim()
@@ -211,16 +211,16 @@ describe('diff 双路一致性（spec §1.2 [清单 2/3]）', () => {
     await writeFile(join(repo, 'a.txt'), 'a1\na2-x\n', 'utf8')
     git(repo, 'add', 'a.txt')
     await writeFile(join(repo, 'untracked.txt'), 'u\n', 'utf8')
-    const { engine } = makeEngine(repo)
-    const single = await engine.diff('staged', 'a.txt')
+    const { engine } = makeEngine()
+    const single = await engine.diff(scopeOf(repo), 'staged', 'a.txt')
     expect(single.path).toBe('a.txt')
     expect(single.files).toHaveLength(1)
     expect(single.files[0]).toMatchObject({ path: 'a.txt', status: 'modified', patch: expect.stringContaining('+a2-x') })
-    expect((await engine.diff('staged', 'b.txt')).files).toEqual([])
+    expect((await engine.diff(scopeOf(repo), 'staged', 'b.txt')).files).toEqual([])
     // untracked 不在 staged（[清单 3]「已暂存将要提交什么」）。
-    expect((await engine.diff('staged', 'untracked.txt')).files).toEqual([])
+    expect((await engine.diff(scopeOf(repo), 'staged', 'untracked.txt')).files).toEqual([])
     // 不存在的路径同样空集。
-    expect((await engine.diff('worktree', 'nonexistent.txt')).files).toEqual([])
+    expect((await engine.diff(scopeOf(repo), 'worktree', 'nonexistent.txt')).files).toEqual([])
   })
 })
 
@@ -232,8 +232,8 @@ describe('binary 与超大（[清单 59]）', () => {
     git(repo, 'commit', '-qm', 'png')
     await writeFile(join(repo, 'shot.png'), pngBytes('v2-rewritten'))
 
-    const { engine } = makeEngine(repo)
-    const result = await engine.diff('worktree', null)
+    const { engine } = makeEngine()
+    const result = await engine.diff(scopeOf(repo), 'worktree', null)
     const png = result.files.find(file => file.path === 'shot.png')
     expect(png).toBeDefined()
     expect(png?.binary).toBe(true)
@@ -256,8 +256,8 @@ describe('binary 与超大（[清单 59]）', () => {
     git(repo, 'commit', '-qm', 'big-placeholder')
     await writeFile(join(repo, 'big.txt'), `${big}\n`, 'utf8')
 
-    const { engine } = makeEngine(repo) // 默认 filePatchMaxBytes = 262_144
-    const result = await engine.diff('worktree', 'big.txt')
+    const { engine } = makeEngine() // 默认 filePatchMaxBytes = 262_144
+    const result = await engine.diff(scopeOf(repo), 'worktree', 'big.txt')
     const bigFile = result.files[0]!
     expect(bigFile).toMatchObject({ path: 'big.txt', status: 'modified' })
     expect(bigFile.oversized).toBe(true)
@@ -274,8 +274,8 @@ describe('binary 与超大（[清单 59]）', () => {
     await writeFile(join(repo, 'a.txt'), 'a1\na2-changed-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', 'utf8')
     await writeFile(join(repo, 'b.txt'), 'b1-changed-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n', 'utf8')
 
-    const { engine } = makeEngine(repo, { totalPatchMaxBytes: 10 })
-    const result = await engine.diff('worktree', null)
+    const { engine } = makeEngine({ totalPatchMaxBytes: 10 })
+    const result = await engine.diff(scopeOf(repo), 'worktree', null)
     expect(result.totalTruncated).toBe(true)
     const served = result.files.filter(file => file.patch !== null)
     expect(served).toHaveLength(1) // 预算只够一个文件；第二个停止追加
@@ -289,8 +289,8 @@ describe('untracked no-index（spec §1.2 untracked 段 + M4 任务口径）', (
     await writeFile(join(repo, 'u.txt'), 'untracked content\nline2\n', 'utf8')
 
     const spawns: SpawnRecord[] = []
-    const { engine } = makeEngine(repo, {}, spawns)
-    const result = await engine.diff('worktree', 'u.txt')
+    const { engine } = makeEngine({}, spawns)
+    const result = await engine.diff(scopeOf(repo), 'worktree', 'u.txt')
     const untracked = result.files[0]!
     expect(untracked).toMatchObject({ path: 'u.txt', status: 'added', binary: false, additions: 2, deletions: 0 })
     expect(untracked.patch).toContain('+untracked content')
@@ -318,8 +318,8 @@ describe('untracked no-index（spec §1.2 untracked 段 + M4 任务口径）', (
     // untracked 文件发出（本条 diff.spec 上面的 argv 守卫即此形态）。
     expect(exitStatusOf(['diff', '--no-index', '--unified=3', '/dev/null', '--', 'does-not-exist.txt'], repo)).toBe(1)
 
-    const { engine } = makeEngine(repo)
-    const result = await engine.diff('worktree', 'empty.txt')
+    const { engine } = makeEngine()
+    const result = await engine.diff(scopeOf(repo), 'worktree', 'empty.txt')
     const empty = result.files[0]!
     expect(empty).toMatchObject({ path: 'empty.txt', status: 'added', additions: 0, deletions: 0, binary: false })
     expect(empty.patch).toContain('new file mode 100644')
@@ -334,8 +334,8 @@ describe('untracked no-index（spec §1.2 untracked 段 + M4 任务口径）', (
   it('untracked binary PNG：Binary files 标记 → binary:true, patch:null', async () => {
     const repo = await baseRepo('dshgit-df-unbin-')
     await writeFile(join(repo, 'shot.png'), pngBytes('untracked'))
-    const { engine } = makeEngine(repo)
-    const result = await engine.diff('worktree', null)
+    const { engine } = makeEngine()
+    const result = await engine.diff(scopeOf(repo), 'worktree', null)
     const png = result.files.find(file => file.path === 'shot.png')
     expect(png).toMatchObject({ path: 'shot.png', status: 'added', binary: true, patch: null, additions: null })
   })
@@ -343,10 +343,10 @@ describe('untracked no-index（spec §1.2 untracked 段 + M4 任务口径）', (
   it('diff(worktree, null) 并入 untracked 组（added）；staged scope 不含 untracked', async () => {
     const repo = await baseRepo('dshgit-df-scope-')
     await writeFile(join(repo, 'new.txt'), 'n\n', 'utf8')
-    const { engine } = makeEngine(repo)
-    const worktree = await engine.diff('worktree', null)
+    const { engine } = makeEngine()
+    const worktree = await engine.diff(scopeOf(repo), 'worktree', null)
     expect(worktree.files.map(file => file.path)).toContain('new.txt')
-    const staged = await engine.diff('staged', null)
+    const staged = await engine.diff(scopeOf(repo), 'staged', null)
     expect(staged.files).toEqual([])
   })
 })
@@ -359,15 +359,15 @@ describe('中文路径全程 round-trip（spec §⑥ diff.spec 行）', () => {
     git(repo, 'commit', '-qm', 'cn')
     await writeFile(join(repo, '文件 甲.txt'), '原\n改\n', 'utf8')
 
-    const { engine } = makeEngine(repo)
-    const all = await engine.diff('worktree', null)
+    const { engine } = makeEngine()
+    const all = await engine.diff(scopeOf(repo), 'worktree', null)
     const entry = all.files.find(file => file.path === '文件 甲.txt')
     expect(entry).toBeDefined()
     expect(entry?.status).toBe('modified')
     expect(entry?.additions).toBe(1)
     expect(entry?.patch).toContain('+改')
 
-    const single = await engine.diff('worktree', '文件 甲.txt')
+    const single = await engine.diff(scopeOf(repo), 'worktree', '文件 甲.txt')
     expect(single.files).toHaveLength(1)
     expect(single.files[0]?.path).toBe('文件 甲.txt')
     expect(single.files[0]?.patch).toContain('+改')
@@ -376,8 +376,8 @@ describe('中文路径全程 round-trip（spec §⑥ diff.spec 行）', () => {
   it('untracked 中文+空格路径：no-index patch round-trip', async () => {
     const repo = await baseRepo('dshgit-df-cn2-')
     await writeFile(join(repo, '新 文件.md'), '新的未跟踪\n', 'utf8')
-    const { engine } = makeEngine(repo)
-    const result = await engine.diff('worktree', '新 文件.md')
+    const { engine } = makeEngine()
+    const result = await engine.diff(scopeOf(repo), 'worktree', '新 文件.md')
     expect(result.files).toHaveLength(1)
     expect(result.files[0]).toMatchObject({ path: '新 文件.md', status: 'added', additions: 1 })
     expect(result.files[0]?.patch).toContain('+新的未跟踪')
@@ -407,15 +407,15 @@ describe('commitDiff（M4 任务口径：merge 第一父对比 / 根提交 --roo
     const worldNumstat = execFileSync('git', ['diff', firstParent, mergeOid, '--numstat'], { cwd: repo, encoding: 'utf8' }).trim()
     expect(worldNumstat).toBe('1\t0\tside.txt')
 
-    const { engine } = makeEngine(repo)
-    const merged = await engine.commitDiff(mergeOid, null)
+    const { engine } = makeEngine()
+    const merged = await engine.commitDiff(scopeOf(repo), mergeOid, null)
     expect(merged.files.map(file => file.path)).toEqual(['side.txt'])
     expect(merged.files[0]).toMatchObject({ status: 'added', additions: 1, patch: expect.stringContaining('+side') })
     expect(merged.totalTruncated).toBe(false)
 
     // 单文件：主线自身的文件在第一父对比里无差异 → 空集。
-    expect((await engine.commitDiff(mergeOid, 'mainline.txt')).files).toEqual([])
-    expect((await engine.commitDiff(mergeOid, 'side.txt')).files).toHaveLength(1)
+    expect((await engine.commitDiff(scopeOf(repo), mergeOid, 'mainline.txt')).files).toEqual([])
+    expect((await engine.commitDiff(scopeOf(repo), mergeOid, 'side.txt')).files).toHaveLength(1)
   }, 30_000)
 
   it('根提交 --root：全部文件 added（world 对照 diff-tree --root）', async () => {
@@ -426,13 +426,13 @@ describe('commitDiff（M4 任务口径：merge 第一父对比 / 根提交 --roo
     }).trim()
     expect(world.split('\n').sort()).toEqual(['1\t0\tb.txt', '2\t0\ta.txt']) // root 提交 = 全文件 added（a.txt 2 行）
 
-    const { engine } = makeEngine(repo)
-    const root = await engine.commitDiff(rootOid, null)
+    const { engine } = makeEngine()
+    const root = await engine.commitDiff(scopeOf(repo), rootOid, null)
     expect(root.files.map(file => `${file.path}:${file.status}`).sort()).toEqual(['a.txt:added', 'b.txt:added'])
     const a = root.files.find(file => file.path === 'a.txt')
     expect(a).toMatchObject({ additions: 2, deletions: 0, patch: expect.stringContaining('+a1') })
 
-    const single = await engine.commitDiff(rootOid, 'b.txt')
+    const single = await engine.commitDiff(scopeOf(repo), rootOid, 'b.txt')
     expect(single.files).toHaveLength(1)
     expect(single.files[0]).toMatchObject({ path: 'b.txt', patch: expect.stringContaining('+b1') })
   })
@@ -443,12 +443,12 @@ describe('commitDiff（M4 任务口径：merge 第一父对比 / 根提交 --roo
     git(repo, 'commit', '-qam', 'mid')
     const midOid = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
 
-    const { engine } = makeEngine(repo)
-    const mid = await engine.commitDiff(midOid, null)
+    const { engine } = makeEngine()
+    const mid = await engine.commitDiff(scopeOf(repo), midOid, null)
     expect(mid.files.map(file => file.path)).toEqual(['a.txt'])
     expect(mid.files[0]).toMatchObject({ status: 'modified', additions: 1, deletions: 1 })
 
-    const error = await engine.commitDiff('0'.repeat(40), null).then(
+    const error = await engine.commitDiff(scopeOf(repo), '0'.repeat(40), null).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -479,8 +479,8 @@ describe('失败面与域码（spec §1.2 错误段）', () => {
     const runner = new GitRunner(flaky, 'git', {
       timeoutMs: 20_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
     }, READONLY_PREFIX)
-    const engine = new DiffEngine(runner, new WorkspaceResolver(repo))
-    const result = await engine.diff('staged', null)
+    const engine = new DiffEngine(runner)
+    const result = await engine.diff(scopeOf(repo), 'staged', null)
     expect(result.files).toHaveLength(2)
     expect(result.files.find(file => file.path === 'boom.txt')).toMatchObject({ patch: null, oversized: false })
     expect(result.files.find(file => file.path === 'fine.txt')?.patch).toContain('+fine')
@@ -489,8 +489,8 @@ describe('失败面与域码（spec §1.2 错误段）', () => {
 
   it('not-repository：普通目录 → git/no-repository，details.probed = 工作区', async () => {
     const plain = await scratchDir('dshgit-df-plain-', cleanups)
-    const { engine } = makeEngine(plain)
-    const error = await engine.diff('worktree', null).then(
+    const { engine } = makeEngine()
+    const error = await engine.diff(scopeOf(plain), 'worktree', null).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -501,6 +501,26 @@ describe('失败面与域码（spec §1.2 错误段）', () => {
 })
 
 describe('@Remote diff 接线（spec §1.2 签名 + 服务面）', () => {
+  // 0.5.0 提交序列 2（计划 §7.1）：双仓同 oid——读只落 A。两仓 HEAD 逐字节同 oid，
+  // 唯一自由变量 = scope 指向：scopeOf(a) 的 diff 世界必须恒为 A 仓。
+  it('双仓同 oid：scope A 的 diff 只读 A 仓（B 仓同 oid 不串世界）', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-df-twin-', cleanups)
+    // A 仓制造 staged + worktree 各一处改动（staged 后再改工作区；B 保持 clean）。
+    await writeFile(join(a, 'seed.txt'), 'staged in A\n', 'utf8')
+    git(a, 'add', 'seed.txt')
+    await writeFile(join(a, 'seed.txt'), 'staged in A\nmodified in A\n', 'utf8')
+    const { engine } = makeEngine()
+    const staged = await engine.diff(scopeOf(a), 'staged', null)
+    expect(staged.files.map(file => file.path)).toEqual(['seed.txt'])
+    const worktree = await engine.diff(scopeOf(a), 'worktree', null)
+    expect(worktree.files.map(file => file.path)).toEqual(['seed.txt'])
+    // 换 scope B：世界整体切到 B（干净、同 HEAD oid、repoRoot 不同）。
+    const worldB = await engine.diff(scopeOf(b), 'worktree', null)
+    expect(worldB.files).toEqual([])
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
+    expect(git(b, 'status', '--porcelain')).toBe('')
+  })
+
   it('service.diff(scope, path) 走 wire 形状：scope/path/files/totalTruncated/generatedAt', async () => {
     const repo = await baseRepo('dshgit-df-rpc-')
     await writeFile(join(repo, 'a.txt'), 'a1\na2-rpc\n', 'utf8')

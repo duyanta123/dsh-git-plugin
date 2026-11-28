@@ -88,7 +88,7 @@ import type { GraphEngine } from './graph.ts'
 import type { GuardScanEngine } from './guard-scan.ts'
 import type { MutationEngine } from './mutations.ts'
 import type { StatusEngine } from './status.ts'
-import type { AgentToolsMode, AgentToolsStatusState, CommitViolation, DiffFile, FileChange } from './types.ts'
+import type { AgentToolsMode, AgentToolsStatusState, CommitViolation, DiffFile, FileChange, GitRepoScope } from './types.ts'
 
 // ── 本地最小结构接口（零运行期依赖 dsh-tools；形状对齐见文件头契约注记） ──
 
@@ -530,6 +530,27 @@ async function assertAgentWorkspace(
 }
 
 /**
+ * c2 过渡 scope 构造（0.5.0 提交序列 2 中间态；提交序列 6 agent scope 化时删除）：
+ * 工具执行的引擎调用面 scope 化（计划 §3.3）——以服务级全局解析包壳（行为与 0.4.1
+ * 等价）；sessionId = exec.agent?.id（写工具守卫已保证存在；读工具可无 agent ⇒
+ * 'legacy' 占位）。c6 改为 `resolve(agent.id, { allowParent: true })`（§3.6——写
+ * 工具代表 Agent 执行）。
+ */
+async function toolScope(
+  workspace: AgentToolsWorkspaceFace,
+  exec: GitToolRunContext,
+): Promise<GitRepoScope> {
+  const resolution = await workspace.resolve()
+  const agentId = exec.agent?.id
+  return {
+    sessionId: typeof agentId === 'string' && agentId !== '' ? agentId : 'legacy',
+    workspaceRoot: resolution.root,
+    source: resolution.source === 'workspace-override' ? 'workspace-override' : 'header-cwd',
+    delegated: false,
+  }
+}
+
+/**
  * 11 工具定义表（声明序 = 注册序 = READONLY_TOOL_NAMES/READWRITE_TOOL_NAMES 断言序）。
  * 每工具：parameters raw JSON Schema（requiredness 落 properties 旁的 required 数组）、
  * execute 直调引擎、失败收敛 `{ok:false,error,message}`。三个写工具**先过会话作用域
@@ -555,8 +576,8 @@ export function buildAgentToolDefinitions(
           path: { type: 'string', description: "Repo-relative path prefix filter for the file lists (e.g. 'src/')." },
         },
       },
-      async (args, signal) => {
-        const state = await engines.status.current(signal, { fresh: args.fresh === true })
+      async (args, signal, exec) => {
+        const state = await engines.status.current(await toolScope(workspace, exec), signal, { fresh: args.fresh === true })
         if (state.error !== null) return toolError(state.error)
         const snapshot = state.snapshot
         const filter = typeof args.path === 'string' && args.path !== '' ? args.path : null
@@ -610,10 +631,10 @@ export function buildAgentToolDefinitions(
           path: { type: 'string', description: 'Single repo-relative path; omitted = all changed files in the scope.' },
         },
       },
-      async (args, signal) => {
+      async (args, signal, exec) => {
         const scope = args.scope === 'staged' ? 'staged' : 'worktree'
         const path = typeof args.path === 'string' && args.path !== '' ? args.path : null
-        const result = await engines.diff.diff(scope, path, signal)
+        const result = await engines.diff.diff(await toolScope(workspace, exec), scope, path, signal)
         let truncated = result.totalTruncated
         const files = result.files.map((file) => {
           const projected = projectDiffFile(file)
@@ -639,11 +660,11 @@ export function buildAgentToolDefinitions(
           ref: { type: 'string', description: 'Start revision (branch/tag/oid); omitted = HEAD.' },
         },
       },
-      async (args, signal) => {
+      async (args, signal, exec) => {
         const requested = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 50
         const limit = Math.min(Math.max(requested, 1), TOOL_LOG_MAX_LIMIT)
         const skip = typeof args.skip === 'number' && Number.isFinite(args.skip) && args.skip > 0 ? Math.trunc(args.skip) : 0
-        const page = await engines.graph.log({
+        const page = await engines.graph.log(await toolScope(workspace, exec), {
           limit,
           skip,
           ...(typeof args.query === 'string' && args.query !== '' ? { query: args.query } : {}),
@@ -680,8 +701,8 @@ export function buildAgentToolDefinitions(
       'git_refs',
       'List branches, remote branches and tags with their peeled commit oids, plus the current HEAD state (branch/detached/unborn).',
       { type: 'object', properties: {} },
-      async (_args, signal) => {
-        const snapshot = await engines.graph.refs(signal)
+      async (_args, signal, exec) => {
+        const snapshot = await engines.graph.refs(await toolScope(workspace, exec), signal)
         return {
           ok: true,
           head: { kind: snapshot.head.kind, name: snapshot.head.name, oid: snapshot.head.oid },
@@ -708,7 +729,7 @@ export function buildAgentToolDefinitions(
         },
         required: ['path'],
       },
-      async (args, signal) => {
+      async (args, signal, exec) => {
         if (typeof args.path !== 'string' || args.path === '') {
           return { ok: false, error: 'git/bad-request', message: "git_blame: 'path' must be a non-empty repo-relative path." }
         }
@@ -723,7 +744,7 @@ export function buildAgentToolDefinitions(
         if (range !== null && (range.start < 1 || range.end < range.start)) {
           return { ok: false, error: 'git/bad-request', message: 'git_blame: range must satisfy 1 <= startLine <= endLine.' }
         }
-        const result = await engines.blame.blame({
+        const result = await engines.blame.blame(await toolScope(workspace, exec), {
           path: args.path,
           ref: typeof args.ref === 'string' && args.ref !== '' ? args.ref : null,
           range,
@@ -750,11 +771,11 @@ export function buildAgentToolDefinitions(
         },
         required: ['oid'],
       },
-      async (args, signal) => {
+      async (args, signal, exec) => {
         if (typeof args.oid !== 'string' || args.oid === '') {
           return { ok: false, error: 'git/bad-request', message: "git_commit_detail: 'oid' must be a non-empty revision." }
         }
-        const detail = await engines.graph.getCommitDetail({
+        const detail = await engines.graph.getCommitDetail(await toolScope(workspace, exec), {
           oid: args.oid,
           path: typeof args.path === 'string' && args.path !== '' ? args.path : null,
         }, signal)
@@ -788,11 +809,11 @@ export function buildAgentToolDefinitions(
         },
         required: ['base', 'compare'],
       },
-      async (args, signal) => {
+      async (args, signal, exec) => {
         if (typeof args.base !== 'string' || args.base === '' || typeof args.compare !== 'string' || args.compare === '') {
           return { ok: false, error: 'git/bad-request', message: "git_compare_branches: 'base' and 'compare' must be non-empty revisions." }
         }
-        const result = await engines.graph.compareBranches({ base: args.base, compare: args.compare }, signal)
+        const result = await engines.graph.compareBranches(await toolScope(workspace, exec), { base: args.base, compare: args.compare }, signal)
         const summarize = (commits: Array<{ oid: string; subject: string; authorName: string; committedAt: string }>): { entries: Record<string, unknown>[]; truncated: boolean } => ({
           entries: commits.slice(0, TOOL_COMPARE_LIST_MAX).map((commit) => ({
             oid: commit.oid,
@@ -826,8 +847,8 @@ export function buildAgentToolDefinitions(
       'git_repo_diagnostics',
       'Show repository line-ending diagnostics: core.autocrlf/core.eol config values, a CRLF sample count over top-level text files, and the capped list of files with mixed EOLs.',
       { type: 'object', properties: {} },
-      async (_args, signal) => {
-        const result = await engines.diagnostics.repoDiagnostics(signal)
+      async (_args, signal, exec) => {
+        const result = await engines.diagnostics.repoDiagnostics(await toolScope(workspace, exec), signal)
         return { ok: true, ...result }
       },
     ),
@@ -859,7 +880,7 @@ export function buildAgentToolDefinitions(
           return { ok: false, error: 'git/bad-request', message: "git_stage: 'paths' must be a non-empty array of non-empty repo-relative strings." }
         }
         try {
-          const result = await engines.mutations.stage(args.paths as string[], signal)
+          const result = await engines.mutations.stage(await toolScope(workspace, exec), args.paths as string[], signal)
           audit.record('git_stage', true, null, Date.now() - startedAt, { pathCount: result.staged })
           onWrite?.()
           return { ok: true, staged: result.staged }
@@ -895,7 +916,7 @@ export function buildAgentToolDefinitions(
           return { ok: false, error: 'git/bad-request', message: "git_unstage: 'paths' must be a non-empty array of non-empty repo-relative strings." }
         }
         try {
-          const result = await engines.mutations.unstage(args.paths as string[], signal)
+          const result = await engines.mutations.unstage(await toolScope(workspace, exec), args.paths as string[], signal)
           audit.record('git_unstage', true, null, Date.now() - startedAt, { pathCount: result.unstaged })
           onWrite?.()
           return { ok: true, unstaged: result.unstaged }
@@ -944,7 +965,7 @@ export function buildAgentToolDefinitions(
         // 不可豁免——commit 引擎守卫 3.6 是纵深半，本前检拒绝在进管线之前）。前检
         // 自身失败 ⇒ 放行（引擎守卫兜底——护栏降级纪律同源）。
         try {
-          const scan = await engines.guardScan.scanStaged(signal)
+          const scan = await engines.guardScan.scanStaged(await toolScope(workspace, exec), signal)
           if (scan.blocked) {
             const secrets = scan.violations.filter((violation) => violation.kind === 'secret')
             if (secrets.length > 0) {
@@ -960,7 +981,7 @@ export function buildAgentToolDefinitions(
         }
         try {
           const trailers = isStringArray(args.trailers) ? args.trailers as string[] : undefined
-          const result = await engines.commit.commit({
+          const result = await engines.commit.commit(await toolScope(workspace, exec), {
             message: args.message,
             amend: false,
             skipHooks: false,

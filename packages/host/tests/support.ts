@@ -18,6 +18,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { watch as chokidarWatch } from 'chokidar'
 import type { SubprocessFace } from '../src/git-runner.ts'
 import type { GitFsWatchFace } from '../src/watcher.ts'
+import type { GitRepoScope } from '../src/types.ts'
 import type { Config } from '../src/index.ts'
 import { GitService } from '../src/index.ts'
 
@@ -51,6 +52,48 @@ export async function scratchRepo(
   if (identity?.name !== undefined) git(dir, 'config', 'user.name', identity.name)
   if (identity?.email !== undefined) git(dir, 'config', 'user.email', identity.email)
   return dir
+}
+
+/**
+ * 引擎级测试的 scope 夹具（0.5.0 提交序列 2——计划 §3.3 引擎公有方法 scope 首参）：
+ * sessionId 'test'（序列内无消费面）、workspaceRoot = 夹具仓库、source 标
+ * 'header-cwd'（直接给目录的测试通道，非解析产物——ScopeResolver 的行为面归
+ * workspace.spec 的表驱动用例管）。
+ */
+export function scopeOf(workspaceRoot: string): GitRepoScope {
+  return { sessionId: 'test', workspaceRoot, source: 'header-cwd', delegated: false }
+}
+
+/**
+ * 双仓同 HEAD oid 夹具（0.5.0 提交序列 2——计划 §7.1「各引擎 spec：双仓同 oid
+ * 『写只落 A』各 1 例」）：两个独立小仓库 A/B，各以**固定身份 + 固定日期 + 同一
+ * 内容**提交一个文件 ⇒ 两仓 HEAD commit oid 逐字节相等（oid 的输入 = tree + 作者/
+ * 提交者身份与时间戳 + 消息，全部钉死后与仓库路径无关）。夹具自检 oid 相等（漂移
+ * 即抛——防世界差异污染「写只落 A」断言的唯一自由变量）。只建小仓库（R9——不建
+ * 大世界，双仓夹具只建小仓库）。
+ */
+export async function twinRepos(
+  prefix: string,
+  cleanups: Array<() => Promise<unknown>>,
+): Promise<{ a: string; b: string; oid: string }> {
+  const seedDate = '2026-01-01T00:00:00+0000'
+  const commitTwin = (repo: string): string => {
+    execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-qm', 'twin base'], {
+      cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GIT_AUTHOR_DATE: seedDate, GIT_COMMITTER_DATE: seedDate },
+    })
+    return git(repo, 'rev-parse', 'HEAD').trim()
+  }
+  const a = await scratchRepo(`${prefix}a-`, cleanups)
+  const b = await scratchRepo(`${prefix}b-`, cleanups)
+  await writeFile(join(a, 'seed.txt'), 'twin\n', 'utf8')
+  await writeFile(join(b, 'seed.txt'), 'twin\n', 'utf8')
+  git(a, 'add', '.')
+  git(b, 'add', '.')
+  const oidA = commitTwin(a)
+  const oidB = commitTwin(b)
+  if (oidA !== oidB) throw new Error(`twinRepos fixture drifted: ${oidA} vs ${oidB} (same-seed commits must share the oid)`)
+  return { a, b, oid: oidA }
 }
 
 /**

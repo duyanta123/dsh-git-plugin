@@ -20,9 +20,8 @@ import { GraphEngine } from '../src/graph.ts'
 import { DEFAULT_OUTPUT_MAX_BYTES, GitRunner, READONLY_PREFIX } from '../src/git-runner.ts'
 import { DiffEngine } from '../src/diff.ts'
 import { GitService } from '../src/index.ts'
-import { WorkspaceResolver } from '../src/workspace.ts'
 import { execFileSync } from 'node:child_process'
-import { git, localSubprocess, makeGitService, scratchRepo } from './support.ts'
+import { git, localSubprocess, makeGitService, scratchRepo, scopeOf } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -35,8 +34,7 @@ async function makeEngine(): Promise<{ engine: GraphEngine; repo: string }> {
   const runner = new GitRunner(localSubprocess(), 'git', {
     timeoutMs: 20_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
   }, READONLY_PREFIX)
-  const workspace = new WorkspaceResolver(repo)
-  return { engine: new GraphEngine(runner, workspace, new DiffEngine(runner, workspace)), repo }
+  return { engine: new GraphEngine(runner, new DiffEngine(runner)), repo }
 }
 
 function makeService(workspaceOverride: string): InstanceType<typeof GitService> {
@@ -77,7 +75,7 @@ describe('history-search — query（--grep -F 固定串）', () => {
     git(repo, 'commit', '--allow-empty', '-qm', 'add abc')
     git(repo, 'commit', '--allow-empty', '-qm', 'add a.c')
 
-    const hits = await engine.log({ limit: 10, skip: 0, query: 'a.c' })
+    const hits = await engine.log(scopeOf(repo), { limit: 10, skip: 0, query: 'a.c' })
     expect(hits.commits.map((commit) => commit.subject)).toEqual(['add a.c'])
     // world 对照：同参固定串命中集一致。
     const world = worldLog(repo, '--grep=a.c', '-F')
@@ -97,12 +95,12 @@ describe('history-search — query（--grep -F 固定串）', () => {
     const world = worldLog(repo, '--grep=fix:', '-F')
     expect(world).toHaveLength(3)
 
-    const page1 = await engine.log({ limit: 2, skip: 0, query: 'fix:' })
+    const page1 = await engine.log(scopeOf(repo), { limit: 2, skip: 0, query: 'fix:' })
     expect(page1.commits.map((commit) => commit.subject)).toEqual(['fix: three', 'fix: two'])
     expect(page1.hasMore).toBe(true)
     expect(page1.limitUsed).toBe(2)
     expect(page1.skipUsed).toBe(0)
-    const page2 = await engine.log({ limit: 2, skip: 2, query: 'fix:' })
+    const page2 = await engine.log(scopeOf(repo), { limit: 2, skip: 2, query: 'fix:' })
     expect(page2.commits.map((commit) => commit.subject)).toEqual(['fix: one'])
     expect(page2.hasMore).toBe(false)
     expect(page2.skipUsed).toBe(2)
@@ -118,13 +116,13 @@ describe('history-search — author / path / ref', () => {
     gitAs(repo, alice, 'commit', '--allow-empty', '-qm', 'by alice')
     git(repo, 'commit', '--allow-empty', '-qm', 'by t again')
 
-    const hits = await engine.log({ limit: 10, skip: 0, author: 'Alice' })
+    const hits = await engine.log(scopeOf(repo), { limit: 10, skip: 0, author: 'Alice' })
     expect(hits.commits).toHaveLength(1)
     expect(hits.commits[0]!.subject).toBe('by alice')
     expect(hits.commits[0]!.authorName).toBe('Alice')
     expect(hits.commits.map((commit) => commit.oid)).toEqual(worldLog(repo, '--author=Alice'))
     // 正则语义：'Al' 子串命中（与 query 的固定串不同面）。
-    const regex = await engine.log({ limit: 10, skip: 0, author: 'Ali' })
+    const regex = await engine.log(scopeOf(repo), { limit: 10, skip: 0, author: 'Ali' })
     expect(regex.commits).toHaveLength(1)
   })
 
@@ -139,14 +137,14 @@ describe('history-search — author / path / ref', () => {
     writeFileSync(join(repo, 'f1.txt'), 'one two\n')
     git(repo, 'commit', '-qam', 'f1 v2')
 
-    const hits = await engine.log({ limit: 10, skip: 0, path: 'f1.txt' })
+    const hits = await engine.log(scopeOf(repo), { limit: 10, skip: 0, path: 'f1.txt' })
     expect(hits.commits.map((commit) => commit.subject)).toEqual(['f1 v2', 'f1 v1'])
     expect(hits.commits.map((commit) => commit.oid)).toEqual(worldLog(repo, '--', 'f1.txt'))
     // 中文路径同面（GIT_LITERAL_PATHSPECS=1 字面语义）。
     writeFileSync(join(repo, '中文.txt'), '内容\n')
     git(repo, 'add', '中文.txt')
     git(repo, 'commit', '-qm', '中文路径提交')
-    const zh = await engine.log({ limit: 10, skip: 0, path: '中文.txt' })
+    const zh = await engine.log(scopeOf(repo), { limit: 10, skip: 0, path: '中文.txt' })
     expect(zh.commits.map((commit) => commit.subject)).toEqual(['中文路径提交'])
   })
 
@@ -160,16 +158,16 @@ describe('history-search — author / path / ref', () => {
     writeFileSync(join(repo, 'moved.txt'), 'v2\n')
     git(repo, 'commit', '-qam', 'edit after rename')
 
-    const followed = await engine.log({ limit: 10, skip: 0, path: 'moved.txt', follow: true })
+    const followed = await engine.log(scopeOf(repo), { limit: 10, skip: 0, path: 'moved.txt', follow: true })
     expect(followed.commits.map((commit) => commit.subject)).toEqual(['edit after rename', 'rename commit', 'orig commit'])
     expect(followed.commits.map((commit) => commit.oid)).toEqual(worldLog(repo, '--follow', '--', 'moved.txt'))
 
-    const plain = await engine.log({ limit: 10, skip: 0, path: 'moved.txt' })
+    const plain = await engine.log(scopeOf(repo), { limit: 10, skip: 0, path: 'moved.txt' })
     expect(plain.commits).toHaveLength(2) // rename + edit（无 follow 不跨 rename）
     expect(plain.commits.map((commit) => commit.oid)).toEqual(worldLog(repo, '--', 'moved.txt'))
 
     // follow + 分页组合：limit 2 → hasMore。
-    const paged = await engine.log({ limit: 2, skip: 0, path: 'moved.txt', follow: true })
+    const paged = await engine.log(scopeOf(repo), { limit: 2, skip: 0, path: 'moved.txt', follow: true })
     expect(paged.hasMore).toBe(true)
     expect(paged.commits).toHaveLength(2)
   })
@@ -186,11 +184,11 @@ describe('history-search — author / path / ref', () => {
     git(repo, 'checkout', '-q', 'main')
     git(repo, 'commit', '--allow-empty', '-qm', 'main ahead')
 
-    const fromSide = await engine.log({ limit: 10, skip: 0, ref: 'side' })
+    const fromSide = await engine.log(scopeOf(repo), { limit: 10, skip: 0, ref: 'side' })
     expect(fromSide.commits.map((commit) => commit.subject)).toEqual(['side two', 'side one', 'base'])
     expect(fromSide.commits.map((commit) => commit.oid)).toEqual(worldLog(repo, 'side'))
 
-    const fromOid = await engine.log({ limit: 2, skip: 0, ref: baseOid })
+    const fromOid = await engine.log(scopeOf(repo), { limit: 2, skip: 0, ref: baseOid })
     expect(fromOid.commits.map((commit) => commit.oid)).toEqual([baseOid])
     expect(fromOid.hasMore).toBe(false)
   })
@@ -198,25 +196,25 @@ describe('history-search — author / path / ref', () => {
 
 describe('history-search — 守卫', () => {
   it('follow 无 path ⇒ bad-request follow-without-path（零命令守卫）', async () => {
-    const { engine } = await makeEngine()
-    const rejection = await rejectionOf(() => engine.log({ limit: 5, skip: 0, follow: true }))
+    const { engine, repo } = await makeEngine()
+    const rejection = await rejectionOf(() => engine.log(scopeOf(repo), { limit: 5, skip: 0, follow: true }))
     expect(rejection.code).toBe('git/bad-request')
     expect(rejection.details.reason).toBe('follow-without-path')
     // path 为空串同样视作缺 path。
-    const empty = await rejectionOf(() => engine.log({ limit: 5, skip: 0, follow: true, path: '' }))
+    const empty = await rejectionOf(() => engine.log(scopeOf(repo), { limit: 5, skip: 0, follow: true, path: '' }))
     expect(empty.details.reason).toBe('follow-without-path')
   })
 
   it('未知 ref ⇒ unknown-revision（details.op=log, revision=原词）', async () => {
-    const { engine } = await makeEngine()
-    const rejection = await rejectionOf(() => engine.log({ limit: 5, skip: 0, ref: 'no-such-branch' }))
+    const { engine, repo } = await makeEngine()
+    const rejection = await rejectionOf(() => engine.log(scopeOf(repo), { limit: 5, skip: 0, ref: 'no-such-branch' }))
     expect(rejection.code).toBe('git/unknown-revision')
     expect(rejection.details).toEqual({ op: 'log', revision: 'no-such-branch' })
   })
 
   it('unborn + 过滤：空页不抛错（[清单 64] 语义不回归）', async () => {
-    const { engine } = await makeEngine()
-    const page = await engine.log({ limit: 5, skip: 0, query: 'anything', path: 'f.txt' })
+    const { engine, repo } = await makeEngine()
+    const page = await engine.log(scopeOf(repo), { limit: 5, skip: 0, query: 'anything', path: 'f.txt' })
     expect(page).toEqual({ commits: [], hasMore: false, skipUsed: 0, limitUsed: 5 })
   })
 
@@ -225,7 +223,7 @@ describe('history-search — 守卫', () => {
     for (let index = 0; index < 3; index++) {
       git(repo, 'commit', '--allow-empty', '-qm', `c${String(index)}`)
     }
-    const page: LogPage = await engine.log({ limit: 2, skip: 1 })
+    const page: LogPage = await engine.log(scopeOf(repo), { limit: 2, skip: 1 })
     expect(page.commits.map((commit) => commit.subject)).toEqual(['c1', 'c0'])
     expect(page.hasMore).toBe(false)
   })
@@ -243,7 +241,7 @@ describe('history-search — 守卫', () => {
     const { engine, repo } = await makeEngine()
     git(repo, 'commit', '--allow-empty', '-qm', 'one')
     git(repo, 'commit', '--allow-empty', '-qm', 'two')
-    const emptyFilters = await engine.log({ limit: 10, skip: 0, query: '', author: '', path: '', ref: '' })
+    const emptyFilters = await engine.log(scopeOf(repo), { limit: 10, skip: 0, query: '', author: '', path: '', ref: '' })
     expect(emptyFilters.commits).toHaveLength(2)
     expect(emptyFilters.commits.map((commit) => commit.oid)).toEqual(worldLog(repo))
   })

@@ -57,7 +57,7 @@ import type { StatusEngine } from './status.ts'
 import { eligibleSessionCwd } from './workspace.ts'
 import type { GitSessionEventFace, GitSessionFace } from './workspace.ts'
 import type { SessionWatchHost } from './session-watch.ts'
-import type { AutomationActionEntry, AutomationActionKind, AutomationStatusResult } from './types.ts'
+import type { AutomationActionEntry, AutomationActionKind, AutomationStatusResult, GitRepoScope } from './types.ts'
 
 /** automationStatus.lastActions 环容量（plan §7.3：环 20 条）。 */
 export const AUTOMATION_STATUS_RING = 20
@@ -109,6 +109,26 @@ export interface WorkspaceResolverLike {
   resolve(): Promise<{ root: string; source: string }>
   /** 会话目录解析（0.4.1 Phase 0——auto-commit 的 scope-mismatch 临时核对半；只认 live，失败抛 git/scope-unavailable）。 */
   workspaceOfSession(sessionId: string): Promise<string>
+}
+
+/**
+ * c2 过渡 scope 构造（0.5.0 提交序列 2 中间态；提交序列 6 automation scope 化时删除）：
+ * 旧 WorkspaceResolver 解析结果包成 GitRepoScope 传给已 scope 化的引擎（status/commit/
+ * refsAdmin/messageGen）——行为与 0.4.1 逐字等价。source 映射：'workspace-override'
+ * 同名直传；'session'（最近顶层会话 cwd 记忆）四态词汇中最近似 'header-cwd'。
+ * sessionId 填触发会话 id（引擎本序列不消费——分片/审计键在 c4/c6 接线）。
+ */
+async function legacyScope(
+  workspace: WorkspaceResolverLike,
+  sessionId: string,
+): Promise<GitRepoScope> {
+  const resolution = await workspace.resolve()
+  return {
+    sessionId,
+    workspaceRoot: resolution.root,
+    source: resolution.source === 'workspace-override' ? 'workspace-override' : 'header-cwd',
+    delegated: false,
+  }
 }
 
 /** AutomationEngine 的 Config 投影（index.ts 六键；缺席/非法回落默认——构造期定值）。 */
@@ -290,7 +310,9 @@ export class AutomationEngine {
     }
     // 并发纪律双检（§7.3）：fresh status（绕 TTL 缓存与在飞去重——写守卫的最新世界）
     // + detectOperation（批次一共享中间态探测）。status 三态非 ready / 中间态在场 ⇒ 跳过。
-    const state = await deps.status.current(undefined, { fresh: true })
+    // 0.5.0 提交序列 2：引擎 scope 化——以本会话 id + 解析目录包过渡 scope（c6 删除）。
+    const scope = await legacyScope(deps.workspace, sessionId)
+    const state = await deps.status.current(scope, undefined, { fresh: true })
     if (state.availability !== 'ready') {
       const code = errorCodeOf(state.error)
       this.logger?.debug(`git automation: auto-commit skipped (status ${state.availability}: ${code})`)
@@ -378,7 +400,7 @@ export class AutomationEngine {
       let message = this.interpolateTemplate(turn)
       if (this.autoCommitMessage === 'ai' && deps.messageGen !== undefined) {
         try {
-          const generated = await deps.messageGen.generate()
+          const generated = await deps.messageGen.generate(scope)
           message = generated.message
         } catch (cause) {
           this.logger?.debug(`git automation: ai message route fell back to template (${errorCodeOf(cause)})`)
@@ -388,7 +410,7 @@ export class AutomationEngine {
       // 纵深 secret 闸 / hook 分类 / 回读）。skipHooks=false——自动化走用户 hook 体系
       // （hook 失败 = 放弃，不 --no-verify 绕行）。
       try {
-        const result = await deps.commit.commit({
+        const result = await deps.commit.commit(scope, {
           message,
           amend: false,
           skipHooks: false,
@@ -439,7 +461,12 @@ export class AutomationEngine {
       this.logger?.debug(`git automation: auto-branch skipped for ineligible session ${sessionId.slice(0, 8)}`)
       return
     }
-    const state = await deps.status.current(undefined, { fresh: true })
+    // 0.5.0 提交序列 2：引擎 scope 化——fresh 双检的目录解析从 StatusEngine 内部
+    // 上移到本方法（同一 WorkspaceResolver.resolve()，行为等价；解析失败在旧实现
+    // 里同样以 status 不可达收敛为跳过——现经由 legacyScope 抛错 → schedule 的
+    // unexpected catch 兜底登记，路径差异在 c6 automation scope 化时一并收敛）。
+    const scope = await legacyScope(deps.workspace, sessionId)
+    const state = await deps.status.current(scope, undefined, { fresh: true })
     if (state.availability !== 'ready') {
       const code = errorCodeOf(state.error)
       this.logger?.debug(`git automation: auto-branch skipped (status ${state.availability}: ${code})`)
@@ -486,7 +513,7 @@ export class AutomationEngine {
     for (let attempt = 1; attempt <= AUTO_BRANCH_SUFFIX_MAX; attempt += 1) {
       const name = attempt === 1 ? base : `${base}-${String(attempt)}`
       try {
-        const created = await deps.refsAdmin.branchCreate({ name, checkout: true })
+        const created = await deps.refsAdmin.branchCreate(scope, { name, checkout: true })
         this.logger?.info(`git automation: auto-branch created ${created.name} for session ${sessionId.slice(0, 8)}`)
         this.record('auto-branch', true, `created ${created.name} (from ${branch})`)
         deps.audit.record('auto-branch', true, null, Date.now() - startedAt, {

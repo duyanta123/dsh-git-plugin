@@ -29,6 +29,11 @@
  *   - 探测不可得时：全区改走无窗口 blame（输出截断 ⇒ git-error 如实兜底；未截断则
  *     covered 即精确总行数）——blame-oversized 的 lineCount 在全部可达路径上都是
  *     精确值，绝不落估算下界。
+ *
+ * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ * blame() 首参改 `scope: GitRepoScope`（signal 保持最后）；resolveRepoRoot 改签
+ * `(scope, signal)`，探测起点 = scope.workspaceRoot——内部 WorkspaceResolver 依赖删除
+ * （构造项同删）。
  */
 
 import { createReadStream } from 'node:fs'
@@ -37,8 +42,7 @@ import { assertGitOk, gitError } from './error-codes.ts'
 import type { GitRunner } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { probeRepoRoot } from './repo-root.ts'
-import type { WorkspaceResolver } from './workspace.ts'
-import type { BlameCommit, BlameOptions, BlameRange, BlameResult } from './types.ts'
+import type { BlameCommit, BlameOptions, BlameRange, BlameResult, GitRepoScope } from './types.ts'
 
 /** blame 单次调用的行数硬顶（D3=B；§4.10 防失控区间）。 */
 export const BLAME_MAX_LINES = 50_000
@@ -213,8 +217,6 @@ export class BlameEngine {
   constructor(
     /** 只读实例（blame 执行 / numstat 探测 / rev-parse probe）。 */
     private readonly git: GitRunner,
-    /** 工作区解析（repoRoot 发现；graph.ts resolveRepoRoot 同款 probe）。 */
-    private readonly workspace: WorkspaceResolver,
     options: BlameEngineOptions = {},
   ) {
     this.outputMaxBytes = options.outputMaxBytes ?? 8 * 1024 * 1024
@@ -223,15 +225,16 @@ export class BlameEngine {
   /**
    * blame（[清单 34]；权限 A，只读）：`git blame --porcelain [-L <s>,<e>] [<ref>]
    * -- <path>` 解析为 ranges（同 oid 连续行合并）+ commits；单次行数硬顶见文件头。
+   * 0.5.0 提交序列 2（计划 §3.3）：scope 首参（signal 保持最后）。
    * @throws git/bad-request（'invalid-options'）、git/blame-oversized（全区超限）、
-   *   git/no-repository、git/session-workspace-unresolved、git/timeout、
+   *   git/no-repository（details.probed = scope.workspaceRoot）、git/timeout、
    *   git/git-error（解析契约破坏 / git 失败兜底）。
    */
-  async blame(options: BlameOptions, signal?: AbortSignal): Promise<BlameResult> {
+  async blame(scope: GitRepoScope, options: BlameOptions, signal?: AbortSignal): Promise<BlameResult> {
     const path = requirePath(options.path)
     const ref = typeof options.ref === 'string' && options.ref !== '' ? options.ref : null
     const range = requireRange(options.range)
-    const repoRoot = await this.resolveRepoRoot(signal)
+    const repoRoot = await this.resolveRepoRoot(scope, signal)
     const maxLines = effectiveBlameMaxLines(this.outputMaxBytes)
     const total = await this.probeLineCount(repoRoot, path, ref, signal)
 
@@ -355,10 +358,14 @@ export class BlameEngine {
     return countLinesInText(shown.stdout)
   }
 
-  /** repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒ git/no-repository）。 */
-  private async resolveRepoRoot(signal?: AbortSignal): Promise<string> {
-    const resolution = await this.workspace.resolve()
-    return resolve(resolution.root, await probeRepoRoot(this.git, resolution.root, 'blame', signal))
+  /**
+   * repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒
+   * git/no-repository）。0.5.0 提交序列 2：探测起点 = scope.workspaceRoot（计划 §3.3
+   * ——resolveRepoRoot 改签 (scope, signal)，内部 WorkspaceResolver.resolve() 替换删除，
+   * 构造项同删）。
+   */
+  private async resolveRepoRoot(scope: GitRepoScope, signal?: AbortSignal): Promise<string> {
+    return resolve(scope.workspaceRoot, await probeRepoRoot(this.git, scope.workspaceRoot, 'blame', signal))
   }
 }
 

@@ -40,11 +40,10 @@ import type { GitRunner } from './git-runner.ts'
 import { signalOf } from './git-runner.ts'
 import { probeRepoRoot } from './repo-root.ts'
 import type { StatusEngine } from './status.ts'
-import type { WorkspaceResolver } from './workspace.ts'
 import type { CheckpointIndexEntry, GitWorkspaceChangesFace } from './session-watch.ts'
 import type {
   AttributionEntry, AttributionResult, CheckpointEntry, CheckpointFileDiff, CheckpointDiffOptions,
-  CheckpointListResult, CheckpointRestoreOptions, CheckpointRestoreResult,
+  CheckpointListResult, CheckpointRestoreOptions, CheckpointRestoreResult, GitRepoScope,
 } from './types.ts'
 
 /** 序列化进 patch 的单文件元数据（六态夹具的构造面——纯函数不触碰引擎态）。 */
@@ -137,8 +136,6 @@ export class CheckpointsEngine {
     private readonly gitRead: GitRunner,
     /** status 引擎（attributionGet 的快照面——TTL 缓存语义，展示面不强制 fresh）。 */
     private readonly statusEngine: StatusEngine,
-    /** 工作区解析（repoRoot 发现；staging-patch 同款 probe）。 */
-    private readonly workspace: WorkspaceResolver,
     /** session-watch 环（seq 解析与 turn→files 的索引面）。 */
     private readonly watch: CheckpointsWatch,
     options: CheckpointsEngineOptions,
@@ -248,10 +245,10 @@ export class CheckpointsEngine {
    * 序列化 → `git apply -R --whitespace=nowarn --unidiff-zero`（逐文件单独调用 =
    * 部分成功语义，已成功项不回滚）。
    * @throws git/bad-request（'unacknowledged' / 'stale-base-revision' / 'invalid-options'）、
-   *   git/no-paths、git/checkpoint-unavailable、git/no-repository、
-   *   git/session-workspace-unresolved、git/timeout、git/git-error。
+   *   git/no-paths、git/checkpoint-unavailable、git/no-repository（details.probed =
+   *   scope.workspaceRoot）、git/timeout、git/git-error。
    */
-  async checkpointRestore(options: CheckpointRestoreOptions, signal?: AbortSignal): Promise<CheckpointRestoreResult> {
+  async checkpointRestore(scope: GitRepoScope, options: CheckpointRestoreOptions, signal?: AbortSignal): Promise<CheckpointRestoreResult> {
     // —— 守卫链（全部零命令失败前置）——
     if (options.acknowledged !== true) {
       throw gitError('git/bad-request', 'git checkpointRestore: this is a danger action and requires acknowledged=true', {
@@ -299,7 +296,9 @@ export class CheckpointsEngine {
       }
     }
     // —— repo 发现 + 乐观并发基线（stash.ts 同款语义：非 null 且 ≠ 最新 HEAD ⇒ 零命令拒绝）——
-    const repoRoot = await this.resolveRepoRoot('checkpointRestore', signal)
+    // 0.5.0 提交序列 2：scope 首参（计划 §3.3「checkpointRestore 加 scope」——恢复落盘
+    // 仓库 = 会话作用域仓库，不是全局解析）。
+    const repoRoot = await this.resolveRepoRoot(scope, 'checkpointRestore', signal)
     const headOid = await this.readHeadOid(repoRoot, signal)
     if (options.baseRevision !== null && options.baseRevision !== undefined && options.baseRevision !== headOid) {
       throw gitError('git/bad-request',
@@ -378,11 +377,13 @@ export class CheckpointsEngine {
   /**
    * 归因（[清单 40] 只读）：status 快照全路径 × turn→files 现读映射（口径见文件头）。
    * 输出按 path 排序；turns 升序。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、
+   * @throws git/no-repository（status 扫描顺带发现出仓）、git/timeout、
    *   git/git-error（status 扫描失败兜底——与 `git.status` 同面的错误）。
    */
-  async attributionGet(signal?: AbortSignal): Promise<AttributionResult> {
-    const state = await this.statusEngine.current(signal)
+  async attributionGet(scope: GitRepoScope, signal?: AbortSignal): Promise<AttributionResult> {
+    // 0.5.0 提交序列 2：scope 首参（计划 §3.3「attributionGet 加 scope」——依赖 status
+    // 扫描，快照世界必须来自请求会话的仓库）。
+    const state = await this.statusEngine.current(scope, signal)
     if (state.error !== null) throw state.error
     const snapshot = state.snapshot
     const repoRoot = snapshot.repoRoot
@@ -437,10 +438,14 @@ export class CheckpointsEngine {
     return { entries: out }
   }
 
-  /** repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒ git/no-repository）。 */
-  private async resolveRepoRoot(op: string, signal?: AbortSignal): Promise<string> {
-    const resolution = await this.workspace.resolve()
-    return probeRepoRoot(this.gitRead, resolution.root, op, signal)
+  /**
+   * repo 发现（共享实现 probeRepoRoot——repo-root.ts：exit 128 + not a git repository ⇒
+   * git/no-repository）。0.5.0 提交序列 2：探测起点 = scope.workspaceRoot（计划 §3.3
+   * ——resolveRepoRoot 改签 (scope, op, signal)，内部 WorkspaceResolver.resolve() 替换
+   * 删除，构造项同删）。
+   */
+  private async resolveRepoRoot(scope: GitRepoScope, op: string, signal?: AbortSignal): Promise<string> {
+    return probeRepoRoot(this.gitRead, scope.workspaceRoot, op, signal)
   }
 
   /** HEAD 基线回读：exit 128 = unborn/broken HEAD ⇒ null（乐观并发按不匹配处理）；其余失败抛域错误。 */

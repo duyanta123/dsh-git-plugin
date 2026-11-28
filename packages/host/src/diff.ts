@@ -30,6 +30,11 @@
  *      numstat 末条（worktree 侧）。
  *   5. no-index patch 形态（`git diff --no-index --unified=3 /dev/null -- <path>`）
  *      文本/零字节/二进制文件**都 exit 1**；双 `--` 形态 exit 129（diff.spec 回归守卫）。
+ *   6. 2026-11-28（0.5.0 提交序列 2，计划 v3 §3.3）—— diff/commitDiff 首参改
+ *      `scope: GitRepoScope`（会话仓库作用域，signal 保持最后）；原 DiffScope 参数
+ *      更名 `diffScope`（c5 wire 面 diffScope 同名落地）；私有 resolveRepoRoot 改签
+ *      `(scope, op, signal)`，探测起点 = scope.workspaceRoot——内部 WorkspaceResolver
+ *      依赖删除（构造项同删）。
  * SPDX-License-Identifier: MIT
  */
 
@@ -58,8 +63,7 @@ import { signalOf } from './git-runner.ts'
 import { probeRepoRoot } from './repo-root.ts'
 import { numstatCounts, parseNumstat } from './status-parser.ts'
 import type { NumstatCounts } from './status-parser.ts'
-import type { WorkspaceResolver } from './workspace.ts'
-import type { DiffFile, DiffResult, DiffScope } from './types.ts'
+import type { DiffFile, DiffResult, DiffScope, GitRepoScope } from './types.ts'
 
 /** spec §1.0.2 默认单文件 patch 上限（diffFilePatchMaxBytes，262_144）。 */
 export const DIFF_FILE_PATCH_MAX_BYTES = 256 * 1024
@@ -235,7 +239,6 @@ export class DiffEngine {
 
   constructor(
     private readonly git: GitRunner,
-    private readonly workspace: WorkspaceResolver,
     options: DiffEngineOptions = {},
   ) {
     this.filePatchMaxBytes = options.filePatchMaxBytes ?? DIFF_FILE_PATCH_MAX_BYTES
@@ -244,17 +247,20 @@ export class DiffEngine {
 
   /**
    * 工作区 / 暂存双路 diff（spec §1.2 [清单 2/3/59]）。
-   * scope='worktree'：worktree numstat+name-status 双路 + untracked（no-index）；
-   * scope='staged'：--cached 双路，untracked 不在 staged（[清单 3]「已暂存将要提交什么」）。
-   * @param path null = 该 scope 全部变更文件（预算内）；给定 = 单文件
+   * 0.5.0 提交序列 2（计划 §3.3）：首参改 `scope: GitRepoScope`（会话仓库作用域），
+   * 原 DiffScope 参数更名 `diffScope`（c5 wire 面 identityScope/diffScope 同名落地）。
+   * diffScope='worktree'：worktree numstat+name-status 双路 + untracked（no-index）；
+   * diffScope='staged'：--cached 双路，untracked 不在 staged（[清单 3]「已暂存将要提交什么」）。
+   * @param diffScope 'worktree' = 工作区对 index；'staged' = index 对 HEAD。
+   * @param path null = 该 diffScope 全部变更文件（预算内）；给定 = 单文件
    *   （不在任何变更集合内 ⇒ files: []）。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/git-error、
+   * @throws git/no-repository（details.probed = scope.workspaceRoot）、git/git-error、
    *   git/timeout（listing 失败炸整体；单文件 patch 失败降级 patch:null）。
    */
-  async diff(scope: DiffScope, path: string | null, signal?: AbortSignal): Promise<DiffResult> {
-    const repoRoot = await this.resolveRepoRoot('diff', signal)
+  async diff(scope: GitRepoScope, diffScope: DiffScope, path: string | null, signal?: AbortSignal): Promise<DiffResult> {
+    const repoRoot = await this.resolveRepoRoot(scope, 'diff', signal)
     const active = signalOf(signal)
-    const cachedFlags = scope === 'staged' ? ['--cached'] as const : [] as const
+    const cachedFlags = diffScope === 'staged' ? ['--cached'] as const : [] as const
     const pathTail = path !== null ? ['--', path] as const : ['--'] as const
 
     // listing 双路并发（ZCode numstat 双路的并发形态 + opencode name-status/numstat
@@ -275,10 +281,10 @@ export class DiffEngine {
       numstatCounts(parseNumstat(numstatResult.stdout)),
     )
 
-    // untracked 仅 worktree scope（spec §1.2 untracked 段）。单文件且已在 tracked
+    // untracked 仅 worktree diffScope（spec §1.2 untracked 段）。单文件且已在 tracked
     // listing 里 ⇒ 跳过 untracked 探测（一个路径不可能同时 tracked 与 untracked）。
     const untrackedPaths = new Set<string>()
-    if (scope === 'worktree') {
+    if (diffScope === 'worktree') {
       const found = path !== null && files.some(file => file.path === path)
         ? []
         : await this.listUntracked(repoRoot, path, active)
@@ -301,23 +307,23 @@ export class DiffEngine {
     const totalTruncated = await this.fillPatches(files, (file) => {
       return untrackedPaths.has(file.path)
         ? untrackedPatchCommand(file.path)
-        : trackedPatchCommand(scope === 'staged', file.path)
+        : trackedPatchCommand(diffScope === 'staged', file.path)
     }, repoRoot, active)
 
-    return { scope, path, files, totalTruncated, generatedAt: new Date().toISOString() }
+    return { scope: diffScope, path, files, totalTruncated, generatedAt: new Date().toISOString() }
   }
 
   /**
    * 提交 diff（spec §1.8 show 的 patch 半 [清单 33]；workflow 任务口径：merge 按第一父
    * 对比、根提交 --root）。返回 CommitDetail 的 files/totalTruncated，commit 元数据由
-   * show 接线模块并入。
+   * show 接线模块并入。0.5.0 提交序列 2：scope 首参（同 diff——计划 §3.3）。
    * @param commitId 全 oid 或任意 rev-list 可解析的修订。
    * @param path null = 该提交全部变更文件（预算内）；给定 = 单文件（不在提交内 ⇒ []）。
-   * @throws git/no-repository、git/session-workspace-unresolved、git/git-error
+   * @throws git/no-repository（details.probed = scope.workspaceRoot）、git/git-error
    *   （rev-list 128 = 修订不存在）、git/timeout。
    */
-  async commitDiff(commitId: string, path: string | null, signal?: AbortSignal): Promise<CommitDiffResult> {
-    const repoRoot = await this.resolveRepoRoot('commitDiff', signal)
+  async commitDiff(scope: GitRepoScope, commitId: string, path: string | null, signal?: AbortSignal): Promise<CommitDiffResult> {
+    const repoRoot = await this.resolveRepoRoot(scope, 'commitDiff', signal)
     const active = signalOf(signal)
 
     const parentsResult = await this.git.run(['rev-list', '--parents', '-n', '1', commitId], {
@@ -371,10 +377,11 @@ export class DiffEngine {
   /**
    * repo 发现（dsh forge git.ts:99-103 范式；共享实现 probeRepoRoot——repo-root.ts）：
    * exit 128 + "not a git repository" ⇒ git/no-repository（details.probed = 工作区）。
+   * 0.5.0 提交序列 2：探测起点 = scope.workspaceRoot（计划 §3.3——私有 resolveRepoRoot
+   * 改签 (scope, op, signal)，内部 WorkspaceResolver.resolve() 替换删除）。
    */
-  private async resolveRepoRoot(op: string, signal?: AbortSignal): Promise<string> {
-    const resolution = await this.workspace.resolve()
-    return resolve(resolution.root, await probeRepoRoot(this.git, resolution.root, op, signal))
+  private async resolveRepoRoot(scope: GitRepoScope, op: string, signal?: AbortSignal): Promise<string> {
+    return resolve(scope.workspaceRoot, await probeRepoRoot(this.git, scope.workspaceRoot, op, signal))
   }
 
   /** untracked 枚举（--others --exclude-standard = 非 ignored 未跟踪，[清单 5] 同语义）。 */
