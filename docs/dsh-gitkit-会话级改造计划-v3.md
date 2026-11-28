@@ -181,9 +181,9 @@ ctx.inject(['sessions', 'typert'], (scope) => {
   scope.typert.lookups.register('gitRepoScope', {
     parameter: 'gitRepoScope',
     wire: 'gitRepoScopeId',        // wire 固定为 `${key}Id`
-    resource: 'session',           // 访问控制把该调用计入 session 资源
-    hostTypeSymbol: '<S1 实读生成描述符后钉死，预期 dsh-gitkit#GitRepoScope>',
-    wireTypeSymbol: '<S1 实读生成描述符后钉死；wire 声明为 string 时以产物为准>',
+    resource: 'session',           // 访问控制把该调用计入 session 资源（S1 差异：类型不可达，见下方 S1 结论）
+    hostTypeSymbol: 'dsh-gitkit/types#GitRepoScope',   // S1 实测钉死（原预期 dsh-gitkit#…，实为 types 子模块路径）
+    wireTypeSymbol: 'dsh-gitkit/types#GitRepoScopeId', // S1 实测钉死；wire 类型必须是命名公共类型（= string 别名）
     resolve: sessionId => this.scopes.resolveForWire(sessionId),
   })
 })
@@ -196,6 +196,16 @@ ctx.inject(['sessions', 'typert'], (scope) => {
 - `identity`/`diff` 的首参已叫 `scope`（`GitIdentityScope`/`DiffScope`）：wire + 客户端 + `verify:load` 同步改名为 `identityScope`/`diffScope`，避免 `diff(scope, scope, …)`。
 
 **可选方案（记录，不采用）**：平台的 `@RemoteScope('agent')` + 客户端 Context 适配器可以做「客户端自动省略身份参数」，但它要求作用域服务与 Client Context 双向适配器，且 `agent` lookup 只解析 live Agent（归档会话不可用）、不能承载 override/持久化回退；本计划用「lookup 参数 + 客户端显式传 sessionId」的 `workspaceFiles` 同款形态。
+
+**S1 spike 实测结论（2026-11-28，分支 `spike/git-repo-scope-lookup`，B1 确认——形态 A 可行；生成器面以产物实证，S1-②③④ 运行时断言已在 verify:load 闸门首跑全过（日志原文见条目 2/3），verify:load 整链 PASS 待 spike 流 cookie 修正后闸门复跑确认）**：
+
+- **条目 1（描述符生成）成立**：本包 `types.ts` 声明合并 `TypertLookupMap.gitRepoScope` + 构造期 provider 注册，即可为第三方包生成 `source:'lookup'` 参数描述符。两个 symbol 实读 `build:host` 产物钉死：`hostTypeSymbol = dsh-gitkit/types#GitRepoScope`、`wireTypeSymbol = dsh-gitkit/types#GitRepoScopeId`（产物实证：`packages/host/lib/typert.remote-client.js` 的 `git/status`/`git/followStatus` parameters[0] 均为 `{name:'gitRepoScope', wire:'gitRepoScopeId', source:'lookup', codec.typeSymbol:'dsh-gitkit/types#GitRepoScopeId', jsonSchema:{"type":"string"}}`；`typert.host.js:3228` 含 GitRepoScope 接口反射）。wire 类型必须是**命名公共类型**——生成器拒绝原始 `string`（analyzer「lookup and Context wire types must be named public types」），故 `types.ts` 导出 `GitRepoScopeId = string` 别名。
+- **条目 2（宿主加载 + ctx.inject）成立（闸门实证）**：0.2.3-alpha.2 源码构建宿主的注册契约逐字段吻合——`ctx.inject(['sessions','typert'], …)` 在插件 fiber 内注册 provider（index.ts 构造期，非裸 `ctx.get`）；`typert.lookups.register` 返回 TypertDisposer（`packages/typert/registry/src/service.ts:296`），插件侧强转 `() => void` 合法、dispose 语义有效。resolve 返回 undefined ⇒ `gateway/lookup-not-found`、抛 RemoteError ⇒ 原样透传——spike resolver 抛 `git/scope-unavailable` 是正确形态。**verify:load 闸门实跑（2026-11-28）输出：`S1 lookup OK: resolver RemoteError passes through as git/scope-unavailable (details.sessionId kept)`——lookup 解析、strict 描述符装载、域错误透传全链实证。**
+- **条目 3（stream+lookup+uplink）成立（闸门实证）**：`followStatus(gitRepoScope, signal)` lookup 首参开流 → R1 initial 帧；uplink `{type:'refresh'}` → R5 manual 帧；`spike-missing` 开流 → error 帧 `git/scope-unavailable` 透传。`verify-load.mjs` `spikeFollowStatusStream` 以 raw WebSocket（Node 22 内置 undici WebSocket 支持 headers 注入 cookie）断言三帧形状，**闸门实跑（2026-11-28）输出三步全 OK：`S1 stream+lookup OK … R1 initial frame` / `S1 uplink OK … R5 manual frame` / `S1 stream error passthrough OK … git/scope-unavailable`**——平台此前无生产实例的 R12 未知已收口。同轮实证的平台行为（登记）：**API operator cookie 与 mux socket 单绑定——`/api/remote.mux` upgrade 把该 cookie 的 operator Peer 绑为 owned socket，socket close 即撤销（DSH `authentication-token/src/index.ts` webserver/upgrade → release() → `apiPeers.delete` + `peer.dispose`），此后该 cookie 的任何 HTTP RPC 得 401**；0.5.0 客户端会话池无影响（每窗口一条 mux 连接、多流复用；断线重连走 /connect 重铸），verify-load 的 spike 流已改用一次性专用 cookie（`spikeFollowStatusStream` 内 `/connect` 另铸，不复用 `ctx.apiCookie`）。
+- **条目 4**：strict 往返域错误透传（`git/scope-unavailable` + `details.sessionId` 原样过线、不折叠 `gateway/lookup-failed`）与旧客户端缺参拒绝（`gateway/arguments-invalid`）已并入同一 phase 断言。
+- **条目 5（npm 探活）**：2026-11-28 实跑 `npm view @deepseek-ai/dsh versions --json`，发布列表末项即 `0.2.3-alpha.2`——**已发布** ⇒ 按 §8.5 CI npm 列应钉 `DSH_SPEC=@deepseek-ai/dsh@0.2.3-alpha.2` 保持严格门（落地动作归 0.5.0-commit-8；spike 分支不动 CI，`.github/workflows/ci.yml:49`/`release.yml:95` 仍钉 0.2.1-rc.5）。devDeps 结论：**维持 0.2.2-alpha.2 不升级**——生成器已认 lookup（条目 1 产物即证），无需升 0.2.3-alpha.2、无需重 vendored `packages/typert-protocol`。
+- **resource 缺席差异（登记）**：spike provider 不声明 `resource`——`TypertResourceKindFor<Wire>` 依赖 `TypertResourceMap` 声明合并，本包类型程序无 session 资源注册（平台侧由 session 包声明），声明即 `never`。resource 只影响资源声明面、不影响 lookup 解析；0.5.0 要 `resource:'session'` 需先解决类型可达性（session 包类型进 host 编译面）。
+- **spike 临时形态（防误判声明）**：① `resolveSpikeScope` 非 override 一律标 `source:'header-cwd'`，与 WorkspaceResolver 实际来源（`GitIdentityResult.workspaceSource = 'workspace-override'|'session'`）失真——source 字段 spike 阶段不可作行为依据，0.5.0 ScopeResolver 才有真实四态来源；② `followStatus` 仅 `void gitRepoScope` 丢弃 lookup 参数，流仍是全局单管线（R1–R6 断言面行为不变），watcher.spec 两处传假 scope 只求过签名；0.5.0 按分片语义重写而非仅补参数；③ client 面（`mount.ts` GitNamespaceFace / `git-status-source.ts`）仍旧签名——bundle 由新描述符重生成后旧客户端运行时全部 `gateway/arguments-invalid`，属预期中间态（0.5.0-commit-7 修），`verify-load` 的 bundle 断言只查字符串存在、抓不到该运行时 break；④ `verify-install.mjs:458` 的 `git/status` 无参调用未同步，spike 分支误跑 verify:install 该阶段必红（预期内，S1 闸门只含 verify:load，0.5.0-commit-8 统一改）。
 
 ### 3.3 引擎与服务面改造
 
@@ -497,8 +507,8 @@ private shards = new Map<string, RepoShard>()
 4. **重启**：0.4.1/0.5.0 都改 host 半 ⇒ 重启 `dsh web` + 浏览器硬刷新；0.5.0 还要确认服务端返回的是新 `lib/client.js`。
 5. **引擎下限与 CI（源码构建特有）**：
    - `engines.dsh = ">=0.2.3-alpha.2"`；peer 对齐；README §6 的证据改为「0.2.3-alpha.2 源码构建（HEAD 4b399c3）逐符号核对 + S1 实测 + `verify:load`」。
-   - CI 的 npm 列：先查 0.2.3-alpha.2 是否已发布。已发布 ⇒ `DSH_SPEC` 钉它，保持严格门；未发布 ⇒ npm 列改为「已发布版本烟测」：低于下限时脚本记 `SKIPPED-ENGINES-FLOOR` 并退出 0，**绝不记为 pass**（不得用 `DSH_VERIFY_ALLOW_SKIP` 假装通过）。新下限的装载证据来自本地 dev-tree 列 + `verify:load`（源码构建）；clean-clone 相位仍按既有纪律在本地跑。
-   - devDeps：S1 先用 0.2.2-alpha.2 的 generator/protocol；若生成器不认 lookup，升到 0.2.3-alpha.2，并评估 `packages/typert-protocol` 重 vendored（保留 NOTICE/许可证纪律）。
+   - CI 的 npm 列：先查 0.2.3-alpha.2 是否已发布。已发布 ⇒ `DSH_SPEC` 钉它，保持严格门；未发布 ⇒ npm 列改为「已发布版本烟测」：低于下限时脚本记 `SKIPPED-ENGINES-FLOOR` 并退出 0，**绝不记为 pass**（不得用 `DSH_VERIFY_ALLOW_SKIP` 假装通过）。新下限的装载证据来自本地 dev-tree 列 + `verify:load`（源码构建）；clean-clone 相位仍按既有纪律在本地跑。**S1 已探活（2026-11-28 npm view）：0.2.3-alpha.2 已发布 ⇒ CI 列钉 `@deepseek-ai/dsh@0.2.3-alpha.2`，走严格门分支（见 §3.2 S1 结论条目 5）。**
+   - devDeps：S1 先用 0.2.2-alpha.2 的 generator/protocol；若生成器不认 lookup，升到 0.2.3-alpha.2，并评估 `packages/typert-protocol` 重 vendored（保留 NOTICE/许可证纪律）。**S1 结论：0.2.2-alpha.2 生成器已认 lookup（描述符产物实证），维持不升级、不重 vendored。**
 6. **验收**：`typecheck`、全量 `vitest run`、`build`、`verify:load`、`verify:install`（含 clean-clone）、§7.4 手测。
 7. **回滚**：回退到上一个 npm 版本（`dsh-gitkit@0.4.0`/`0.4.1`）并重启；不做文件级回滚。
 
@@ -527,7 +537,7 @@ private shards = new Map<string, RepoShard>()
 
 ## 10. 验收清单
 
-- [ ] S1 结论落纸（B1 或 B2），两个 symbol 值写回 §3.2
+- [x] S1 结论落纸（B1 确认），两个 symbol 值写回 §3.2（`dsh-gitkit/types#GitRepoScope` / `dsh-gitkit/types#GitRepoScopeId`，2026-11-28）
 - [ ] 0.4.1：活跃会话歧义守卫；automation/工具不串仓；面板显示 repo；发布
 - [ ] 0.5.0：51 方法 scope 首参；lookup 注册；watcher 分片 + 即时跟随；客户端会话池；`message-gen` 路由；audit sessionId
 - [ ] A1–A10 全过；§7.4 手工矩阵全过
