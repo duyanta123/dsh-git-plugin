@@ -100,8 +100,8 @@ export interface AutomationEngineDeps {
   audit: AuditEngine
   /** 护栏三键（scanStagedContents 的扫描参数——index.ts 与 CommitEngine/GuardScanEngine 共用的同一份归一 guardOptions）。 */
   guard?: Pick<GuardScanOptions, 'largeFileBytes' | 'buildPatterns' | 'secretPatterns'>
-  /** 写后失效回调（index.ts afterWrite——status 缓存作废 + R3 帧；自动化成功建/切/提交后触发）。 */
-  onWrite?: () => void
+  /** 写后失效回调（index.ts afterWrite——status 缓存按 scope.workspaceRoot 按键作废 + R3 帧；自动化成功建/切/提交后携带本会话 scope 触发；0.5.0 提交序列 3，计划 §3.4 写后按键失效）。 */
+  onWrite?: (scope: GitRepoScope) => void
 }
 
 /** 工作区解析的最小结构面（真实现 = WorkspaceResolver；测试可注入窄替身）。 */
@@ -441,7 +441,9 @@ export class AutomationEngine {
         deps.audit.record('auto-commit', false, code, Date.now() - startedAt, {})
       }
     } finally {
-      if (touched) this.deps.onWrite?.()
+      // 0.5.0 提交序列 3（计划 §3.4 写后按键失效）：携带本会话 scope 回流——本仓写
+      // 只失效本仓 status 缓存条目（c6 automation scope 化时随 scope 来源一并收敛）。
+      if (touched) this.deps.onWrite?.(scope)
     }
   }
 
@@ -531,7 +533,8 @@ export class AutomationEngine {
         }
         // branch-exists ⇒ 序号后缀递增（循环继续；attempt=1 的 base 命中后从 -2 起）。
       } finally {
-        this.deps.onWrite?.()
+        // 0.5.0 提交序列 3（计划 §3.4 写后按键失效）：携带本会话 scope 回流。
+        this.deps.onWrite?.(scope)
       }
     }
     this.record('auto-branch', false, `failed: no free ${this.autoBranchPrefix}<id> name within ${String(AUTO_BRANCH_SUFFIX_MAX)} suffixes`)

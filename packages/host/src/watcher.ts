@@ -409,13 +409,17 @@ export class StatusWatcher {
 
   /** 一次重算：失效 status 缓存 → 扫描 → 帧；就绪帧顺带驱动三目标 retarget。 */
   private async buildFrame(reason: GitStatusFrameReason): Promise<GitStatusFrame> {
-    this.statusEngine.invalidate()
     let state: StatusState
     try {
       // 0.5.0 提交序列 2：扫描世界 = resolveScope() 现读的会话仓库作用域（引擎不再
       // 自行解析工作区）；解析失败（override 失效/无会话目录）与扫描三态同样投影
       // 错误帧，流不断开。
       const scope = await this.resolveScope()
+      // 0.5.0 提交序列 3（计划 §3.4）：重算前按键失效（原全局 invalidate()）——
+      // watcher 重算是新鲜度权威，本仓条目必逐、重扫必回填；别的仓库缓存条目不受
+      // 惊动（纪元全局递增只让他们在飞扫描丢一次回填，无害）。失效挪到 resolveScope
+      // 之后：scope 解析失败时本就出错误帧、无扫描发生，旧条目 TTL 兜底无正确性影响。
+      this.statusEngine.invalidate(scope)
       state = await this.statusEngine.current(scope)
     } catch (cause) {
       // 工作区解析不出（git/session-workspace-unresolved / git/scope-unavailable）等：

@@ -5,7 +5,9 @@
  * conflict）、untracked vs ignored [清单 5]、ahead/behind [清单 24]（bare 远端，不依赖
  * 网络）、detached [清单 65]、unborn (initial) [清单 64]、真 merge 冲突 UU（[清单 6]
  * 的 porcelain XY 半，B4 修订）、submodule 行不炸、三态（unavailable / not-repository /
- * ready）、<2s 缓存与失效、进行中扫描去重、numstat 双路回填（binary/文本）。
+ * ready）、<2s 缓存与失效、进行中扫描去重、numstat 双路回填（binary/文本）；
+ * 0.5.0 提交序列 3（计划 §3.4 + §7.1 status 行）——scope 首参、两仓各自缓存、
+ * invalidate(scope) 只影响本仓、unborn 与非仓库三态按键缓存、容量 8（LRU 近似）。
  *
  * 断言纪律：验证世界而非自述——每个写场景后用独立 execFileSync git 重读外部状态
  * （world 重读），RPC 快照与其对照。
@@ -340,7 +342,7 @@ describe('<2s 缓存与失效、并发去重（engine 级）', () => {
     const second = await engine.current(scopeOf(repo))
     expect(second).toBe(first) // 缓存命中：同一状态对象
     expect(statusSpawnCount(spawns)).toBe(1)
-    engine.invalidate()
+    engine.invalidate(scopeOf(repo))
     const third = await engine.current(scopeOf(repo))
     expect(third).not.toBe(first)
     expect(statusSpawnCount(spawns)).toBe(2)
@@ -408,11 +410,105 @@ describe('<2s 缓存与失效、并发去重（engine 级）', () => {
     const second = await engine.current(scopeOf(plain))
     expect(second).toBe(first)
     expect(spawns.filter(spawn => (spawn.argv as readonly string[]).includes('rev-parse'))).toHaveLength(revParseCount)
-    // 工作区变成仓库后：TTL 内仍缓存旧态 → invalidate 后 ready。
+    // 工作区变成仓库后：TTL 内仍缓存旧态 → invalidate(scope) 后就地重探 ready。
     git(plain, 'init', '-q', '-b', 'main')
-    engine.invalidate()
+    engine.invalidate(scopeOf(plain))
     const third = await engine.current(scopeOf(plain))
     expect(third.availability).toBe('ready')
+  })
+})
+
+describe('多仓缓存与按键失效（0.5.0 提交序列 3，计划 §3.4 + §7.1 status 行）', () => {
+  it('scope 首参·两仓各自缓存：A/B 条目互不挤出（旧单条目缓存下 B 的回填会顶掉 A）', async () => {
+    const { a, b } = await twinRepos('dshgit-st-twin-cache-', cleanups)
+    const spawns: SpawnRecord[] = []
+    const engine = makeEngine(60_000, spawns)
+    const firstA = await engine.current(scopeOf(a))
+    const firstB = await engine.current(scopeOf(b))
+    expect(statusSpawnCount(spawns)).toBe(2) // 两仓各扫一次（缓存键 = 各自 workspaceRoot）
+    // TTL 内回读：各自命中各自条目——命中返回回填时的同一状态对象；B 的条目在场
+    // 不代表 A 被挤出（旧单条目缓存会在此重扫 A ⇒ porcelain=v2 计数 3）。
+    expect(await engine.current(scopeOf(a))).toBe(firstA)
+    expect(await engine.current(scopeOf(b))).toBe(firstB)
+    expect(statusSpawnCount(spawns)).toBe(2)
+  })
+
+  it('invalidate(scope) 只影响本仓：A 写后失效重扫，B 条目原样命中（零重扫）', async () => {
+    const { a, b } = await twinRepos('dshgit-st-twin-invalid-', cleanups)
+    const spawns: SpawnRecord[] = []
+    const engine = makeEngine(60_000, spawns)
+    await engine.current(scopeOf(a))
+    const firstB = await engine.current(scopeOf(b))
+    expect(statusSpawnCount(spawns)).toBe(2)
+    // A 仓写世界 + afterWrite(scope) 的失效语义——只删 A 的条目（epoch 仍全局，但
+    // B 已回填的条目不参与纪元判定，照常命中）。
+    await writeFile(join(a, 'seed.txt'), 'changed in A\n', 'utf8')
+    engine.invalidate(scopeOf(a))
+    const secondA = await engine.current(scopeOf(a))
+    expect(statusSpawnCount(spawns)).toBe(3) // A 重扫；B 不受惊动
+    if (secondA.availability !== 'ready') throw new Error(`unreachable: ${secondA.availability}`)
+    expect(secondA.snapshot.unstaged.some(change => change.path === 'seed.txt')).toBe(true)
+    expect(await engine.current(scopeOf(b))).toBe(firstB)
+    expect(statusSpawnCount(spawns)).toBe(3)
+  })
+
+  it('unborn 与非仓库三态：各 workspaceRoot 各自缓存（not-repository / unborn-ready / unavailable 互不串）', async () => {
+    const plain = await scratchDir('dshgit-st-tri-plain-', cleanups)
+    const unborn = await scratchDir('dshgit-st-tri-unborn-', cleanups)
+    git(unborn, 'init', '-q', '-b', 'main')
+    await writeFile(join(unborn, 'first.txt'), 'first\n', 'utf8')
+    git(unborn, 'add', 'first.txt')
+    const spawns: SpawnRecord[] = []
+    const engine = makeEngine(60_000, spawns)
+    const notRepo = await engine.current(scopeOf(plain))
+    expect(notRepo.availability).toBe('not-repository')
+    const unbornState = await engine.current(scopeOf(unborn))
+    if (unbornState.availability !== 'ready') throw new Error(`unreachable: ${unbornState.availability}`)
+    expect(unbornState.snapshot.branch.unborn).toBe(true)
+    // 各自命中各自条目（not-repository 是稳定事实，同样进 TTL 缓存）——零重扫。
+    expect(await engine.current(scopeOf(plain))).toBe(notRepo)
+    expect(await engine.current(scopeOf(unborn))).toBe(unbornState)
+    const revParseCount = (): number => spawns.filter(spawn => (spawn.argv as readonly string[]).includes('rev-parse')).length
+    expect(revParseCount()).toBe(2) // 各一次探测（非仓 / unborn 各 1 条 rev-parse）
+    // unavailable（git 不可用）同样按 workspaceRoot 进缓存（独立引擎——resolveExecutable 恒失败）。
+    const failing: SubprocessFace = {
+      resolveExecutable: async () => null,
+      spawn: () => { throw new Error('should not spawn') },
+    }
+    const unavailableEngine = makeEngine(60_000, undefined, failing)
+    const unavailable = await unavailableEngine.current(scopeOf(plain))
+    expect(unavailable.availability).toBe('unavailable')
+    expect(await unavailableEngine.current(scopeOf(plain))).toBe(unavailable)
+  })
+
+  it('容量 8（LRU 近似）：第 9 条目溢出逐出最久未用；命中触新让被读条目免于逐出', async () => {
+    // 非仓库目录（not-repository 稳定事实同样进缓存）——每条目扫描 = 1 条 rev-parse，夹具最省（R9）。
+    const dirs: string[] = []
+    for (let i = 0; i < 10; i += 1) dirs.push(await scratchDir(`dshgit-st-lru-${String(i)}-`, cleanups))
+    const spawns: SpawnRecord[] = []
+    const engine = makeEngine(60_000, spawns)
+    const scansOf = (dir: string): number =>
+      spawns.filter(spawn => (spawn.argv as readonly string[]).includes('rev-parse') && spawn.cwd === dir).length
+    const at = (i: number): string => dirs[i]! // noUncheckedIndexedAccess 收窄（夹具自建恒在界内）
+    // 填满 8 条（d1..d8 各扫一次）。
+    for (let i = 0; i < 8; i += 1) await engine.current(scopeOf(at(i)))
+    for (let i = 0; i < 8; i += 1) expect(scansOf(at(i))).toBe(1)
+    // d1 命中 + 触新（LRU 序变为 d2..d8, d1）。
+    await engine.current(scopeOf(at(0)))
+    expect(scansOf(at(0))).toBe(1)
+    // 第 9 条目插入 → 溢出逐出迭代序首个 = d2（d1 已触新，免逐）。
+    await engine.current(scopeOf(at(8)))
+    expect(scansOf(at(1))).toBe(1) // d2 尚未重读（逐出此刻不可见）
+    await engine.current(scopeOf(at(1)))
+    expect(scansOf(at(1))).toBe(2) // d2 重扫——已被逐出
+    await engine.current(scopeOf(at(0)))
+    expect(scansOf(at(0))).toBe(1) // d1 仍命中——触新生效（纯 FIFO 下 d1 会先于 d2 被逐）
+    // 第 10 条目插入 → 逐出此时最旧的 d3；d1 依旧命中。
+    await engine.current(scopeOf(at(9)))
+    await engine.current(scopeOf(at(0)))
+    expect(scansOf(at(0))).toBe(1)
+    await engine.current(scopeOf(at(2)))
+    expect(scansOf(at(2))).toBe(2) // d3 重扫——已被逐出
   })
 })
 
@@ -479,8 +575,9 @@ describe('竞态回归（P2-1 信号串扰 / P2-2 失效不感知）', () => {
     expect(execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' }))
       .toContain(' M tracked.txt')
 
-    // afterWrite() 语义：写后失效 → fresh 守卫读取必须看到写后世界。
-    engine.invalidate()
+    // afterWrite(scope) 语义（0.5.0 提交序列 3——写后按键失效）：写后失效本仓条目
+    // → fresh 守卫读取必须看到写后世界。
+    engine.invalidate(scopeOf(repo))
     const freshPromise = engine.current(scopeOf(repo), undefined, { fresh: true })
     // 不先放闸门：新代码下 fresh 是独立扫描（闸门只咬写前那一次），能独立完成；
     // 旧代码下 fresh 去重到被扣住的写前扫描 → 看门狗快速失败（而非 60s 超时挂死）。
@@ -538,7 +635,7 @@ describe('竞态回归（P2-1 信号串扰 / P2-2 失效不感知）', () => {
     pending.catch(() => {}) // 防御：失败路径上不让共享 Promise 的拒绝变成 unhandledRejection
     await gateArmed
 
-    // 并发写落盘（真实 fs 写 + world 重读确认）；此刻 afterWrite()→invalidate() 尚未
+    // 并发写落盘（真实 fs 写 + world 重读确认）；此刻 afterWrite(scope)→invalidate(scope) 尚未
     // 执行（index.ts 写方法尾部 logWrite/结果装配的 await 间隙）——正是评审指出的窗口。
     await writeFile(join(repo, 'tracked.txt'), 'written-before-invalidate\n', 'utf8')
     expect(execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' }))
@@ -568,8 +665,8 @@ describe('竞态回归（P2-1 信号串扰 / P2-2 失效不感知）', () => {
     const stale = await pending
     expect(stale.availability).toBe('ready')
 
-    // 窗口闭合：迟到的 afterWrite()→invalidate() 清掉写前回填，世界收敛到写后。
-    engine.invalidate()
+    // 窗口闭合：迟到的 afterWrite(scope)→invalidate(scope) 清掉写前回填，世界收敛到写后。
+    engine.invalidate(scopeOf(repo))
     const converged = await engine.current(scopeOf(repo))
     if (converged.availability !== 'ready') throw new Error(`unreachable: ${converged.availability}`)
     expect(converged.snapshot.clean).toBe(false)

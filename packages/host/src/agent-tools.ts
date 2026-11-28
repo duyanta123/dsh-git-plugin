@@ -235,8 +235,8 @@ export interface RegisterAgentToolsOptions {
   state: AgentToolsStatusState
   /** 宽限期毫秒（缺省 AGENT_TOOLS_GRACE_MS；测试可缩短）。 */
   graceMs?: number
-  /** 写后刷新回调（index.ts afterWrite——status 缓存作废 + R3 帧；写工具成功后触发，automation.ts onWrite 同口径——写后与 RPC 写同刷新）。 */
-  onWrite?: () => void
+  /** 写后刷新回调（index.ts afterWrite——status 缓存按 scope.workspaceRoot 按键作废 + R3 帧；写工具成功后携带其解析出的 scope 触发，automation.ts onWrite 同口径——写后与 RPC 写同刷新；0.5.0 提交序列 3，计划 §3.4 写后按键失效）。 */
+  onWrite?: (scope: GitRepoScope) => void
 }
 
 /** 注册句柄：dispose = 撤销全部注册与监听（ctx.effect 清理纪律）。 */
@@ -562,7 +562,7 @@ export function buildAgentToolDefinitions(
   engines: AgentToolEngines,
   audit: AuditEngine,
   workspace: AgentToolsWorkspaceFace,
-  onWrite?: () => void,
+  onWrite?: (scope: GitRepoScope) => void,
 ): GitToolDefinition[] {
   return [
     // ── readonly 8 ──
@@ -880,9 +880,12 @@ export function buildAgentToolDefinitions(
           return { ok: false, error: 'git/bad-request', message: "git_stage: 'paths' must be a non-empty array of non-empty repo-relative strings." }
         }
         try {
-          const result = await engines.mutations.stage(await toolScope(workspace, exec), args.paths as string[], signal)
+          // 0.5.0 提交序列 3（计划 §3.4 写后按键失效）：scope 提升为局部值——引擎
+          // 调用与 onWrite 回流共用同一份解析（本仓写只失效本仓 status 缓存条目）。
+          const scope = await toolScope(workspace, exec)
+          const result = await engines.mutations.stage(scope, args.paths as string[], signal)
           audit.record('git_stage', true, null, Date.now() - startedAt, { pathCount: result.staged })
-          onWrite?.()
+          onWrite?.(scope)
           return { ok: true, staged: result.staged }
         } catch (cause) {
           const failure = toolError(cause)
@@ -916,9 +919,11 @@ export function buildAgentToolDefinitions(
           return { ok: false, error: 'git/bad-request', message: "git_unstage: 'paths' must be a non-empty array of non-empty repo-relative strings." }
         }
         try {
-          const result = await engines.mutations.unstage(await toolScope(workspace, exec), args.paths as string[], signal)
+          // scope 提升为局部值（0.5.0 提交序列 3——onWrite 回流同一份解析，按键失效）。
+          const scope = await toolScope(workspace, exec)
+          const result = await engines.mutations.unstage(scope, args.paths as string[], signal)
           audit.record('git_unstage', true, null, Date.now() - startedAt, { pathCount: result.unstaged })
-          onWrite?.()
+          onWrite?.(scope)
           return { ok: true, unstaged: result.unstaged }
         } catch (cause) {
           const failure = toolError(cause)
@@ -981,14 +986,16 @@ export function buildAgentToolDefinitions(
         }
         try {
           const trailers = isStringArray(args.trailers) ? args.trailers as string[] : undefined
-          const result = await engines.commit.commit(await toolScope(workspace, exec), {
+          // scope 提升为局部值（0.5.0 提交序列 3——onWrite 回流同一份解析，按键失效）。
+          const scope = await toolScope(workspace, exec)
+          const result = await engines.commit.commit(scope, {
             message: args.message,
             amend: false,
             skipHooks: false,
             ...(trailers !== undefined && trailers.length > 0 ? { trailers } : {}),
           }, signal)
           audit.record('git_commit', true, null, Date.now() - startedAt, { trailerCount: trailers?.length ?? 0 })
-          onWrite?.()
+          onWrite?.(scope)
           return {
             ok: true,
             oid: result.oid,

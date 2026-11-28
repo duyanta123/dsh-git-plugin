@@ -556,7 +556,9 @@ export class GitService extends TypertRemoteService {
           readFace: () => GitService.readAgentToolsFace(ctx),
           logger: this.logger,
           state: this.agentToolsState,
-          onWrite: () => { this.afterWrite() },
+          // 0.5.0 提交序列 3（计划 §3.4 写后按键失效）：工具面写后携带其解析出的
+          // scope 回流 afterWrite——本仓写只失效本仓 status 缓存条目。
+          onWrite: (scope) => { this.afterWrite(scope) },
         })
         return () => { registration.dispose() }
       })
@@ -597,7 +599,9 @@ export class GitService extends TypertRemoteService {
       messageGen: this.messageGen,
       audit: this.audit,
       guard: guardOptions,
-      onWrite: () => { this.afterWrite() },
+      // 0.5.0 提交序列 3（计划 §3.4 写后按键失效）：自动化写后携带本会话 scope
+      // 回流 afterWrite——本仓写只失效本仓 status 缓存条目。
+      onWrite: (scope) => { this.afterWrite(scope) },
     }, ctx as unknown as SessionWatchHost, {
       autoCommitMode: resolved.autoCommitMode ?? 'off',
       autoCommitMessage: resolved.autoCommitMessage ?? 'template',
@@ -964,9 +968,12 @@ export class GitService extends TypertRemoteService {
    * （spec §1.9 三行无失效列；F7 提交图数据层模块核实无 host 侧缓存需并入）——
    * client 侧的 log/refs/show 缓存失效由其状态订阅承担（branch.oid 变化 → reload，
    * 见 client git-graph-store）。
+   * 0.5.0 提交序列 3（计划 §3.4「写后按键失效」）：status 缓存按 scope.workspaceRoot
+   * 失效——本仓写不动别的仓库缓存条目（§3.3 最终态 afterWrite(scope) =
+   * invalidate(scope) + notifyMutation(scope)；notifyMutation 的分片化随提交序列 4/5）。
    */
-  private afterWrite(): void {
-    this.statusEngine.invalidate()
+  private afterWrite(scope: GitRepoScope): void {
+    this.statusEngine.invalidate(scope)
     this.statusWatcher.notifyMutation()
   }
 
@@ -1083,7 +1090,7 @@ export class GitService extends TypertRemoteService {
       if (options.logRead === true) logRead(this.logger, op, telemetry.log)
       else logWrite(this.logger, op, telemetry.log)
       this.auditOk(op, startedAt, telemetry.audit)
-      if (options.notify !== false) this.afterWrite()
+      if (options.notify !== false) this.afterWrite(scope)
       return result
     } catch (cause) {
       const code = errorCodeOf(cause)
@@ -2036,9 +2043,14 @@ export class GitService extends TypertRemoteService {
     return this.workspace.resolve()
   }
 
-  /** 供测试与后续模块复用的 status 引擎入口（失效用，不影响 wire 面）。 */
+  /**
+   * 供测试与后续模块复用的 status 引擎入口（失效用，不影响 wire 面）。
+   * 0.5.0 提交序列 3（计划 §3.4）：生产写路径已改按键失效（afterWrite(scope)），
+   * 本入口无 scope 上下文（测试/诊断面）→ 引擎全量失效（invalidateAll）——
+   * 单仓测试语义不变；c5/c6 scope 化收口时若仍需要，再评估收窄成按键形态。
+   */
   invalidateStatusCache(): void {
-    this.statusEngine.invalidate()
+    this.statusEngine.invalidateAll()
   }
 }
 

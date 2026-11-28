@@ -33,7 +33,7 @@ import type { AuditEngine } from '../src/audit.ts'
 import type { GitLoggerFace } from '../src/error-codes.ts'
 import type { SubprocessFace } from '../src/git-runner.ts'
 import type { GitChangesSummaryFace, GitWorkspaceChangesFace } from '../src/session-watch.ts'
-import type { AuditEntry, CheckpointFileDiff } from '../src/types.ts'
+import type { AuditEntry, CheckpointFileDiff, GitRepoScope } from '../src/types.ts'
 import { git, localSubprocess, makeGitService, scratchDir, scratchRepo } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
@@ -132,11 +132,13 @@ function installProbes(service: InstanceType<typeof GitService>): AuditProbe {
     events.push(`audit ${op} ok=${ok} code=${code ?? 'null'}`)
     realRecord(op, ok, code, durationMs, summary)
   })
-  const statusEngine = (service as unknown as { statusEngine: { invalidate(): void } }).statusEngine
+  // 0.5.0 提交序列 3（计划 §3.4 写后按键失效）：invalidate 改签 (scope)——探针透传
+  // scope（原无参转发会让真实引擎读到 undefined.workspaceRoot）。
+  const statusEngine = (service as unknown as { statusEngine: { invalidate(scope: GitRepoScope): void } }).statusEngine
   const realInvalidate = statusEngine.invalidate.bind(statusEngine)
-  vi.spyOn(statusEngine, 'invalidate').mockImplementation(() => {
+  vi.spyOn(statusEngine, 'invalidate').mockImplementation((scope: GitRepoScope) => {
     events.push('invalidate')
-    realInvalidate()
+    realInvalidate(scope)
   })
   const watcher = service.watcherOf()
   const realNotify = watcher.notifyMutation.bind(watcher)
