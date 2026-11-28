@@ -142,9 +142,12 @@ function installProbes(service: InstanceType<typeof GitService>): AuditProbe {
   })
   const watcher = service.watcherOf()
   const realNotify = watcher.notifyMutation.bind(watcher)
-  vi.spyOn(watcher, 'notifyMutation').mockImplementation(() => {
+  // 0.5.0 提交序列 4（计划 §3.5）：notifyMutation 改签 (scope?)——探针透传（无参
+  // 转发对广播语义运行时无害，但与 invalidate 探针同纪律：改签即透传，杜绝下一轮
+  // 收窄时踩「无参转发」的漏检坑）。
+  vi.spyOn(watcher, 'notifyMutation').mockImplementation((_scope?: GitRepoScope) => {
     events.push('notify-mutation')
-    realNotify()
+    realNotify(_scope)
   })
   return { events, mark: (): number => events.length }
 }

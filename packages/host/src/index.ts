@@ -51,7 +51,7 @@ import { StatusEngine, STATUS_CACHE_TTL_MS } from './status.ts'
 import { StatusWatcher, DEFAULT_DEBOUNCE_MS, DEFAULT_POLL_INTERVAL_MS } from './watcher.ts'
 import type { GitFsWatchFace } from './watcher.ts'
 import { WorkspaceResolver } from './workspace.ts'
-import type { GitWorkspaceQueryHost, GitWorkspaceResolution } from './workspace.ts'
+import type { GitSessionEventFace, GitSessionEventHost, GitSessionFace, GitWorkspaceQueryHost, GitWorkspaceResolution } from './workspace.ts'
 import { SessionWatch, DEFAULT_CHECKPOINT_MAX_TURNS } from './session-watch.ts'
 import type { SessionWatchHost, GitWorkspaceChangesFace } from './session-watch.ts'
 import { CheckpointsEngine } from './checkpoints.ts'
@@ -110,11 +110,24 @@ const IDENTITY_SCOPE_FLAGS: Readonly<Record<GitIdentityScope, readonly string[]>
 /**
  * c2 过渡 scope 的 sessionId 占位（0.5.0 提交序列 2 中间态，提交序列 5 删除）：
  * lookup 接线（c5）前 wire 面仍无 sessionId，index 的旧签名 Remote/withWrite 以旧
- * WorkspaceResolver 解析包过渡 scope 时填本常量。本序列内无人消费 sessionId
- * （status 缓存键 workspaceRoot、audit 条目尚无 sessionId 字段、watcher 仍全局单
- * 管线）——纯身份占位，语义「旧全局解析」。
+ * WorkspaceResolver 解析包过渡 scope 时填本常量。本序列内 sessionId 的消费面 =
+ * watcher 分片键（c4，计划 §3.5）——全部 wire 流挂 legacy 分片，真实会话分片随
+ * c5 wire 面带 scope 后启用。
  */
 const LEGACY_SCOPE_SESSION_ID = 'legacy'
+
+/**
+ * c4 过渡的流挂载 scope（0.5.0 提交序列 4 中间态，提交序列 5 替换为真 scope 首参）：
+ * wire 面 followStatus 尚无 scope（c5 lookup 接线时改），流统一挂 legacy 分片——
+ * 分片键 = {@link LEGACY_SCOPE_SESSION_ID}。workspaceRoot 字段为占位：分片不钉死
+ * scope（§3.5），buildFrame 每帧经 resolveScope 重解析，此值无消费面。
+ */
+const LEGACY_FOLLOW_SCOPE: GitRepoScope = {
+  sessionId: LEGACY_SCOPE_SESSION_ID,
+  workspaceRoot: '',
+  source: 'header-cwd',
+  delegated: false,
+}
 
 /** GitRunner bounds 与工作区解析（Config；超时分档照 spec §1.0.2）。 */
 export interface Config {
@@ -500,14 +513,36 @@ export class GitService extends TypertRemoteService {
         logger: this.logger,
       },
     )
-    // 0.5.0 提交序列 2 过渡（计划 §3.5 的分片重写在提交序列 4）：全局单管线仍
-    // 独立解析 scope——每帧重算经 legacyScope（旧 WorkspaceResolver 解析包 GitRepoScope），
-    // 与 Remote 读面同源（编译器驱动的接线半；c4 时换成分片键 sessionId 的重解析）。
-    this.statusWatcher = new StatusWatcher(this.statusEngine, GitService.readFsFace(ctx), () => this.legacyScope(), {
+    // 0.5.0 提交序列 4（计划 §3.5 分片化）：引擎按 sessionId 分片——重解析通道按
+    // 分片键传参。c4 中间态：legacy 分片（全部 wire 流的挂载点）走旧 WorkspaceResolver
+    // 解析包（与 Remote 读面同源）；真实会话分片（session/event 的 workspace-root/change
+    // 键）在 wire 面带 scope（提交序列 5）前没有订阅通道——requestSync 对无订阅分片
+    // no-op，本防御支不可达，c5 接 ScopeResolver/lookup 后成为真解析。
+    this.statusWatcher = new StatusWatcher(this.statusEngine, GitService.readFsFace(ctx), async (sessionId) => {
+      if (sessionId === LEGACY_SCOPE_SESSION_ID) return this.legacyScope()
+      throw gitError(
+        'git/scope-unavailable',
+        `watcher shard "${sessionId}" has no scope resolution channel until the wire face carries sessionId (commit sequence 5)`,
+        { sessionId },
+      )
+    }, {
       debounceMs: resolved.debounceMs,
       pollIntervalMs: resolved.pollIntervalMs,
       watchEnabled: resolved.watchEnabled,
       logger: this.logger,
+    })
+    // 即时跟随监听（0.5.0 提交序列 4，计划 §3.5）：workingDirectory.set append 的
+    // workspace-root/change 事件（data = { cwd }）经 session/event 发布——与 turn/start
+    // 监听同一机制（workspace.ts 先例，监听随宿主 fiber 清理，不进 static inject）。
+    // 触发该会话分片 requestSync(session.id, 'scope')：分片不钉死 scope，下一次重算
+    // 经 resolveScope 重解析出新 workspaceRoot → 关/重建 watch、清 R2 基线、scope 帧
+    // （R2 旁路）即时通告客户端；R4 轮询兜底不受影响。分片无订阅者（会话无打开的面板）
+    // 时 requestSync 为 no-op——R1 initial 已携带订阅时刻的最新世界。c4 中间态 wire 流
+    // 尚未带 sessionId（c5 改），事件触发在真宿主暂无帧落点（no-op），轮询兜底照旧。
+    ;(ctx as unknown as GitSessionEventHost).on('session/event', (session: GitSessionFace, event: GitSessionEventFace) => {
+      if (event.type !== 'workspace-root/change') return
+      if (typeof session?.id !== 'string' || session.id === '') return
+      this.statusWatcher.requestSync(session.id, 'scope')
     })
     // 提交图数据层引擎（spec §1.8 + F7 任务口径）：只读实例 + DiffEngine（commitDiff
     // 的 merge 第一父/根提交 --root/预算环复用）+ log 两钳制常量。
@@ -970,11 +1005,13 @@ export class GitService extends TypertRemoteService {
    * 见 client git-graph-store）。
    * 0.5.0 提交序列 3（计划 §3.4「写后按键失效」）：status 缓存按 scope.workspaceRoot
    * 失效——本仓写不动别的仓库缓存条目（§3.3 最终态 afterWrite(scope) =
-   * invalidate(scope) + notifyMutation(scope)；notifyMutation 的分片化随提交序列 4/5）。
+   * invalidate(scope) + notifyMutation(scope)）。
+   * 0.5.0 提交序列 4（计划 §3.5）：mutation 分片广播——所有活跃分片各自动重算
+   * （R2 去重兜住无变化分片）；scope 参数占位（0.5.x 按 repoRoot 收窄）。
    */
   private afterWrite(scope: GitRepoScope): void {
     this.statusEngine.invalidate(scope)
-    this.statusWatcher.notifyMutation()
+    this.statusWatcher.notifyMutation(scope)
   }
 
   // ── 写操作审计双出口挂钩（v2 批次四 [清单 66]，§6.5） ──
@@ -1926,12 +1963,15 @@ export class GitService extends TypertRemoteService {
    */
   @Remote({ mode: 'stream' })
   followStatus(signal?: AbortSignal): RemoteStream<GitStatusFrame, GitFollowCommand> {
-    const stream = this.statusWatcher.follow(signal)
+    // 0.5.0 提交序列 4（计划 §3.5）：流挂 legacy 分片（分片键 = LEGACY_SCOPE_SESSION_ID；
+    // 分片不钉死 scope——每帧经 resolveScope 重解析旧全局解析的世界）。wire 面带真
+    // scope 首参（按调用会话分片）随提交序列 5 lookup 接线。
+    const stream = this.statusWatcher.follow(LEGACY_FOLLOW_SCOPE, signal)
     this.pumpFollowCommands()
     return stream
   }
 
-  /** R5 上行命令泵：读本流 uplink（单消费者），`refresh` → watcher.refresh()。 */
+  /** R5 上行命令泵：读本流 uplink（单消费者），`refresh` → watcher.refresh(LEGACY_FOLLOW_SCOPE)——uplink 按分片（c4 中间态 = legacy 分片；c5 换真 scope）。 */
   private pumpFollowCommands(): void {
     const invocation = (this.ctx as unknown as { invocation?: GitInvocationFace }).invocation
     if (invocation === undefined) return
@@ -1944,7 +1984,7 @@ export class GitService extends TypertRemoteService {
     }
     void (async () => {
       for await (const item of upstream) {
-        if (isGitFollowCommand(item)) this.statusWatcher.refresh()
+        if (isGitFollowCommand(item)) this.statusWatcher.refresh(LEGACY_FOLLOW_SCOPE)
       }
     })().catch(() => {
       // 载波失败/半关闭：流终止由 invocation.signal 与帧流生成器结束承担，无需处理。

@@ -16,6 +16,12 @@
  *                  changed(error) 同样降级且后续失效回调被忽略；fs 能力缺失同路径；
  *   引用计数   —— 双订阅共享一套 watcher；首个断开不关、末个断开全关；重启重开；
  *                  abort 断开清理（订阅面 watch/定时器全收）。
+ *   分片跟随   —— 0.5.0 提交序列 4（计划 §3.5 / §7.1 第 3 行）：sessionId 分片
+ *                  （双分片独立 A 帧不投 B）；workspace-root/change ⇒ requestSync(id,
+ *                  'scope') 分片重解析 + scope 帧 + watch 三目标重定位；分片引用归零
+ *                  关该分片 watcher（另一分片不受影响）+ 全归零关轮询定时器；全局单
+ *                  轮询定时器遍历活跃分片；R2 去重按分片（各自基线）；uplink（R5）
+ *                  只刷本分片。
  *
  * fs watch 替身三件套在 support.ts：chokidarFsFace（fs-local 行为仿真——真实 fs 事件）、
  * manualFsFace（手动触发 + 调用记录）、rejectingFsFace（ssh 世界）。
@@ -36,7 +42,7 @@ import {
   scopeOf, twinRepos,
   type SpawnRecord,
 } from './support.ts'
-import type { GitStatusFrame } from '../src/types.ts'
+import type { GitRepoScope, GitStatusFrame } from '../src/types.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -75,8 +81,13 @@ interface WatchHarness {
   infos: string[]
 }
 
-function makeWatcher(
-  workspace: string,
+/**
+ * 分片夹具（0.5.0 提交序列 4，计划 §3.5）：resolveScope 按分片键 sessionId 现读——
+ * 分片不钉死 scope，每帧重解析（`resolveRoot` 返回该会话当前的 workspaceRoot，闭包
+ * 可变以模拟 workingDirectory.set 后的 world 迁移）。
+ */
+function makeShardedWatcher(
+  resolveRoot: (sessionId: string) => string,
   options: { debounceMs?: number; pollIntervalMs?: number; watchEnabled?: boolean } = {},
   fsFace?: GitFsWatchFace,
 ): WatchHarness {
@@ -84,8 +95,7 @@ function makeWatcher(
   const runner = new GitRunner(localSubprocess(spawns), 'git', {
     timeoutMs: 15_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
   }, READONLY_PREFIX)
-  // 0.5.0 提交序列 2：StatusEngine 无 WorkspaceResolver 依赖、StatusWatcher 以
-  // resolveScope 现读通道取扫描 scope——测试夹具固定返回 scopeOf(workspace)。
+  // 0.5.0 提交序列 2：StatusEngine 无 WorkspaceResolver 依赖。
   const engine = new StatusEngine(runner, {})
   const warns: string[] = []
   const infos: string[] = []
@@ -95,13 +105,22 @@ function makeWatcher(
     warn(message) { warns.push(message) },
     error() { /* 静音 */ },
   }
-  const watcher = new StatusWatcher(engine, fsFace, async () => scopeOf(workspace), {
+  const watcher = new StatusWatcher(engine, fsFace, async (sessionId) => scopeOf(resolveRoot(sessionId)), {
     debounceMs: options.debounceMs ?? 20,
     pollIntervalMs: options.pollIntervalMs ?? 60_000,
     watchEnabled: options.watchEnabled ?? true,
     logger,
   })
   return { watcher, spawns, warns, infos }
+}
+
+/** 单分片夹具（既有 R1–R6 用例的形态——resolveScope 恒返回同一仓库）。 */
+function makeWatcher(
+  workspace: string,
+  options: { debounceMs?: number; pollIntervalMs?: number; watchEnabled?: boolean } = {},
+  fsFace?: GitFsWatchFace,
+): WatchHarness {
+  return makeShardedWatcher(() => workspace, options, fsFace)
 }
 
 function porcelainScanCount(spawns: readonly SpawnRecord[]): number {
@@ -212,8 +231,10 @@ async function watchTargetsReady(watcher: StatusWatcher, count = 3): Promise<boo
   return waitForCondition(() => watcher.openWatcherCount >= count, 15_000)
 }
 
-// 0.5.0 提交序列 2（计划 §7.1）：双仓同 oid——帧世界只落 resolveScope 注入的仓库。
-describe('双仓同 oid（resolveScope 注入决定帧世界）', () => {
+// 0.5.0 提交序列 4（计划 §3.5/§7.1）：双仓同 oid——分片不钉死 scope，每帧经
+// resolveScope(sessionId) 重解析决定帧世界（workspaceRoot 迁移 → 清基线 + scope 帧，
+// manual 旁路亦然）。
+describe('双仓同 oid（resolveScope 重解析决定帧世界）', () => {
   m9it('双仓同 oid：resolveScope 指向 A ⇒ 帧 repoRoot=A；切 B ⇒ 帧切 B（B 零接触）', async () => {
     const { a, b, oid } = await twinRepos('dshgit-wt-twin-', cleanups)
     const spawns: SpawnRecord[] = []
@@ -221,14 +242,15 @@ describe('双仓同 oid（resolveScope 注入决定帧世界）', () => {
       timeoutMs: 15_000, outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
     }, READONLY_PREFIX)
     const engine = new StatusEngine(runner, {})
-    // resolveScope 用可变闭包承载（c2 过渡通道的现读语义——c4 时换分片重解析）。
+    // resolveScope 用可变闭包承载（§3.5「分片不钉死 scope」的现读语义——分片键
+    // 'test' 固定，workspaceRoot 每帧重解析）。
     let current = a
     const logger: GitLoggerFace = { debug() { /* 静音 */ }, info() { /* 静音 */ }, warn() { /* 静音 */ }, error() { /* 静音 */ } }
     const watcher = new StatusWatcher(engine, undefined, async () => scopeOf(current), {
       debounceMs: 20, pollIntervalMs: 60_000, watchEnabled: false, logger,
     })
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(a), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       const first = pump.frames[0]
@@ -237,7 +259,7 @@ describe('双仓同 oid（resolveScope 注入决定帧世界）', () => {
       expect(first.snapshot.branch.oid).toBe(oid)
       // resolveScope 切到 B：manual 重算无条件出帧（R5），世界切到 B。
       current = b
-      watcher.refresh()
+      watcher.refresh(scopeOf(b))
       expect(await pump.waitFor(frames => frames.length >= 2, 10_000)).toBe(true)
       const second = pump.frames[1]
       if (second?.kind !== 'status') throw new Error(`unreachable: ${String(second?.kind)}`)
@@ -258,7 +280,7 @@ describe('R1 initial（订阅即推当前状态，不经 R2 门）', () => {
     const repo = await baseRepo('dshgit-wt-r1-')
     const { watcher } = makeWatcher(repo, {}, chokidarFsFace())
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       const first = pump.frames[0]
@@ -280,7 +302,7 @@ describe('R1 initial（订阅即推当前状态，不经 R2 门）', () => {
     const plain = await scratchDir('dshgit-wt-r1plain-', cleanups)
     const { watcher } = makeWatcher(plain, { pollIntervalMs: 80 }, chokidarFsFace())
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(plain), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       const first = pump.frames[0]
@@ -313,7 +335,7 @@ describe('R2 变化才推（三目标 watch → 防抖 → 重算 → 门）', (
     const face = manualFsFace()
     const { watcher } = makeWatcher(repo, {}, face.face)
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       // 三目标在首个 ready 帧解析出 repoRoot 后打开。
@@ -333,7 +355,7 @@ describe('R2 变化才推（三目标 watch → 防抖 → 重算 → 门）', (
     const face = manualFsFace()
     const { watcher, spawns } = makeWatcher(repo, { debounceMs: 30 }, face.face)
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       expect(await waitForCondition(() => face.records.length === 3, 5_000)).toBe(true)
@@ -355,7 +377,7 @@ describe('R2 变化才推（三目标 watch → 防抖 → 重算 → 门）', (
     const repo = await baseRepo('dshgit-wt-r2top-')
     const { watcher } = makeWatcher(repo, {}, chokidarFsFace())
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       expect(await watchTargetsReady(watcher)).toBe(true)
@@ -378,7 +400,7 @@ describe('R2 变化才推（三目标 watch → 防抖 → 重算 → 门）', (
     const repo = await baseRepo('dshgit-wt-r2index-')
     const { watcher } = makeWatcher(repo, {}, chokidarFsFace())
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       expect(await watchTargetsReady(watcher)).toBe(true)
@@ -405,7 +427,7 @@ describe('R2 变化才推（三目标 watch → 防抖 → 重算 → 门）', (
     const repo = await baseRepo('dshgit-wt-r2head-')
     const { watcher } = makeWatcher(repo, {}, chokidarFsFace())
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       const initial = pump.frames[0]
@@ -435,7 +457,7 @@ describe('R3 mutation（写后失效入口；净效果为零受 R2 约束）', (
     const repo = await baseRepo('dshgit-wt-r3-')
     const { watcher } = makeWatcher(repo, {}, manualFsFace().face)
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       await writeFile(join(repo, 'tracked.txt'), 'mutated\n', 'utf8')
@@ -454,7 +476,7 @@ describe('R3 mutation（写后失效入口；净效果为零受 R2 约束）', (
     const repo = await baseRepo('dshgit-wt-r3quiet-')
     const { watcher } = makeWatcher(repo, {}, manualFsFace().face)
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       watcher.notifyMutation()
@@ -478,7 +500,7 @@ describe('R4 poll（轮询兜底；嵌套目录编辑的已知限制）', () => 
     await mkdir(join(repo, 'nested'))
     const { watcher, warns } = makeWatcher(repo, { pollIntervalMs: 80 }, chokidarFsFace())
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       expect(
@@ -508,7 +530,7 @@ describe('R4 poll（轮询兜底；嵌套目录编辑的已知限制）', () => 
     const face = manualFsFace()
     const { watcher, warns, infos } = makeWatcher(repo, { watchEnabled: false, pollIntervalMs: 80 }, face.face)
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       expect(await waitForCondition(() => watcher.degradedToPolling, 2_000)).toBe(true)
@@ -530,7 +552,7 @@ describe('R5 manual（显式刷新：唯一旁路 R2 的原因）', () => {
     const repo = await baseRepo('dshgit-wt-r5-')
     const { watcher } = makeWatcher(repo, {}, manualFsFace().face)
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       watcher.refresh()
@@ -585,7 +607,7 @@ describe('R6 降级（watch 抛错仅 warn 一次转纯轮询）', () => {
     const face = rejectingFsFace()
     const { watcher, warns } = makeWatcher(repo, { pollIntervalMs: 80 }, face)
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       // R1 initial 不受降级影响（重算真值来自 git，不来自 watch）。
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
@@ -613,7 +635,7 @@ describe('R6 降级（watch 抛错仅 warn 一次转纯轮询）', () => {
     const face = manualFsFace()
     const { watcher, warns } = makeWatcher(repo, { pollIntervalMs: 100 }, face.face)
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       expect(await waitForCondition(() => face.records.length === 3, 5_000)).toBe(true)
@@ -668,8 +690,8 @@ describe('引用计数启停与订阅断开清理', () => {
     const { watcher } = makeWatcher(repo, {}, face.face)
     const controllerA = new AbortController()
     const controllerB = new AbortController()
-    const pumpA = new FramePump(watcher.follow(controllerA.signal))
-    const pumpB = new FramePump(watcher.follow(controllerB.signal))
+    const pumpA = new FramePump(watcher.follow(scopeOf(repo), controllerA.signal))
+    const pumpB = new FramePump(watcher.follow(scopeOf(repo), controllerB.signal))
     try {
       expect(await pumpA.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       expect(await pumpB.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
@@ -696,14 +718,14 @@ describe('引用计数启停与订阅断开清理', () => {
     const face = manualFsFace()
     const { watcher } = makeWatcher(repo, {}, face.face)
     const first = new AbortController()
-    const pump1 = new FramePump(watcher.follow(first.signal))
+    const pump1 = new FramePump(watcher.follow(scopeOf(repo), first.signal))
     expect(await pump1.waitFor(frameCount(1), 10_000)).toBe(true)
     expect(await waitForCondition(() => face.records.length === 3, 5_000)).toBe(true)
     await pump1.stop(first)
     expect(await waitForCondition(() => face.records.every(record => record.closed), 5_000)).toBe(true)
 
     const second = new AbortController()
-    const pump2 = new FramePump(watcher.follow(second.signal))
+    const pump2 = new FramePump(watcher.follow(scopeOf(repo), second.signal))
     try {
       expect(await pump2.waitFor(frameCount(1), 10_000)).toBe(true)
       expect(await waitForCondition(() => face.records.length === 6, 5_000)).toBe(true)
@@ -719,7 +741,7 @@ describe('引用计数启停与订阅断开清理', () => {
     const face = manualFsFace()
     const { watcher } = makeWatcher(repo, {}, face.face)
     const controller = new AbortController()
-    const pump = new FramePump(watcher.follow(controller.signal))
+    const pump = new FramePump(watcher.follow(scopeOf(repo), controller.signal))
     expect(await pump.waitFor(frameCount(1), 10_000)).toBe(true)
     expect(await waitForCondition(() => face.records.length === 3, 5_000)).toBe(true)
     controller.abort()
@@ -727,6 +749,239 @@ describe('引用计数启停与订阅断开清理', () => {
     expect(pump.pumpFailure).toBeNull()
     expect(watcher.subscriberCount).toBe(0)
     expect(await waitForCondition(() => face.records.every(record => record.closed), 5_000)).toBe(true)
+  })
+})
+
+// ─────────────── 分片与即时跟随（0.5.0 提交序列 4，计划 §3.5 / §7.1 第 3 行） ───────────────
+
+/**
+ * 分片用例的 scope 夹具：sessionId 显式（分片键——scopeOf 的 sessionId 恒 'test'，
+ * 双分片用例需要可区分的键）。
+ */
+function scopeAs(sessionId: string, workspaceRoot: string): GitRepoScope {
+  return { sessionId, workspaceRoot, source: 'header-cwd', delegated: false }
+}
+
+describe('分片与即时跟随（sessionId 分片 × scope 帧 × 单轮询定时器）', () => {
+  m9it('双分片独立：A/B 各自订阅各自世界（resolveScope 按分片键解析）——A 的帧不投 B，refresh(scope) 只刷本分片', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-wt-shard-iso-', cleanups)
+    const face = manualFsFace()
+    const { watcher } = makeShardedWatcher(sessionId => (sessionId === 'A' ? a : b), { watchEnabled: false }, face.face)
+    const controllerA = new AbortController()
+    const controllerB = new AbortController()
+    const pumpA = new FramePump(watcher.follow(scopeAs('A', a), controllerA.signal))
+    const pumpB = new FramePump(watcher.follow(scopeAs('B', b), controllerB.signal))
+    try {
+      // 各自 R1 initial 帧 = 各自会话的仓库世界（双仓同 oid 分支校验 + repoRoot 各自）。
+      expect(await pumpA.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
+      expect(await pumpB.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
+      const firstA = pumpA.frames[0]
+      const firstB = pumpB.frames[0]
+      if (firstA?.kind !== 'status' || firstB?.kind !== 'status') throw new Error('unreachable')
+      expect(firstA.snapshot.repoRoot.toLowerCase()).toBe(a.toLowerCase())
+      expect(firstB.snapshot.repoRoot.toLowerCase()).toBe(b.toLowerCase())
+      expect(firstA.snapshot.branch.oid).toBe(oid)
+      expect(firstB.snapshot.branch.oid).toBe(oid)
+      expect(watcher.shardCount).toBe(2)
+      // A 分片的 manual 刷新（R5 分片寻址）只投 A 泵；B 泵帧数不动。
+      watcher.refresh(scopeAs('A', a))
+      expect(await pumpA.waitFor(frames => frames.some(frame => frame.reason === 'manual'), 10_000)).toBe(true)
+      await sleep(200)
+      expect(pumpB.frames).toHaveLength(1)
+      // B 分片的 manual 刷新只投 B 泵；A 泵不追加。
+      watcher.refresh(scopeAs('B', b))
+      expect(await pumpB.waitFor(frames => frames.some(frame => frame.reason === 'manual'), 10_000)).toBe(true)
+      await sleep(200)
+      expect(pumpA.frames).toHaveLength(2)
+      // 分片互不串帧：A 泵的世界恒 A、B 泵的世界恒 B。
+      expect(pumpA.frames.every(frame => frame.kind === 'status' && frame.snapshot.repoRoot.toLowerCase() === a.toLowerCase())).toBe(true)
+      expect(pumpB.frames.every(frame => frame.kind === 'status' && frame.snapshot.repoRoot.toLowerCase() === b.toLowerCase())).toBe(true)
+    } finally {
+      await pumpA.stop(controllerA)
+      await pumpB.stop(controllerB)
+    }
+  })
+
+  m9it('workspace-root/change ⇒ requestSync(id,"scope")：分片重解析出新 workspaceRoot → scope 帧（R2 旁路）+ watch 三目标重定位（旧关新开）+ 迁移后新世界可捕获', async () => {
+    const { a, b } = await twinRepos('dshgit-wt-shard-follow-', cleanups)
+    const face = manualFsFace()
+    // 模拟 workingDirectory.set：闭包即「重解析结果」（初始 A 仓目录，切换后 = B 仓目录）。
+    let resolved = a
+    const { watcher } = makeShardedWatcher(() => resolved, {}, face.face)
+    const controller = new AbortController()
+    const pump = new FramePump(watcher.follow(scopeAs('A', a), controller.signal))
+    try {
+      expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
+      const initial = pump.frames[0]
+      if (initial?.kind !== 'status') throw new Error('unreachable')
+      expect(initial.snapshot.repoRoot.toLowerCase()).toBe(a.toLowerCase())
+      // A 仓三目标就绪（records 3 条、全在 a 下、未关）。
+      expect(await waitForCondition(() => face.records.length === 3, 5_000)).toBe(true)
+      // 无订阅分片的 requestSync 是 no-op（不出帧不断流）。
+      watcher.requestSync('no-such-shard', 'scope')
+      await sleep(150)
+      expect(pump.frames).toHaveLength(1)
+      // workspace-root/change（index.ts 的 session/event 监听同款调用）：分片重解析 →
+      // workspaceRoot a→b 迁移 → scope 帧无条件通告（R2 旁路——帧世界已切 B）。
+      resolved = b
+      watcher.requestSync('A', 'scope')
+      expect(await pump.waitFor(frames => frames.some(frame => frame.reason === 'scope'), 10_000)).toBe(true)
+      const scopeFrame = pump.frames.find(frame => frame.reason === 'scope')
+      expect(scopeFrame?.kind).toBe('status')
+      if (scopeFrame?.kind !== 'status') throw new Error('unreachable')
+      expect(scopeFrame.snapshot.repoRoot.toLowerCase()).toBe(b.toLowerCase())
+      // watch 三目标重定位：a 的旧三目标全关，b 的新三目标打开（§3.5「关闭/重建」）。
+      expect(await waitForCondition(
+        () => face.records.length === 6
+          && face.records.filter(record => record.target.startsWith(a)).every(record => record.closed)
+          && face.records.filter(record => record.target.startsWith(b)).length === 3
+          && face.records.filter(record => record.target.startsWith(b)).every(record => !record.closed),
+        5_000,
+      )).toBe(true)
+      // 迁移后的 watch 在新世界工作：写 b 仓已跟踪文件（twinRepos 的 seed.txt）→
+      // 新三目标的失效回调（manualFsFace 手动 fire——真实世界已写）→ 防抖 →
+      // change 帧（内容 = b 的变更）。
+      await writeFile(join(b, 'seed.txt'), 'after-migration\n', 'utf8')
+      face.fireAll()
+      expect(await pump.waitFor(
+        frames => frames.some(frame => frame.reason === 'change'),
+        10_000,
+      )).toBe(true)
+      const change = pump.frames.find(frame => frame.reason === 'change')
+      if (change?.kind !== 'status') throw new Error('unreachable')
+      expect(change.snapshot.repoRoot.toLowerCase()).toBe(b.toLowerCase())
+      expect(change.snapshot.unstaged.some(entry => entry.path === 'seed.txt')).toBe(true)
+      // world 重读。
+      expect(git(b, 'status', '--porcelain')).toContain(' M seed.txt')
+    } finally {
+      await pump.stop(controller)
+    }
+  })
+
+  m9it('分片引用归零：该分片 watch 全关（另一分片不受影响）；全归零销毁分片并关轮询定时器', async () => {
+    const { a, b } = await twinRepos('dshgit-wt-shard-refs-', cleanups)
+    const face = manualFsFace()
+    const { watcher } = makeShardedWatcher(sessionId => (sessionId === 'A' ? a : b), {}, face.face)
+    const controllerA = new AbortController()
+    const controllerB = new AbortController()
+    const pumpA = new FramePump(watcher.follow(scopeAs('A', a), controllerA.signal))
+    const pumpB = new FramePump(watcher.follow(scopeAs('B', b), controllerB.signal))
+    try {
+      expect(await pumpA.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
+      expect(await pumpB.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
+      // 双分片各三目标（6 条记录）。
+      expect(await waitForCondition(() => face.records.length === 6, 5_000)).toBe(true)
+      expect(watcher.shardCount).toBe(2)
+      expect(watcher.pollTimerActive).toBe(true)
+      // A 分片引用归零：A 的三目标全关、分片销毁；B 的三目标不受影响、轮询定时器仍在。
+      await pumpA.stop(controllerA)
+      expect(await waitForCondition(
+        () => face.records.filter(record => record.target.startsWith(a)).every(record => record.closed && record.closeCount === 1),
+        5_000,
+      )).toBe(true)
+      expect(face.records.filter(record => record.target.startsWith(b)).every(record => !record.closed)).toBe(true)
+      expect(watcher.shardCount).toBe(1)
+      expect(watcher.subscriberCount).toBe(1)
+      expect(watcher.pollTimerActive).toBe(true)
+      // B 分片引用归零：全关 + 轮询定时器关闭（无活跃分片）。
+      await pumpB.stop(controllerB)
+      expect(await waitForCondition(
+        () => face.records.filter(record => record.target.startsWith(b)).every(record => record.closed && record.closeCount === 1),
+        5_000,
+      )).toBe(true)
+      expect(watcher.shardCount).toBe(0)
+      expect(watcher.subscriberCount).toBe(0)
+      expect(watcher.pollTimerActive).toBe(false)
+    } finally {
+      await pumpA.stop(controllerA)
+      await pumpB.stop(controllerB)
+    }
+  })
+
+  m9it('全局单轮询定时器：遍历活跃分片（双分片共享一个定时器、各自得 poll 帧）；引用归零后关闭', async () => {
+    const { a, b } = await twinRepos('dshgit-wt-shard-poll-', cleanups)
+    const face = manualFsFace()
+    // manualFsFace 不主动 fire：变更只能由轮询捕获（R4 兜底路径 = 全局定时器遍历）。
+    const { watcher } = makeShardedWatcher(
+      sessionId => (sessionId === 'A' ? a : b),
+      { pollIntervalMs: 80 },
+      face.face,
+    )
+    const controllerA = new AbortController()
+    const controllerB = new AbortController()
+    const pumpA = new FramePump(watcher.follow(scopeAs('A', a), controllerA.signal))
+    const pumpB = new FramePump(watcher.follow(scopeAs('B', b), controllerB.signal))
+    try {
+      expect(await pumpA.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
+      expect(await pumpB.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
+      // 双分片活跃期间轮询定时器在跑（引擎单字段——§3.5「全局只留一个」的结构保证）。
+      expect(watcher.pollTimerActive).toBe(true)
+      expect(watcher.shardCount).toBe(2)
+      // 两仓各写已跟踪文件（twinRepos 的 seed.txt）：下一次轮询到期，两个分片各自
+      // 重算各自出 poll 帧（遍历语义）。
+      await writeFile(join(a, 'seed.txt'), 'poll-a\n', 'utf8')
+      await writeFile(join(b, 'seed.txt'), 'poll-b\n', 'utf8')
+      expect(await pumpA.waitFor(frames => frames.some(frame => frame.reason === 'poll'), 10_000)).toBe(true)
+      expect(await pumpB.waitFor(frames => frames.some(frame => frame.reason === 'poll'), 10_000)).toBe(true)
+      const pollA = pumpA.frames.find(frame => frame.reason === 'poll')
+      const pollB = pumpB.frames.find(frame => frame.reason === 'poll')
+      if (pollA?.kind !== 'status' || pollB?.kind !== 'status') throw new Error('unreachable')
+      expect(pollA.snapshot.repoRoot.toLowerCase()).toBe(a.toLowerCase())
+      expect(pollB.snapshot.repoRoot.toLowerCase()).toBe(b.toLowerCase())
+      // world 重读（各自仓库）。
+      expect(git(a, 'status', '--porcelain')).toContain(' M seed.txt')
+      expect(git(b, 'status', '--porcelain')).toContain(' M seed.txt')
+      // 双分片引用归零：轮询定时器关闭（pollTimerActive=false——单定时器生命周期的终点）。
+      await pumpA.stop(controllerA)
+      await pumpB.stop(controllerB)
+      expect(watcher.pollTimerActive).toBe(false)
+      expect(watcher.shardCount).toBe(0)
+    } finally {
+      await pumpA.stop(controllerA)
+      await pumpB.stop(controllerB)
+    }
+  })
+
+  m9it('R2 去重按分片：A 世界变了出 mutation 帧、B 世界未变不出帧（各自基线，互不误吞/误推）', async () => {
+    const { a, b } = await twinRepos('dshgit-wt-shard-r2-', cleanups)
+    // watchEnabled=false：消灭 watch 事件变量——帧只来自 mutation 触发的重算。
+    const { watcher } = makeShardedWatcher(sessionId => (sessionId === 'A' ? a : b), { watchEnabled: false })
+    const controllerA = new AbortController()
+    const controllerB = new AbortController()
+    const pumpA = new FramePump(watcher.follow(scopeAs('A', a), controllerA.signal))
+    const pumpB = new FramePump(watcher.follow(scopeAs('B', b), controllerB.signal))
+    try {
+      expect(await pumpA.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
+      expect(await pumpB.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
+      // notifyMutation(scope) 是分片广播（§3.5——所有活跃分片各 requestSync）：
+      // A 世界变了 → mutation 帧（内容 = A 的修改）；B 世界未变 → B 分片自己的 R2
+      // 基线吞掉重算（若 B 误用 A 的基线/世界，会错推或漏推——此断言即护栏）。
+      await writeFile(join(a, 'seed.txt'), 'mutated-in-a\n', 'utf8')
+      watcher.notifyMutation(scopeAs('A', a))
+      expect(await pumpA.waitFor(frames => frames.some(frame => frame.reason === 'mutation'), 10_000)).toBe(true)
+      const mutationA = pumpA.frames.find(frame => frame.reason === 'mutation')
+      if (mutationA?.kind !== 'status') throw new Error('unreachable')
+      expect(mutationA.snapshot.repoRoot.toLowerCase()).toBe(a.toLowerCase())
+      expect(mutationA.snapshot.unstaged.some(entry => entry.path === 'seed.txt')).toBe(true)
+      await sleep(400)
+      expect(pumpB.frames).toHaveLength(1)
+      // 对称半：B 世界变了 → B 出帧；A 重算无变化 → A 不追加（A 的基线独立兜住）。
+      await writeFile(join(b, 'seed.txt'), 'mutated-in-b\n', 'utf8')
+      watcher.notifyMutation(scopeAs('B', b))
+      expect(await pumpB.waitFor(frames => frames.some(frame => frame.reason === 'mutation'), 10_000)).toBe(true)
+      const mutationB = pumpB.frames.find(frame => frame.reason === 'mutation')
+      if (mutationB?.kind !== 'status') throw new Error('unreachable')
+      expect(mutationB.snapshot.repoRoot.toLowerCase()).toBe(b.toLowerCase())
+      expect(mutationB.snapshot.unstaged.some(entry => entry.path === 'seed.txt')).toBe(true)
+      await sleep(400)
+      expect(pumpA.frames).toHaveLength(2)
+      // world 重读（两仓各自的修改都真实存在）。
+      expect(git(a, 'status', '--porcelain')).toContain(' M seed.txt')
+      expect(git(b, 'status', '--porcelain')).toContain(' M seed.txt')
+    } finally {
+      await pumpA.stop(controllerA)
+      await pumpB.stop(controllerB)
+    }
   })
 })
 

@@ -568,7 +568,10 @@ describe('automationStatus @Remote — 观测面与 Config 投影', () => {
     expect(REMOTE_METHODS).toHaveLength(56)
   })
 
-  it('Config 投影：开启档位经构造 plumb-through；环 newest-first 且 20 条封顶', { timeout: 180_000 }, async () => {
+  // 2026-11-28（0.5.0-④ 全量闸实测）：单文件基线 73.5s（21 回合 × 真提交的固有
+  // 串行成本），全量 6-worker 的 git spawn 密集负载放大 ~2.5× 顶穿 180s——放宽到
+  // 300s（纯上限放宽，断言面零改动；vitest.config.ts 头注的既有处置先例）。
+  it('Config 投影：开启档位经构造 plumb-through；环 newest-first 且 20 条封顶', { timeout: 300_000 }, async () => {
     const repo = await seededRepo('dshgit-auto-status2-')
     const service = makeService(repo, {
       autoCommitMode: 'turn-end',

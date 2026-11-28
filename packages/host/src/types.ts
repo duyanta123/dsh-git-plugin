@@ -1243,12 +1243,15 @@ export interface PrLinkResult {
 // ---------- followStatus 流帧（M9；spec §2 host 推送契约的 v1 落地面） ----------
 
 /**
- * 一帧的推送原因（workflow 任务口径 R1–R5）：
+ * 一帧的推送原因（workflow 任务口径 R1–R5 + 计划 v3 §3.5 即时跟随）：
  * initial=订阅建立即推（R1）；change=watch 防抖触发且内容有变（R2）；mutation=本插件
  * 写操作完成（R3）；poll=定时兜底重算且内容有变（R4，嵌套目录编辑只靠它）；manual=
- * 客户端显式刷新（R5，唯一旁路 R2 的原因——内容未变也推）。
+ * 客户端显式刷新（R5，旁路 R2 的原因——内容未变也推）；scope=会话作用域即时跟随
+ * （0.5.0 提交序列 4，计划 §3.5——workspace-root/change 事件触发的分片重解析推帧，
+ * 与 manual 同等旁路 R2：workspaceRoot 迁移后的世界必须无条件通告客户端，客户端
+ * 签名含 repoRoot，同签名帧不会误丢）。
  */
-export type GitStatusFrameReason = 'initial' | 'change' | 'mutation' | 'poll' | 'manual'
+export type GitStatusFrameReason = 'initial' | 'change' | 'mutation' | 'poll' | 'manual' | 'scope'
 
 /**
  * `git followStatus` 的下行帧。快照就绪 → `status`；不就绪（not-repository /

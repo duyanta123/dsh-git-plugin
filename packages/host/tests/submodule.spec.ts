@@ -72,7 +72,10 @@ async function rejectionOf(run: () => Promise<unknown>): Promise<{ code: string;
 }
 
 describe('submoduleStatus — [清单 61] 只列不递归（§6.7）', () => {
-  it('真仓嵌 submodule：clean → mismatch → uninitialized 三态解析（每态 world 重读）', async () => {
+  // 2026-11-28（0.5.0-④ 全量闸实测）：单文件基线 42s（真仓 submodule add/克隆 +
+  // 三态逐次 spawn 的固有成本），全量 6-worker 负载放大 ~2× 顶穿文件级 90s——本例
+  // 显式放宽到 180s（纯上限放宽，断言面零改动；文件级 90s 维持其余轻例）。
+  it('真仓嵌 submodule：clean → mismatch → uninitialized 三态解析（每态 world 重读）', { timeout: 180_000 }, async () => {
     const parent = await scratchRepo('dshgit-sub-parent-', cleanups)
     const child = await scratchRepo('dshgit-sub-child-', cleanups)
     writeFileSync(join(child, 'c.txt'), 'child content\n', 'utf8')
