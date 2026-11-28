@@ -1,7 +1,15 @@
 # dsh-git-plugin
 
 dsh（DeepSeek Harness）的 **Git 插件** —— 让 dsh 会话「看清工作区改动 + 提交 + 推送 + 看提交图」。
-代码版本 **v0.4.0**（单包合并正式版：host 与 web 两半并入同一个 npm 包 `dsh-gitkit`，npm `latest` 自本版起为单包形态；0.3.0 及更早为双包形态，需同时安装 `dsh-gitkit-ui`。含 v0.2.0 / v0.3.0 全部内容——v0.3.0 = V3 五批功能面；门禁实跑口径见 §6）。
+代码版本 **v0.4.1**（0.4.0 单包合并正式版的 fail-closed 止血版：host 与 web 两半仍在同一个 npm 包 `dsh-gitkit`；0.3.0 及更早为双包形态，需同时安装 `dsh-gitkit-ui`。含 v0.2.0 / v0.3.0 / v0.4.0 全部内容；门禁实跑口径见 §6）。
+
+**v0.4.1 变更（0.4.1 release note；docs/dsh-gitkit-会话级改造计划-v3.md §4 Phase 0）**：
+
+- **多工作区写保护（fail-closed）**：`workspaceOverride` 为空且存在多个不同目录的活跃会话时，全部写方法（30 个 @Remote 写入口）在执行**前**拒绝（`git/scope-required`，reason `ambiguous-session-workspace`，零 git 命令、审计环有据可查）；单会话/同目录多会话/override 钉死照常放行。`Config.writeGuard: 'ambiguity' | 'off'`（默认 `ambiguity`；`off` 启动 warn 一次——**过渡配置，0.5.0 随逐请求 scope 落地删除该键**）。
+- **autoFetch 暂停（release note 重点）**：`workspaceOverride` 为空时定时后台 fetch 直接跳过（debug 一次）——后台写（remote-tracking 引用面）的落点跟随「最近会话」全局解析，多工作区下可能落到别家仓库。override 钉死时照常。**0.5.0 重新设计（计划 R7）**。
+- **后台写者不串仓**：automation auto-commit 追加会话目录比对（解析目录 ≠ 触发会话目录 ⇒ 跳过 + audit）；Agent 工具三个写工具（git_stage/git_unstage/git_commit）前置会话作用域守卫——无 `agent` 上下文或会话目录与服务工作区不一致 ⇒ 零命令拒绝。
+- **面板显示绑定仓库（读数可能仍旧）**：header 按钮 tooltip 与变更 tab 顶栏显示绑定 `repoRoot`（截断）+ 会话短码 + `workspaceOverride`「已固定」徽标。**0.4.1 的状态读数仍可能是旧值**（快照仍是全局单管线、跟随最近会话）——本版目标是写入被挡且用户能看见绑定值；逐会话状态/读写同源在 0.5.0 闭合。
+- 两个新域错误码：`git/scope-required`（写被守卫拒绝，UI 显示「多工作区，写入已停用」+ reason）、`git/scope-unavailable`（会话作用域不可解析）。
 **单包合并（2026-11-23）**：host 与 web 两半并入**同一个 npm 包 `dsh-gitkit`**，原 `dsh-gitkit-ui` 与安装薄包 `dsh-gitkit-bundle` 退役。
 npm 上已发布的 0.3.0 及更早版本仍是双包形态（`dsh-gitkit` + `dsh-gitkit-ui`）——单包版自 **0.4.0** 起发布，旧 `dsh-gitkit-ui` 届时被 deprecate 并指向 `dsh-gitkit`（见 §2）。
 仓库由一个发布包 + 一个 vendored 类型面包组成（pnpm workspace）：
@@ -288,7 +296,7 @@ DSH_BIN=<dsh包根>/lib/bin.js node scripts/verify-install.mjs       # 现成可
   AI 生成 PR 描述（`generatePrDescription`，批次四）走同一路由，限制相同。
 - **事件传输 = 轮询 + 写后失效**：dsh 对出树插件无事件广播（spec §②），变更高峰期角标
   与 tab 数据的更新粒度受轮询间隔影响。
-- **v1 单 session 单仓库**：一个会话一个工作区（多 session 天然多仓库）；子模块仓库不展开。
+- **多 session 单仓库口径与 0.4.1 写保护**：状态面仍是单管线（全局最近会话的快照——**读数可能仍旧**，见头部 v0.4.1 release note）；写入面自 0.4.1 起 fail-closed：多个不同目录的活跃会话在场时写方法拒绝（`git/scope-required`，`writeGuard` 默认 `ambiguity`——按**活跃**会话判歧义，`session/disposed` 逐出，避免「开过两个仓库后永久禁写」）；`autoFetch` 在 override 空时暂停。逐会话状态/读写同源在 0.5.0 闭合（计划 v3 §4）。子模块仓库不展开。
 - **命令面板/全局快捷键**（清单 51）：**已交付客户端半**——'/' 菜单贡献「打开变更面板」「提交图」
   （纯 UI 动作，`ctx.commandUi.register`）+ 全局快捷键 `Ctrl/Cmd+Shift+E` / `Ctrl/Cmd+Shift+G`
   （`ctx.shortcuts.register`；可在 dsh 设置 → 快捷键改键，命令自动进快捷键参考页）。仍存的限制：
