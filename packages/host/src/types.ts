@@ -10,6 +10,8 @@
  * strict codec 会丢弃编译类型未声明的对象字段（host-capability-map.md:158）。
  */
 
+import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
+
 /** wire namespace（= src/index.ts 的 SERVICE_KEY，类型面重复声明以便独立引用）。 */
 export type GitServiceKey = 'git'
 
@@ -37,6 +39,47 @@ export interface GitIdentityResult {
   workspace: string
   /** 工作区解析来源：workspace-override（Config 钉死）或 session（最近顶层会话）。 */
   workspaceSource: 'workspace-override' | 'session'
+}
+
+// ---------- 会话级仓库作用域（0.5.0 计划 v3 §3.1/§3.2；scope.ts ScopeResolver 消费） ----------
+
+/**
+ * `GitRepoScope.workspaceRoot` 的解析来源（与 scope.ts 的解析路径一一对应）：
+ *   - workspace-override：Config.workspaceOverride 钉死（realpath 后，先于会话校验）；
+ *   - working-directory：live 会话的 workingDirectory.get（投影值，含其自身
+ *     defaultDirectory 兜底——平台 working-directory/src/index.ts:148-157 实读）；
+ *   - header-cwd：workingDirectory 服务缺席时的 header.cwd（live 或归档 header）；
+ *   - projection-cache：归档会话的 sessionProjectionCache workingDirectory 投影。
+ */
+export type GitScopeSource = 'workspace-override' | 'working-directory' | 'header-cwd' | 'projection-cache'
+
+/**
+ * 一次仓库操作的会话上下文：host 侧对象，不过线（wire 只有 sessionId）。
+ * `workspaceRoot` 是会话目录（realpath 规范化），**不是** `rev-parse --show-toplevel`
+ * 的 repoRoot——仓库根仍是各快照的 repoRoot 字段（计划 §3.1 命名纪律）。
+ */
+export interface GitRepoScope {
+  /** 会话 id（TypertLookup wire 值原样；watcher 分片键 / 缓存失效与审计都回指它——上溯不改变身份）。 */
+  readonly sessionId: string
+  /** 会话工作目录（realpath 规范化；来自 override / workingDirectory / header.cwd / 投影缓存）。 */
+  readonly workspaceRoot: string
+  /** workspaceRoot 的解析来源（诊断与测试断言面）。 */
+  readonly source: GitScopeSource
+  /** origin==='subagent' || (delegationDepth ?? 0) > 0；仅诊断/审计用，不改变解析规则（计划 D4）。 */
+  readonly delegated: boolean
+}
+
+/**
+ * `GitRepoScope` 的 wire 值：会话 id（运行时 = 非空 string）。命名别名是生成器硬性
+ * 要求——lookup 的 wire 类型必须是命名公共类型，原始 `string` 会被拒
+ * （S1 spike 实测，计划 §3.2 落纸结论）。
+ */
+export type GitRepoScopeId = string
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface TypertLookupMap {
+    gitRepoScope: TypertLookup<GitRepoScope, GitRepoScopeId>
+  }
 }
 
 // ---------- 变更条目（spec §1.0.3） ----------
