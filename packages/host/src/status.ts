@@ -245,6 +245,9 @@ export class StatusEngine {
     const snapshot = assembleStatus({
       repoRoot,
       generatedAt: new Date().toISOString(),
+      // 0.4.1 Phase 0：override 钉死态随快照过线（客户端「已固定」徽标——计划 v3 §3.8；
+      // 配置级静态量，构造期定值,不进帧签名）。
+      workspaceOverride: this.workspace.overrideConfig !== '',
       parsed,
       stagedStats: numstatCounts(parseNumstat(stagedResult.stdout)),
       unstagedStats: numstatCounts(parseNumstat(unstagedResult.stdout)),

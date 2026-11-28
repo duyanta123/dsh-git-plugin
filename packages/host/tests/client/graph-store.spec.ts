@@ -108,7 +108,7 @@ describe('log 窗口（分页追加 / single-writer / 去重）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'a', abbrevOid: 'a', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     source.store.update(() => { /* 第二次 update 触发订阅（同 oid 不重载） */ })
@@ -137,7 +137,7 @@ describe('log 窗口（分页追加 / single-writer / 去重）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'a', abbrevOid: 'a', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     await flush()
@@ -161,7 +161,7 @@ describe('log 窗口（分页追加 / single-writer / 去重）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'a', abbrevOid: 'a', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     await flush()
@@ -186,7 +186,7 @@ describe('log 窗口（分页追加 / single-writer / 去重）', () => {
       source.store.update((draft) => {
         draft.status = {
           repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid, abbrevOid: oid, upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-          staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+          staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
         }
       })
     }
@@ -224,7 +224,7 @@ describe('log 窗口（分页追加 / single-writer / 去重）', () => {
       source.store.update((draft) => {
         draft.status = {
           repoRoot: '/r', generatedAt: '', branch: { name, oid, abbrevOid: oid.slice(0, 7), upstream: null, ahead: null, behind: null, detached, unborn: false },
-          staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+          staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
         }
       })
     }
@@ -260,7 +260,7 @@ describe('log 窗口（分页追加 / single-writer / 去重）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'a', abbrevOid: 'a', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     await flush()
@@ -271,7 +271,7 @@ describe('log 窗口（分页追加 / single-writer / 去重）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'm', abbrevOid: 'm', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     await flush()
@@ -292,7 +292,7 @@ describe('log 窗口（分页追加 / single-writer / 去重）', () => {
       source.store.update((draft) => {
         draft.status = {
           repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid, abbrevOid: oid, upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-          staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+          staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
         }
       })
     }
@@ -327,7 +327,7 @@ describe('log 窗口（分页追加 / single-writer / 去重）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'a', abbrevOid: 'a', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     await flush()
@@ -348,7 +348,7 @@ describe('log 窗口（分页追加 / single-writer / 去重）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'a', abbrevOid: 'a', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     await flush()
@@ -359,7 +359,7 @@ describe('log 窗口（分页追加 / single-writer / 去重）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'z', abbrevOid: 'z', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     await Promise.resolve()
@@ -392,7 +392,7 @@ describe('showCommit（详情列表态 / 文件 patch 态 splice）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'a', abbrevOid: 'a', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     await flush()
@@ -421,7 +421,7 @@ describe('showCommit（详情列表态 / 文件 patch 态 splice）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'a', abbrevOid: 'a', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     await flush()
@@ -445,7 +445,7 @@ describe('showCommit（详情列表态 / 文件 patch 态 splice）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'a', abbrevOid: 'a', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     await flush()
@@ -481,7 +481,7 @@ describe('showCommit（详情列表态 / 文件 patch 态 splice）', () => {
     source.store.update((draft) => {
       draft.status = {
         repoRoot: '/r', generatedAt: '', branch: { name: 'main', oid: 'a', abbrevOid: 'a', upstream: null, ahead: null, behind: null, detached: false, unborn: false },
-        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
       }
     })
     await flush()

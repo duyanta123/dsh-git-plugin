@@ -344,6 +344,8 @@ export interface StatusAssembleInput {
   repoRoot: string
   /** ISO 时间戳（host 打点）。 */
   generatedAt: string
+  /** 工作区是否被 Config.workspaceOverride 钉死（0.4.1 Phase 0——快照透传给客户端「已固定」徽标）。 */
+  workspaceOverride: boolean
   parsed: ParsedStatus
   /** `git diff --cached --numstat` 的计数表。 */
   stagedStats: ReadonlyMap<string, NumstatCounts>
@@ -366,7 +368,7 @@ const UNMODIFIED = new Set(['.', ' '])
  *     untracked 无 numstat 记录 ⇒ null/false。
  */
 export function assembleStatus(input: StatusAssembleInput): GitStatusSnapshot {
-  const { repoRoot, generatedAt, parsed, stagedStats, unstagedStats } = input
+  const { repoRoot, generatedAt, workspaceOverride, parsed, stagedStats, unstagedStats } = input
   const staged: FileChange[] = []
   const unstaged: FileChange[] = []
   const untracked: FileChange[] = []
@@ -392,6 +394,7 @@ export function assembleStatus(input: StatusAssembleInput): GitStatusSnapshot {
     untracked,
     conflicted,
     clean: staged.length === 0 && unstaged.length === 0 && untracked.length === 0 && conflicted.length === 0,
+    workspaceOverride,
   }
 }
 

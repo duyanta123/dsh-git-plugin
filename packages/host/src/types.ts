@@ -101,6 +101,12 @@ export interface GitStatusSnapshot {
   conflicted: FileChange[]
   /** 以上四组全空。 */
   clean: boolean
+  /**
+   * 工作区是否被 Config.workspaceOverride 钉死（0.4.1 Phase 0——客户端面板「已固定」
+   * 徽标的数据源，计划 v3 §3.8：0.4.1 读数可能仍旧，但用户能看见绑定值）。配置级
+   * 静态量，不进帧签名（R2 去重与 client snapshotSignature 均不受影响）。
+   */
+  workspaceOverride: boolean
 }
 
 // ---------- diff ----------

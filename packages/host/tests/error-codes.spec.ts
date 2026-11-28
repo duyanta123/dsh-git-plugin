@@ -41,6 +41,24 @@ describe('gitError（域码工厂）', () => {
     // 普通 Error 不被结构识别
     expect(remoteErrorOf(new Error('plain'))).toBeUndefined()
   })
+
+  // —— 0.4.1 Phase 0 fail-closed 两码（docs/dsh-gitkit-会话级改造计划-v3.md §4 条目 2；§7.1）——
+  it('git/scope-required：details.reason 二值（ambiguous-session-workspace | no-session-context）', () => {
+    const ambiguous = gitError('git/scope-required', 'multi-workspace ambiguity', { reason: 'ambiguous-session-workspace' })
+    expect(ambiguous.code).toBe('git/scope-required')
+    expect(ambiguous.details).toEqual({ reason: 'ambiguous-session-workspace' })
+    const noContext = gitError('git/scope-required', 'no agent session context', { reason: 'no-session-context' })
+    expect(noContext.details).toEqual({ reason: 'no-session-context' })
+    // remoteErrorOf 结构识别（过线形态——client 按 code 判别）。
+    expect(remoteErrorOf(noContext)?.details).toEqual({ reason: 'no-session-context' })
+  })
+
+  it('git/scope-unavailable：details.sessionId 携带请求解析的会话 id', () => {
+    const error = gitError('git/scope-unavailable', 'session is not live', { sessionId: 'sess-abc12345' })
+    expect(error.code).toBe('git/scope-unavailable')
+    expect(error.details).toEqual({ sessionId: 'sess-abc12345' })
+    expect(remoteErrorOf(error)?.details).toEqual({ sessionId: 'sess-abc12345' })
+  })
 })
 
 describe('sanitizeStderr（stderr 先脱敏再进 details/日志）', () => {

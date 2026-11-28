@@ -296,6 +296,9 @@ export function apply(ctx: ClientContext): void {
     locale: NS,
     inject: (sessionId: string) => ({
       hooks: { gitStatus: source.store },
+      // 0.4.1 Phase 0（计划 §3.8）：sessionId 随行（GitHeaderButton 的绑定 tooltip
+      // 会话短码消费）。
+      sessionId,
       openChangesPanel: () => { ctx.sidebarRight.openResource(gitChangesAddress(sessionId)) },
       openGraphPanel: () => { ctx.sidebarRight.openResource(GIT_GRAPH_ADDRESS) },
       // V2 批次二（[36]）：「与当前分支比较」→ 图 tab 对比面板（跨槽位意图 +

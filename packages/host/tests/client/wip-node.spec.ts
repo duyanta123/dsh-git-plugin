@@ -20,7 +20,7 @@ function snapshot(overrides: Partial<GitStatusSnapshot> = {}): GitStatusSnapshot
       name: 'main', oid: 'a'.repeat(40), abbrevOid: 'aaaaaaa', upstream: 'origin/main',
       ahead: 0, behind: 0, detached: false, unborn: false,
     },
-    staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+    staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
     ...overrides,
   }
 }

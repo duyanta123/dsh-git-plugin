@@ -66,6 +66,8 @@ import type { PathNode } from '../group-paths.js'
 import { groupPaths } from '../group-paths.js'
 // V2 批次四（[8]）：非 git 目录空态引导卡片的纯视图模型（plan §6.6）。
 import { initEmptyStateView } from '../init-empty-state.js'
+// 0.4.1 Phase 0（计划 §3.8）：顶栏绑定条（repoRoot 截断 + 会话短码 +「已固定」徽标）。
+import { repoBindingView } from '../ui-model.js'
 import type { NS } from '../locales.js'
 import type { GitErrorLike } from '../remote/mount.js'
 import { useAsyncAction } from '../hooks/useAsyncAction.js'
@@ -469,6 +471,14 @@ export function GitChangesTab(props: GitChangesTabProps): ReactNode {
   }
 
   const mutationError = changesState.mutationError
+  // 0.4.1 Phase 0（计划 §3.8）：顶栏绑定条视图（repoRoot 截断 + 会话短码 +「已固定」
+  // 徽标）。**读数可能仍旧**——快照来自全局单管线（最近会话），不保证是本会话仓库；
+  // 但写入已被 host fail-closed 挡住（writeGuard=ambiguity），用户至少能看见绑定值。
+  // status 未就绪 ⇒ repoRoot null ⇒ 整条缺席。
+  const binding = useMemo(
+    () => repoBindingView(statusState, coordinates.sessionId),
+    [statusState, coordinates.sessionId],
+  )
   // ── Phase 3·client 收尾：组树透传面收敛（原 13 个逐 prop 钻透合并为单一对象——
   // 回调本体与闭包逐字保真，仅打包位一处；GroupSection/NodeRows 递归只拆 node/depth）。
   const tree: TreeProps = {
@@ -522,6 +532,15 @@ export function GitChangesTab(props: GitChangesTabProps): ReactNode {
 
   return (
     <div className='dsh-git-changes' data-git-changes='' data-git-changes-session={coordinates.sessionId}>
+      {/* 0.4.1 Phase 0（计划 §3.8）：顶栏绑定条——repoRoot（截断显示，title 全路径）+
+          会话短码 + workspaceOverride「已固定」徽标。多窗口手测的「这条面板是谁」锚。 */}
+      {binding.repoRoot !== null && (
+        <p className='dsh-git-changes__binding' data-git-changes-binding='' title={binding.repoRoot}>
+          <span className='dsh-git-changes__binding-root'>{binding.repoRootShort}</span>
+          <span className='dsh-git-changes__binding-token'>{binding.sessionToken}</span>
+          {binding.fixed && <span className='dsh-git-changes__binding-badge'>{t('repo.fixed')}</span>}
+        </p>
+      )}
       {view.unborn && (
         <p className='dsh-git-changes__unborn' data-git-changes-unborn=''>{t('changes.emptyRepo')}</p>
       )}

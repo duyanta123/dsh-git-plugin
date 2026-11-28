@@ -300,3 +300,40 @@ export function branchPickerEntries(params: {
 export function confirmButtonEnabled(severity: 'normal' | 'danger', checkboxChecked: boolean): boolean {
   return severity !== 'danger' || checkboxChecked
 }
+
+/**
+ * 仓库绑定视图（0.4.1 Phase 0——计划 v3 §3.8 可观测性：header tooltip + 变更 tab
+ * 顶栏显示绑定仓库）。**0.4.1 读数可能仍旧**：status 快照来自全局单管线（最近会话），
+ * 不保证是本会话的仓库——但写入已被 fail-closed 挡住，用户至少能看见绑定值。
+ * 纯函数（tests/ui-model.spec 断言）；截断保尾部（路径尾段信息量最大），完整路径
+ * 由消费方放进 title/tooltip。
+ */
+export interface RepoBindingView {
+  /** 绑定仓库根（status 未就绪时 null——消费方整条缺席）。 */
+  repoRoot: string | null
+  /** 显示用截断路径（repoRoot 为 null 时空串）。 */
+  repoRootShort: string
+  /** 会话短码（sessionId 前 8 位——多窗口手测的「这条面板是谁」锚）。 */
+  sessionToken: string
+  /** Config.workspaceOverride 钉死态（快照 workspaceOverride 字段透传）。 */
+  fixed: boolean
+}
+
+/** 绑定路径的显示封顶字符数（超出保尾部 + 前导省略号）。 */
+export const REPO_BINDING_PATH_MAX = 56
+
+export function repoBindingView(state: GitStatusSourceState, sessionId: string): RepoBindingView {
+  const repoRoot = state.status?.repoRoot ?? null
+  return {
+    repoRoot,
+    repoRootShort: repoRoot === null ? '' : truncateTail(repoRoot, REPO_BINDING_PATH_MAX),
+    sessionToken: sessionId.slice(0, 8),
+    fixed: state.status?.workspaceOverride === true,
+  }
+}
+
+/** 保尾截断（'…' + 尾部 maxChars 字符；短路径原样返回）。 */
+function truncateTail(path: string, maxChars: number): string {
+  if (path.length <= maxChars) return path
+  return `…${path.slice(-(maxChars - 1))}`
+}

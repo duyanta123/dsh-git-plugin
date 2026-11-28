@@ -430,6 +430,16 @@ export const gitZh = {
   // V3 批次四检查点新码（plan §6.5）：无记录 seq 的操作侧拒绝——诚实降级文案
   // （Host 重启/会话处置后的回合无变更记录，不伪造数据）。
   'error.checkpoint-unavailable': '检查点不可用（seq {seq}）：宿主重启或会话处置后的回合没有变更记录。',
+  // 0.4.1 Phase 0 fail-closed 两码（docs/dsh-gitkit-会话级改造计划-v3.md §4 条目 2/7）：
+  // scope-required = 写被多工作区守卫拒绝的主文案「多工作区，写入已停用」+ reason
+  // token 原样插值（'ambiguous-session-workspace'/'no-session-context'——agentTools
+  // {mode} 同款配置 token 词条纪律）；scope-unavailable = 会话作用域不可解析（0.4.1
+  // 只认 live 会话、无持久化回退——如实说明，无动作可给）。
+  'error.scope-required': '多工作区，写入已停用（{reason}）。',
+  'error.scope-unavailable': '会话工作区不可用（{sessionId}）。',
+  // 0.4.1 Phase 0（计划 §3.8）：workspaceOverride 钉死态的「已固定」徽标（header
+  // tooltip 与变更 tab 顶栏绑定条消费；0.4.1 读数可能仍旧，但用户能看见绑定值）。
+  'repo.fixed': '已固定',
   'error.gateway-service-unavailable': 'git 服务尚未就绪，请重试。',
   'error.gateway': '请求失败（{code}）。',
   'error.action.setUpstream': '设置 upstream 并推送',
@@ -902,6 +912,11 @@ export const gitEn = {
   // seq — honest-degradation copy (turns from before a Host restart or session
   // disposal carry no change records; no data is fabricated).
   'error.checkpoint-unavailable': 'The checkpoint is unavailable (seq {seq}): turns from before a Host restart or session disposal carry no change records.',
+  // 0.4.1 Phase 0 fail-closed codes (docs/dsh-gitkit-会话级改造计划-v3.md §4 items 2/7).
+  'error.scope-required': 'Multiple workspaces active; writes are disabled ({reason}).',
+  'error.scope-unavailable': 'Session workspace unavailable ({sessionId}).',
+  // 0.4.1 Phase 0 (plan §3.8): the "pinned" badge for a workspaceOverride-bound workspace.
+  'repo.fixed': 'Pinned',
   'error.gateway-service-unavailable': 'The git service is not ready yet. Retry.',
   'error.gateway': 'The request failed ({code}).',
   'error.action.setUpstream': 'Set upstream and push',

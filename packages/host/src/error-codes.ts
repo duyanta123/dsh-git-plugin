@@ -123,6 +123,18 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
      * 跨会话歧义。details.seq = 请求的事件序列号。
      */
     'git/checkpoint-unavailable': { seq: number }
+    // —— 0.4.1 Phase 0 fail-closed 两码（docs/dsh-gitkit-会话级改造计划-v3.md §4 条目 2）——
+    /**
+     * 写作用域无法确定（fail-closed 拒绝写）。reason 二值：
+     *   - 'ambiguous-session-workspace'：多个不同目录的活跃会话在场，全局解析无法
+     *     唯一确定写目标（index.ts writeGuard=ambiguity 的 withWrite 入口闸）——或
+     *     agent 工具的会话目录与服务工作区不一致（agent-tools.ts 零命令守卫）；
+     *   - 'no-session-context'：工具运行上下文无 agent 身份（GitToolRunContext.agent
+     *     缺失——模型侧裸调写工具，绝不猜目录）。
+     */
+    'git/scope-required': { reason: 'ambiguous-session-workspace' | 'no-session-context' }
+    /** 会话作用域不可解析（0.4.1 只解析 live 会话——无持久化回退）。sessionId = 请求解析的会话 id。 */
+    'git/scope-unavailable': { sessionId: string }
   }
 }
 

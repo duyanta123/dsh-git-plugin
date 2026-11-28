@@ -92,6 +92,30 @@
   font-size: var(--dsw-font-s-14-font-size);
 }
 
+/* 0.4.1 Phase 0（计划 §3.8）：顶栏绑定条——repoRoot（截断）+ 会话短码 + 「已固定」
+   徽标（workspaceOverride 钉死态）。颜色只引宿主 token（css-token-guard 纪律）。 */
+.dsh-git-changes__binding {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+}
+
+.dsh-git-changes__binding-token {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dsh-git-changes__binding-badge {
+  color: var(--dsw-alias-label-primary-foreground);
+  background: var(--dsw-alias-brand-primary);
+  border-radius: var(--dsw-radius-sm);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1.4;
+  padding: 0 5px;
+}
+
 .dsh-git-changes__unborn,
 .dsh-git-changes__empty {
   margin: 0;

@@ -17,6 +17,8 @@
 > **修订记录**：v1.2（2026-11-07）按实现偏离归真修订（NOTICE.md:42 既定偏离记录）——① watcher 实现为宿主 `ctx.fs.watch` 能力面（三目标 `.git/index`/`.git/HEAD`/`repoRoot`，depth:0 非递归；宿主 watch 回调不带内容路径）：事件路径防线 = 150ms 防抖 + R2 帧内容比对、嵌套目录变更只能靠 R4 兜底轮询捕获、fs 能力缺席降级纯轮询（R6）；§2.3 原案（插件自带 chokidar@5 递归 watcher）废弃、原案引用语保留于 §2.3 主表。② §0.4-9『dependencies 对齐 fs-local chokidar 版本』决议失效——chokidar `^5.0.0` 移入 devDependencies（唯一消费者 tests/support.ts 的 chokidarFsFace 测试替身），运行时依赖零 chokidar（§6 host 模板 dependencies/devDependencies 已同步）。③ vendored `packages/typert-protocol` 的 cordis peer 维持 `~4.0.6-alpha.1` 不动（owner 裁决 2026-11-05：副本零发布面——release.yml 只发 dsh-gitkit/dsh-gitkit-ui 两包、运行时从 registry 装官方同名 npm 包，放宽无生效面且破坏『未改动副本』四处登记）。④ §6 模板 engines 样例同步 0.1.2 定稿口径 `>=0.2.1-rc.5`（下限 = 唯一做过逐符号源码级对照的已发布版本，npm dist-tags latest；真机装载为发版前置门禁）。
 > **修订记录**：v2.0（2026-11-10）**V2 四批实装后的发布收口增补**（批次一/二/三 2026-11-08 实装、批次四 2026-11-10 实装——`git log` 4b0e1ba/86f6c77/5a02b8a/62b14c1）——① §1.9 方法总表 16→**44**（v1 十六 + 批次一九 + 批次二六 + 批次三七 + 批次四六；权威 = `packages/host/src/index.ts:246` `REMOTE_METHODS` 44 键实读，2026-11-10 实跑 `node -e` 解析数组 = 44）。② §1.0.5 错误码目录 21→**37**（批次一六、批次二四、批次三三、批次四三；权威 = `packages/host/src/error-codes.ts` `RemoteErrorDetailsMap` 的 `git/*` 键集，2026-11-10 实跑 `grep -c "^\s*'git/"` = 37）。③ §3.1 组件表与 §4 locale 组补批次三补录行（批次一/二/四已于各批随批补录）；各批新增键集权威 = `packages/client-ui/src/client/locales.ts` zh 词典。④ 本版随 v0.2.0 发布升版（四 manifest version 同值 + 根 description/README 锚同文——`scripts/build-client.mjs` fail-closed 断言链）。
 
+> **修订记录**：v3.1（2026-11-28）**0.4.1 Phase 0 fail-closed 增补**（docs/dsh-gitkit-会话级改造计划-v3.md §4 Phase 0 九条；wire 方法面不变、`REMOTE_METHODS` 仍 56）——① §1.0.5 错误码目录 38→**40**：补 `git/scope-required`（details.reason 二值）/ `git/scope-unavailable`（details.sessionId）两码（权威 = `packages/host/src/error-codes.ts` `RemoteErrorDetailsMap` 键集；`grep -c "^\s*'git/"` = 40 实读）。② §1.0.2 Config 补 `writeGuard: 'ambiguity' | 'off'`（默认 'ambiguity'；**0.5.0 删除该键**）——`withWrite` 入口 `assertWriteAllowed()`（override 非空放行 / `activeWorkspaces().size <= 1` 放行 / 否则 `git/scope-required`，零命令）；`autoFetchOnce` 在 `workspaceOverride === ''` 时直接返回（debug 一次——后台写落点不确定，计划 R7）。③ `GitStatusSnapshot` 补 `workspaceOverride: boolean`（快照透传钉死态——客户端「已固定」徽标数据源；不进帧签名）。④ Agent 工具面（§1.10）三个写工具前置会话作用域守卫：无 `agent.id` ⇒ `git/scope-required`（'no-session-context'）；`workspaceOfSession(agent.id)` ≠ `workspace.resolve().root` ⇒ 拒绝（'ambiguous-session-workspace'）——两处拒绝都零命令。⑤ automation auto-commit 追加 scope-mismatch 临时核对（解析目录 ≠ 触发会话目录 ⇒ 跳过 + audit `git/scope-required`；**0.5.0 随 ScopeResolver 删除**）。⑥ 面板可观测（计划 §3.8/D6）：header tooltip + 变更 tab 顶栏显示绑定 `repoRoot`（截断）+ 会话短码 + `workspaceOverride`「已固定」徽标；locale 新键 `repo.fixed`/`error.scope-required`/`error.scope-unavailable`（zh/en）。**读数可能仍旧**（单管线快照仍是全局最近会话的）——但写入被挡且绑定值可见；autoFetch 暂停。
+>
 > **修订记录**：v3.0（2026-11-18）**V3 五批实装后的发布收口增补**（批次一~五实装于 v3 施工树，`git log` 工作区为准；docs/v3-implementation-plan.md §1–§7）——① §1.9 方法总表 44→**56**（批次一四 + 批次二二 + 批次三一 + 批次四四 + 批次五一；权威 = `packages/host/src/index.ts:363` `REMOTE_METHODS`，2026-11-18 实跑 `node -e` 数组解析 = **56** 键，与本表 56 方法行逐一对应；方法行随本版补录，批次注记见 §1.9 尾）。② §1.0.5 错误码目录 37→**38**（权威 = `packages/host/src/error-codes.ts` `RemoteErrorDetailsMap` 的 `git/*` 键集，2026-11-18 实跑 `grep -c "^\s*'git/"` = **38**——唯一新码 `git/checkpoint-unavailable`）。③ §3.1 组件表补 v3 五批行（冲突面板/时间线/merge·rebase 对话框/自动化状态行）。④ 新增 §1.10 Agent 工具面白名单表（tools 面首次进 spec——三档语义/guard/降级口径，plan §5.4 权威表投影）。⑤ wire 形状增量：checkpoint 入参判别半/出参 reason、`git/git-error` details `resolved?`、merge-conflict op 联合扩值——随各批节回填。本版随 v0.3.0 发布升版（四 manifest version 同值 + 根 description/README 锚同文）。
 >
 > dsh 树内源码（`D:\DeepSeekHarness\...`）的行号一律**转引自【map】**，本会话未直接重读 dsh 源码；凡【map】标 ✅核 的条目是该图作者的核对结论，本文沿用并标注出处。
@@ -168,6 +170,7 @@ export interface Config {
    * 原「repoRoot，空串对宿主进程 cwd 自动发现」语义废弃：解析链只有两级，workspace.ts:113-135）。
    */
   workspaceOverride?: string             // 默认 ''
+  writeGuard?: 'ambiguity' | 'off'       // 默认 'ambiguity'——0.4.1 Phase 0 多工作区写守卫档位（'off' 启动 warn 一次；**0.5.0 删除该键**——计划 v3 §4 条目 3/D5：override 非空放行、活跃会话不同目录 ≤1 放行、否则写方法抛 git/scope-required；autoFetch 在 override 空时暂停）
   /** fs 事件防抖（ZCode DEBOUNCE_MS=150，SOURCES.md:36） */
   debounceMs?: number                    // 默认 150；step(1) min 0 max 60_000
   /** 兜底轮询间隔（ZCode useGitAutoRefresh 60s，SOURCES.md:40）。**必需项**：宿主 watch depth:0 不递归，嵌套目录编辑只有轮询能捕获（index.ts:123-127） */
@@ -238,6 +241,7 @@ export interface GitStatusSnapshot {
   untracked: FileChange[]      // X == '?' 的条目；porcelain 默认不列 ignored → 即"非 ignored 未跟踪"（[清单 5]）
   conflicted: FileChange[]     // XY ∈ {DD,AU,UD,UA,DU,AA,UU} 的视图分组（与上三组允许重叠）
   clean: boolean               // 以上四组全空
+  workspaceOverride: boolean   // 0.4.1 Phase 0：Config.workspaceOverride 钉死态（客户端「已固定」徽标数据源；配置级静态量，不进 R2 帧签名）
 }
 
 // ---------- diff ----------
@@ -459,6 +463,10 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     // —— v3 补录一码（2026-11-18；权威键集 = packages/host/src/error-codes.ts RemoteErrorDetailsMap，
     //    目录 37→38；docs/v3-implementation-plan.md §6.5）——
     'git/checkpoint-unavailable': { seq: number }                 // checkpointDiff/Restore 对无记录/歧义/封顶 seq 的显式硬拒绝（批次四 [39] fail-closed 防误恢复；批次五评审收口后 restore-all 于封顶记录同落此码）
+    // —— 0.4.1 Phase 0 fail-closed 补录两码（2026-11-28；权威键集 = packages/host/src/error-codes.ts
+    //    RemoteErrorDetailsMap 的 git/* 键集，目录 38→40；docs/dsh-gitkit-会话级改造计划-v3.md §4 条目 2）——
+    'git/scope-required':       { reason: 'ambiguous-session-workspace' | 'no-session-context' }  // 写作用域无法确定的 fail-closed 拒绝：ambiguous = writeGuard=ambiguity 下活跃会话不同目录 > 1（index.ts withWrite 入口，零命令）或 agent 写工具的会话目录与服务工作区不一致（agent-tools.ts 零命令守卫）；no-session-context = 工具运行上下文无 agent 身份（GitToolRunContext.agent 缺失——绝不猜目录）。**过渡面**：0.5.0 scope 首参落地后语义并入 resolver 域错误
+    'git/scope-unavailable':    { sessionId: string }                       // 会话作用域不可解析（0.4.1 只认 live 会话——workspaceOfSession 无持久化回退；automation 比对半与 agent 工具守卫透传）
     // —— v3 既有码的联合/形状扩值（零新码，随批回填）——
     // bad-request reason 联合 v3 批次一扩值：'path-not-conflicted'（conflictResolve/conflictMarkResolved
     // 的路径不在当前 unmerged 集——零命令守卫）+ 'conflicts-remaining'（operationContinue 仍有 unmerged）。

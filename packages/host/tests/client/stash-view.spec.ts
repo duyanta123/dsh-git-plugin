@@ -37,6 +37,7 @@ const mkSnapshot = (untrackedPaths: string[]): GitStatusSnapshot => ({
   })),
   conflicted: [],
   clean: untrackedPaths.length === 0,
+  workspaceOverride: false,
 })
 
 describe('stash 列表渲染模型（plan §5.7「列表」）', () => {

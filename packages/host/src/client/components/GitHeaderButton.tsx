@@ -70,6 +70,7 @@ import { agentToolsStatusLine, automationStatusLines } from '../admin-view-model
 import type { GitChangesOpsFace } from '../changes-ops-face.js'
 import type { GitPrFace } from '../pr-face.js'
 import { prLinkView } from '../pr-view-model.js'
+import { repoBindingView } from '../ui-model.js'
 import type { HeaderMenuId, HeaderSubmenuEntry } from '../ui-model.js'
 import {
   branchCompareEntries, branchDeleteEntries, branchPickerEntries, branchResetEntries,
@@ -96,6 +97,8 @@ import { GitWorktreeDialog } from './GitWorktreeDialog.js'
 export interface GitHeaderButtonProps {
   /** 词典翻译（注册 locale: NS 后由框架注入）。 */
   t: TranslateNS<'git'>
+  /** 框架解析的当前会话 id（inject 工厂首参——绑定条的会话短码与 tooltip 消费）。 */
+  sessionId: string
   /** 状态源订阅 hook（渲染器由 inject 面的 hooks.gitStatus 合成）。 */
   useGitStatus: SnapshotSelectorHook<GitStatusSourceState>
   /**
@@ -144,7 +147,7 @@ type AdminTaskResult = Promise<GitErrorLike | null>
 type AdminTask = () => AdminTaskResult
 
 export function GitHeaderButton(props: GitHeaderButtonProps) {
-  const { t, useGitStatus, openChangesPanel, openGraphPanel, openComparePanel, commitDialog, admin, ops, pr, refresh } = props
+  const { t, sessionId, useGitStatus, openChangesPanel, openGraphPanel, openComparePanel, commitDialog, admin, ops, pr, refresh } = props
   const state = useGitStatus((s) => s)
   const view = headerViewModel(state)
   const menu = headerMenuItems(view)
@@ -181,6 +184,13 @@ export function GitHeaderButton(props: GitHeaderButtonProps) {
 
   const branch = state.status?.branch ?? null
   const headName = branch !== null && !branch.detached && !branch.unborn ? branch.name : null
+  // 0.4.1 Phase 0（计划 §3.8）：header 按钮 tooltip 显示绑定仓库（全路径 + 会话短码
+  // + workspaceOverride「已固定」徽标）。读数可能仍旧（全局单管线），但写入已被
+  // host fail-closed 挡住；status 未就绪回落通用标题。
+  const binding = repoBindingView(state, sessionId)
+  const headerTitle = binding.repoRoot !== null
+    ? `${binding.repoRoot} · ${binding.sessionToken}${binding.fixed ? ` · ${t('repo.fixed')}` : ''}`
+    : t('header.title')
 
   // 菜单开着即取本地分支清单（子菜单数据源；每次开菜单重取防陈旧）。
   // V2 批次四（[69]）：逐分支并行查 prForBranch（静默降级——失败/无关联分支
@@ -448,7 +458,7 @@ export function GitHeaderButton(props: GitHeaderButtonProps) {
             aria-haspopup='menu'
             aria-expanded={open}
             aria-label={t('header.title')}
-            title={t('header.title')}
+            title={headerTitle}
             data-git-header-state={view.kind}
             onClick={() => { setOpen((value) => !value) }}
           >

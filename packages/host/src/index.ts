@@ -22,7 +22,7 @@ import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { RemoteStream } from '@deepseek-ai/dsh-typert-protocol'
 import type { GitCommandClass, GitRunner, SubprocessFace } from './git-runner.ts'
 import { DEFAULT_OUTPUT_MAX_BYTES, createGitRunners, signalOf } from './git-runner.ts'
-import { errorCodeOf, logFailure, logRead, logWrite, sanitizeStderr } from './error-codes.ts'
+import { errorCodeOf, gitError, logFailure, logRead, logWrite, sanitizeStderr } from './error-codes.ts'
 import type { GitLoggerFace } from './error-codes.ts'
 import { configGetScalar } from './op-guards.ts'
 import { DiffEngine, DIFF_FILE_PATCH_MAX_BYTES, DIFF_TOTAL_PATCH_MAX_BYTES } from './diff.ts'
@@ -51,7 +51,7 @@ import { StatusEngine, STATUS_CACHE_TTL_MS } from './status.ts'
 import { StatusWatcher, DEFAULT_DEBOUNCE_MS, DEFAULT_POLL_INTERVAL_MS } from './watcher.ts'
 import type { GitFsWatchFace } from './watcher.ts'
 import { WorkspaceResolver } from './workspace.ts'
-import type { GitSessionEventHost, GitWorkspaceResolution } from './workspace.ts'
+import type { GitWorkspaceQueryHost, GitWorkspaceResolution } from './workspace.ts'
 import { SessionWatch, DEFAULT_CHECKPOINT_MAX_TURNS } from './session-watch.ts'
 import type { SessionWatchHost, GitWorkspaceChangesFace } from './session-watch.ts'
 import { CheckpointsEngine } from './checkpoints.ts'
@@ -242,6 +242,14 @@ export interface Config {
   autoBranchPrefix?: string
   /** 受保护分支表（方案 §7.2：默认 ['main','master']——仅这些分支上才自动开任务分支）。 */
   autoBranchProtected?: string[]
+  /**
+   * 多工作区写守卫档位（0.4.1 Phase 0 fail-closed，计划 v3 §4 条目 3/D5：默认
+   * `'ambiguity'`——`withWrite` 入口在 override 空且活跃会话的不同目录 > 1 时抛
+   * `git/scope-required`（reason 'ambiguous-session-workspace'，零命令拒绝）；
+   * `'off'` = 关闭守卫（启动 warn 一次）。**过渡配置**：0.5.0 逐方法 scope 首参
+   * 落地后删除该键（计划 §4 Phase 3 与 §8——届时写作用域逐请求显式，无歧义可守）。
+   */
+  writeGuard?: 'ambiguity' | 'off'
 }
 
 /** `ping`/`identity`/`status`/`diff`/`followStatus`/写操作之外的可读常量：本服务当前端点清单（诊断用）。 */
@@ -307,6 +315,9 @@ export class GitService extends TypertRemoteService {
     autoBranchMode: z.union([z.const('off'), z.const('session-start')]).default('off'),
     autoBranchPrefix: z.string().default('dsh/task-'),
     autoBranchProtected: z.array(z.string()).default(['main', 'master']),
+    // 0.4.1 Phase 0（计划 v3 §4 条目 3）：多工作区写守卫档位——z.union(z.const) 联合 =
+    // agentTools 三档同款先例。**0.5.0 删除该键**（scope 首参落地后守卫失去存在意义）。
+    writeGuard: z.union([z.const('ambiguity'), z.const('off')]).default('ambiguity'),
   })
 
   private readonly runners: Record<GitCommandClass, GitRunner>
@@ -341,6 +352,8 @@ export class GitService extends TypertRemoteService {
   private readonly checkpoints: CheckpointsEngine
   /** 自动化引擎（v3 批次五 [清单 42/43]——auto-commit/auto-branch 的会话事件驱动半）。 */
   private readonly automation: AutomationEngine
+  /** 多工作区写守卫档位（0.4.1 Phase 0——writeGuard Config 投影，构造期定值）。 */
+  private readonly writeGuard: 'ambiguity' | 'off'
 
   constructor(ctx: Context, config: Config) {
     // serviceKey 必须是源码字面量（typert-generator gatewayBindingArguments 契约）。
@@ -357,7 +370,7 @@ export class GitService extends TypertRemoteService {
       networkTimeoutMs: resolved.networkTimeoutMs,
       outputMaxBytes: resolved.outputMaxBytes,
     })
-    this.workspace = new WorkspaceResolver(resolved.workspaceOverride, ctx as unknown as GitSessionEventHost)
+    this.workspace = new WorkspaceResolver(resolved.workspaceOverride, ctx as unknown as GitWorkspaceQueryHost)
     this.statusEngine = new StatusEngine(this.runners.readonly, this.workspace, {
       cacheTtlMs: STATUS_CACHE_TTL_MS,
     })
@@ -386,6 +399,12 @@ export class GitService extends TypertRemoteService {
     // 实例，守卫走 fresh 扫描（acknowledged/baseRevision/中间态/no-branch）。
     this.timeTravel = new TimeTravelEngine(this.runners.write, this.runners.readonly, this.statusEngine)
     this.logger = (ctx as unknown as { logger: GitLoggerFace }).logger
+    // 0.4.1 Phase 0（计划 §4 条目 3）：写守卫档位投影（logger 赋值之后——'off' 启动
+    // warn 一次；0.5.0 删除该键，过渡配置的降档要有痕迹可查）。
+    this.writeGuard = resolved.writeGuard ?? 'ambiguity'
+    if (this.writeGuard === 'off') {
+      this.logger.warn('git writeGuard=off: multi-workspace write guard disabled (temporary key, removed in 0.5.0)')
+    }
     // 冲突解决引擎（v3 批次一 [清单 13]）：resolve/mark/continue 执行走 write 实例、
     // fresh porcelain v2 扫描与中间态探测（共享 detectOperation）走只读实例；repo 发现
     // 走 workspace 探测（stash.ts 同款）。fresh 扫描不经 StatusEngine TTL 缓存（§3.2）。
@@ -519,6 +538,8 @@ export class GitService extends TypertRemoteService {
           mode,
           blockShellGit,
           engines,
+          // 0.4.1 Phase 0:写工具的会话作用域守卫面(WorkspaceResolver 兼容 AgentToolsWorkspaceFace)。
+          workspace: this.workspace,
           audit: this.audit,
           host: ctx as unknown as GitAgentToolsEventHost,
           readFace: () => GitService.readAgentToolsFace(ctx),
@@ -955,6 +976,24 @@ export class GitService extends TypertRemoteService {
   // ── 写方法遥测样板统一包装器（Phase 2 收敛：30 个 @Remote 写方法 + autoFetchOnce 共用） ──
 
   /**
+   * 多工作区写守卫（0.4.1 Phase 0 fail-closed，计划 v3 §4 条目 3/D5；**0.5.0 随
+   * writeGuard 键一并删除**——届时写作用域逐请求显式，无歧义可守）。规则：
+   *   - writeGuard='off' ⇒ 不设防（启动已 warn）；
+   *   - `workspaceOverride` 非空 ⇒ 放行（部署级钉死唯一写目标，无歧义可言）；
+   *   - `activeWorkspaces()`（活跃会话的不同目录集合）`size <= 1` ⇒ 放行（单会话
+   *     或全部会话同目录——「最近会话」回退与真实意图一致）；
+   *   - 否则抛 `git/scope-required`（reason 'ambiguous-session-workspace'）。
+   * D5 取舍：按**活跃**会话判歧义（session/disposed 逐出 + live 过滤），避免
+   * 「开过两个仓库后永久禁写」的 v2 distinctObservedWorkspaces 缺陷。
+   */
+  private assertWriteAllowed(): void {
+    if (this.writeGuard !== 'ambiguity') return
+    if (this.workspace.overrideConfig !== '') return
+    if (this.workspace.activeWorkspaces().size <= 1) return
+    throw gitError('git/scope-required', 'multiple active session workspaces observed; writes are disabled until each request carries an explicit scope (writeGuard=ambiguity)', { reason: 'ambiguous-session-workspace' })
+  }
+
+  /**
    * 31 个写 op（30 个 @Remote 写方法 + {@link autoFetchOnce}）共用的
    * startedAt/try/logWrite/auditOk/afterWrite/return/catch/errorCodeOf/logFailure/
    * auditFail/throw 样板本体——auditOk/auditFail 的全部调用点唯一化到这里，逐 op
@@ -993,6 +1032,10 @@ export class GitService extends TypertRemoteService {
   ): Promise<T | undefined> {
     const startedAt = Date.now()
     try {
+      // 0.4.1 Phase 0（计划 §4 条目 3）：写守卫在 run() 之前——拒绝是零命令的（引擎
+      // 一次 git 子进程都没起）。拒绝走同一失败出口（logFailure + auditFail 入环 +
+      // 原样抛出），audit 环里 op 可辨、code=git/scope-required。
+      this.assertWriteAllowed()
       const result = await run()
       const telemetry = fieldsOf(result, Date.now() - startedAt)
       if (options.logRead === true) logRead(this.logger, op, telemetry.log)
@@ -1776,6 +1819,14 @@ export class GitService extends TypertRemoteService {
    */
   async autoFetchOnce(): Promise<void> {
     if (this.autoFetchInFlight) return
+    // 0.4.1 fail-closed（计划 v3 §4 条目 6/R7）：autoFetch 是后台写（remote-tracking
+    // 引用面），`workspaceOverride` 为空时落点跟随「最近会话」的全局解析——多工作区
+    // 下可能 fetch 到别家仓库。override 钉死时目标唯一，保留。debug 一次（后台任务
+    // 不发声于 info/warn——spec §1.0.6）；0.5.0 scope 化后重新设计（R7 缓解登记）。
+    if (this.workspace.overrideConfig === '') {
+      this.logger.debug('git autoFetch skipped (no workspaceOverride; autoFetch paused for multi-workspace safety until per-request scope lands)')
+      return
+    }
     this.autoFetchInFlight = true
     try {
       // 后台 fetch 也是写操作（remote-tracking 引用面变更）——双出口同入审计环；op 名

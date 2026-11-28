@@ -64,6 +64,7 @@ export function mkSnapshot(overrides: Partial<GitStatusSnapshot> = {}): GitStatu
       ahead: 0, behind: 0, detached: false, unborn: false,
     },
     staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+    workspaceOverride: false,
     ...overrides,
   }
 }

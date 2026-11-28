@@ -236,6 +236,18 @@ export const ERROR_MAP: Record<GitCode, ErrorMapEntry> = {
     key: 'error.checkpoint-unavailable',
     params: (details) => ({ seq: num((details as { seq?: unknown }).seq) }),
   },
+  // 0.4.1 Phase 0 fail-closed 两码（host error-codes.ts；docs/dsh-gitkit-会话级改造
+  // 计划-v3.md §4 条目 2）。scope-required = 写作用域无法确定的主文案「多工作区，
+  // 写入已停用」+ reason token 原样插值（agentTools {mode} 同款配置 token 词条纪律）；
+  // scope-unavailable = 会话作用域不可解析（0.4.1 无持久化回退的如实说明，无动作可给）。
+  'git/scope-required': {
+    key: 'error.scope-required',
+    params: (details) => ({ reason: text((details as { reason?: unknown }).reason) }),
+  },
+  'git/scope-unavailable': {
+    key: 'error.scope-unavailable',
+    params: (details) => ({ sessionId: text((details as { sessionId?: unknown }).sessionId) }),
+  },
 }
 
 /** 查一个错误码的展示条目；陌生 code → null（透传 error.message 的回落路径）。 */

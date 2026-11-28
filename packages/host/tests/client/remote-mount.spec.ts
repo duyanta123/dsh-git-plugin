@@ -155,7 +155,7 @@ describe('GitStatusSnapshot 类型面（wire 契约抽样）', () => {
         name: 'main', oid: null, abbrevOid: null, upstream: null,
         ahead: null, behind: null, detached: false, unborn: true,
       },
-      staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+      staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
     }
     expect(snapshot.branch.unborn).toBe(true)
     expect(snapshot.clean).toBe(true)

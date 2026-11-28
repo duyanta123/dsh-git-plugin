@@ -55,6 +55,9 @@ const ALL_GIT_CODES: readonly GitCode[] = [
   'git/pr-create-failed',
   // V3 批次四检查点新码（host session-watch/checkpoints；plan §6.5）。
   'git/checkpoint-unavailable',
+  // 0.4.1 Phase 0 fail-closed 两码（host error-codes.ts；docs/dsh-gitkit-会话级改造计划-v3.md §4 条目 2）。
+  'git/scope-required',
+  'git/scope-unavailable',
 ]
 
 describe('ERROR_MAP — Record 穷尽约束（运行期镜像）', () => {

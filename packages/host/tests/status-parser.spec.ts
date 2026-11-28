@@ -135,6 +135,7 @@ describe('parsePorcelainV2（终态解析器）', () => {
   it('七种 unmerged record（u 类型）：全部进 conflicted，且 XY 非未变更位 → staged/unstaged 同落', () => {
     const snapshot = assembleStatus({
       repoRoot: 'R:/', generatedAt: '2026-10-31T00:00:00.000Z',
+      workspaceOverride: false,
       parsed: parsePorcelainV2(SEVEN_UNMERGED_V2),
       stagedStats: EMPTY_STATS, unstagedStats: EMPTY_STATS,
     })
@@ -167,6 +168,7 @@ describe('parsePorcelainV2（终态解析器）', () => {
     })
     const snapshot = assembleStatus({
       repoRoot: 'R:/', generatedAt: '2026-10-31T00:00:00.000Z',
+      workspaceOverride: false,
       parsed: parsePorcelainV2(HEADERS_AHEAD_BEHIND),
       stagedStats: EMPTY_STATS, unstagedStats: EMPTY_STATS,
     })
@@ -185,6 +187,7 @@ describe('parsePorcelainV2（终态解析器）', () => {
   it('detached：branch.head (detached) → name null / detached true；abbrevOid 取 oid 前 7 位', () => {
     const snapshot = assembleStatus({
       repoRoot: 'R:/', generatedAt: '2026-10-31T00:00:00.000Z',
+      workspaceOverride: false,
       parsed: parsePorcelainV2(DETACHED_V2),
       stagedStats: EMPTY_STATS, unstagedStats: EMPTY_STATS,
     })
@@ -207,6 +210,7 @@ describe('parsePorcelainV2（终态解析器）', () => {
     expect(parsed.ignored).toEqual(['ign.txt'])
     const snapshot = assembleStatus({
       repoRoot: 'R:/', generatedAt: '2026-10-31T00:00:00.000Z',
+      workspaceOverride: false,
       parsed, stagedStats: EMPTY_STATS, unstagedStats: EMPTY_STATS,
     })
     expect(snapshot.untracked).toEqual([])
@@ -216,6 +220,7 @@ describe('parsePorcelainV2（终态解析器）', () => {
   it('submodule：sub 字段非 N 开头 ⇒ submodule true（[清单 61] v1 只展示）', () => {
     const snapshot = assembleStatus({
       repoRoot: 'R:/', generatedAt: '2026-10-31T00:00:00.000Z',
+      workspaceOverride: false,
       parsed: parsePorcelainV2(SUBMODULE_V2),
       stagedStats: EMPTY_STATS, unstagedStats: EMPTY_STATS,
     })
@@ -228,6 +233,7 @@ describe('parsePorcelainV2（终态解析器）', () => {
   it('numstat 合并视图：untracked 无记录 → null；staged 记录回填；MM 双侧记录 worktree 侧为先', () => {
     const mixed = assembleStatus({
       repoRoot: 'R:/', generatedAt: '2026-10-31T00:00:00.000Z',
+      workspaceOverride: false,
       parsed: parsePorcelainV2(MIXED_V2),
       stagedStats: numstatCounts(parseNumstat('0\t0\t\0hello world.txt\0renamed file.txt\0')),
       unstagedStats: numstatCounts(parseNumstat('1\t2\t中文路径.txt\0')),
@@ -238,6 +244,7 @@ describe('parsePorcelainV2（终态解析器）', () => {
 
     const both = assembleStatus({
       repoRoot: 'R:/', generatedAt: '2026-10-31T00:00:00.000Z',
+      workspaceOverride: false,
       parsed: parsePorcelainV2(BOTH_SIDES_V2),
       stagedStats: numstatCounts(parseNumstat('2\t3\tboth.txt\0')),
       unstagedStats: numstatCounts(parseNumstat('10\t20\tboth.txt\0')),

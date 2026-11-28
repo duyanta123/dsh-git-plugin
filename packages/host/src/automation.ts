@@ -107,6 +107,8 @@ export interface AutomationEngineDeps {
 /** 工作区解析的最小结构面（真实现 = WorkspaceResolver；测试可注入窄替身）。 */
 export interface WorkspaceResolverLike {
   resolve(): Promise<{ root: string; source: string }>
+  /** 会话目录解析（0.4.1 Phase 0——auto-commit 的 scope-mismatch 临时核对半；只认 live，失败抛 git/scope-unavailable）。 */
+  workspaceOfSession(sessionId: string): Promise<string>
 }
 
 /** AutomationEngine 的 Config 投影（index.ts 六键；缺席/非法回落默认——构造期定值）。 */
@@ -260,10 +262,29 @@ export class AutomationEngine {
     }
     const { deps } = this
     // workspace 已解析（Config override 或最近顶层会话 cwd）——未解析 ⇒ 跳过 + 登记。
+    let resolvedRoot: string
     try {
-      await deps.workspace.resolve()
+      const resolution = await deps.workspace.resolve()
+      resolvedRoot = resolution.root
     } catch (cause) {
       this.record('auto-commit', false, 'skipped: session workspace unresolved')
+      deps.audit.record('auto-commit', false, errorCodeOf(cause), Date.now() - startedAt, {})
+      return
+    }
+    // 0.4.1 Phase 0 临时核对（计划 v3 §4 条目 5——**0.5.0 随 ScopeResolver 删除**，
+    // §3.6「不再与全局解析比对」）：全局解析目录必须与触发会话目录一致——不一致即
+    // 「写可能落到别家仓库」（例如另一个会话恰是最近 turn/start、抢走了回退源），
+    // fail-closed 跳过 + audit（detail 'scope-mismatch'，code git/scope-required）。
+    // 解析失败（会话已 disposed/目录消失）同样跳过——自动化永不写不确定的仓库。
+    try {
+      const sessionWorkspace = await deps.workspace.workspaceOfSession(sessionId)
+      if (sessionWorkspace !== resolvedRoot) {
+        this.record('auto-commit', false, 'skipped: scope-mismatch (session workspace differs from the resolved workspace)')
+        deps.audit.record('auto-commit', false, 'git/scope-required', Date.now() - startedAt, {})
+        return
+      }
+    } catch (cause) {
+      this.record('auto-commit', false, 'skipped: session workspace unavailable for scope check')
       deps.audit.record('auto-commit', false, errorCodeOf(cause), Date.now() - startedAt, {})
       return
     }

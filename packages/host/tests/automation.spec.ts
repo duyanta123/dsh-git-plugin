@@ -22,6 +22,7 @@ import { execFileSync } from 'node:child_process'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import type { Context } from '@deepseek-ai/cordis'
 import { GitService, REMOTE_METHODS } from '../src/index.ts'
 import { shortBranchToken } from '../src/automation.ts'
 import type { GitSessionEventFace, GitSessionFace } from '../src/workspace.ts'
@@ -68,12 +69,18 @@ function makeService(
     autoBranchPrefix?: string
     autoBranchProtected?: string[]
   } = {},
+  /** 0.4.1 Phase 0：可选精确 sessions face（双仓歧义用例注入；缺省 = 宽松替身）。 */
+  sessionsFace?: unknown,
 ): InstanceType<typeof GitService> {
   // 装配去重：Context+subprocess 面经 support.makeGitService；差异键照旧逐键表达。
+  // 0.4.1 Phase 0：sessions face 缺省替身——夹具会话恒 live 且 cwd = override（现有
+  // 夹具的会话 cwd 与 override 同仓 ⇒ auto-commit 的 scope-mismatch 比对一致，既有
+  // 语义保真）；双仓歧义用例经第三参注入精确 face（get(id) 逐会话映射）。
   return makeGitService(workspaceOverride, {
     commitTimeoutMs: 15_000,
     autoFetchIntervalMs: 0,
     ...automation,
+    provides: [['sessions', sessionsFace ?? { get: (id: string) => ({ id, header: { cwd: workspaceOverride } }) }]],
   }).service
 }
 
@@ -432,6 +439,84 @@ describe('auto-branch [43] — turn/start（per-session 判重）', () => {
     const action = lastAction(service)
     expect(action?.ok).toBe(true)
     expect(action?.detail).toContain('created dsh/task-worker-c-2')
+  })
+})
+
+// ---------- 0.4.1 Phase 0：scope-mismatch 临时核对（计划 v3 §4 条目 5；§7.1） ----------
+// override=''（自动档）：resolve() 回退「最近顶层会话 cwd」；比对 = 触发会话目录。
+// 多工作区下另一会话抢走近期记忆 ⇒ 全局解析 ≠ 触发会话目录 ⇒ fail-closed 跳过。
+// 事件驱动 = 真 ctx.emit（identity.spec.ts:53 先例）：WorkspaceResolver 的 cwd 记忆
+// 与 AutomationEngine.observe 同总线——feed helper 的直喂只到 automation，override=''
+// 时记忆半必须走事件总线。
+
+describe('0.4.1 scope-mismatch — auto-commit 的会话目录比对（0.5.0 随 ScopeResolver 删除）', () => {
+  /** 精确 sessions face：id → 会话夹具（live 表仿真——workspaceOfSession 的比对半）。 */
+  function faceOf(sessions: ReadonlyMap<string, GitSessionFace>): unknown {
+    return { get: (id: string) => sessions.get(id) }
+  }
+
+  /** 双半事件驱动：ctx.emit（记忆 + automation observe）→ settleOf（fire-and-forget 等待）。 */
+  async function feedBus(
+    harness: { ctx: Context; service: InstanceType<typeof GitService> },
+    who: GitSessionFace,
+    event: GitSessionEventFace,
+  ): Promise<void> {
+    ;(harness.ctx as unknown as { emit(name: string, ...args: unknown[]): void }).emit('session/event', who, event)
+    await harness.service.automationOf().settleOf()
+  }
+
+  it('A turn/end + B（不同目录，更近 turn/start）在活跃集 ⇒ 全局解析 ≠ A 目录 ⇒ 跳过 + audit scope-mismatch（零提交）', async () => {
+    const repoA = await seededRepo('dshgit-auto-sm-a-')
+    const repoB = await seededRepo('dshgit-auto-sm-b-')
+    const sessions = new Map<string, GitSessionFace>([
+      ['sess-a', session('sess-a', repoA)],
+      ['sess-b', session('sess-b', repoB)],
+    ])
+    const harness = makeGitService('', {
+      autoCommitMode: 'turn-end',
+      commitTimeoutMs: 15_000,
+      autoFetchIntervalMs: 0,
+      provides: [['sessions', faceOf(sessions)]],
+    })
+    await writeFile(join(repoA, 'mine.txt'), 'mine' + String.fromCharCode(92) + 'n', 'utf8')
+    // B 比 A 更近 turn/start ⇒ resolve() 的「最近会话」回退 = repoB。
+    await feedBus(harness, session('sess-a', repoA), startEvent(1))
+    await feedBus(harness, session('sess-b', repoB), startEvent(1))
+    await feedBus(harness, session('sess-a', repoA), endEvent(1))
+
+    // world 重读：A 零提交（HEAD = seed——add -A 没跑）；lastActions/audit 双路如实。
+    expect(commitCount(repoA)).toBe(1)
+    const action = lastAction(harness.service)
+    expect(action?.ok).toBe(false)
+    expect(action?.detail).toContain('scope-mismatch')
+    const log = await harness.service.auditLog({})
+    expect(log.entries[0]?.op).toBe('auto-commit')
+    expect(log.entries[0]?.ok).toBe(false)
+    expect(log.entries[0]?.code).toBe('git/scope-required')
+    // B 仓库零动作（比对拒绝的是「写别家」——B 自己的 turn/end 不在本次事件面）。
+    expect(commitCount(repoB)).toBe(1)
+  })
+
+  it('只有 A（唯一活跃会话）⇒ 全局解析 = A 目录 ⇒ 比对一致 ⇒ 提交 A（override 空、自动档）', async () => {
+    const repoA = await seededRepo('dshgit-auto-sm-only-')
+    const sessions = new Map<string, GitSessionFace>([['sess-a', session('sess-a', repoA)]])
+    const harness = makeGitService('', {
+      autoCommitMode: 'turn-end',
+      commitTimeoutMs: 15_000,
+      autoFetchIntervalMs: 0,
+      provides: [['sessions', faceOf(sessions)]],
+    })
+    await writeFile(join(repoA, 'only.txt'), 'only' + String.fromCharCode(92) + 'n', 'utf8')
+    await feedBus(harness, session('sess-a', repoA), startEvent(1))
+    await feedBus(harness, session('sess-a', repoA), endEvent(1))
+
+    // world 重读：A HEAD 前进一笔（seed + 自动提交），消息模板插值 + 署名。
+    expect(commitCount(repoA)).toBe(2)
+    expect(headMessage(repoA)).toContain('chore: auto-commit session changes (turn 1)')
+    expect(porcelain(repoA)).toBe('')
+    const action = lastAction(harness.service)
+    expect(action?.ok).toBe(true)
+    expect(action?.detail).toContain('(turn 1)')
   })
 })
 

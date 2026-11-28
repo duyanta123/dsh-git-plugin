@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest'
 import {
   badgeCount, branchCompareEntries, branchDeleteEntries, branchResetEntries, branchSubmenuEntries,
   confirmButtonEnabled, headerMenuItems, headerViewModel,
+  repoBindingView,
 } from '../../src/client/ui-model.ts'
 import type { GitStatusSourceState } from '../../src/client/store/git-status-source.ts'
 import type { GitStatusSnapshot } from 'dsh-gitkit/types'
@@ -37,6 +38,7 @@ function mkSnapshot(overrides: Partial<GitStatusSnapshot> = {}): GitStatusSnapsh
       ahead: 0, behind: 0, detached: false, unborn: false,
     },
     staged: [], unstaged: [], untracked: [], conflicted: [], clean: true,
+    workspaceOverride: false,
     ...overrides,
   }
 }
@@ -297,5 +299,40 @@ describe('confirmButtonEnabled — C5 danger 确认闸', () => {
     expect(confirmButtonEnabled('normal', true)).toBe(true)
     expect(confirmButtonEnabled('danger', false)).toBe(false)
     expect(confirmButtonEnabled('danger', true)).toBe(true)
+  })
+})
+
+describe('repoBindingView — 0.4.1 仓库绑定视图（计划 v3 §3.8/D6）', () => {
+  const initial: GitStatusSourceState = {
+    repo: { available: false, root: null, checking: true },
+    status: null,
+    statusError: null,
+    revision: 0,
+    streaming: false,
+  }
+
+  it('status 未就绪 ⇒ repoRoot null（整条缺席——消费方不渲染绑定条）', () => {
+    const view = repoBindingView(initial, 'sess-abcdef12')
+    expect(view.repoRoot).toBeNull()
+    expect(view.repoRootShort).toBe('')
+    expect(view.sessionToken).toBe('sess-abc')
+    expect(view.fixed).toBe(false)
+  })
+
+  it('status 就绪 ⇒ repoRoot 透传 + 会话短码（id 前 8 位）+ workspaceOverride 钉死态', () => {
+    const view = repoBindingView({ ...initial, status: mkSnapshot({ repoRoot: 'D:/repo', workspaceOverride: true }) }, 'sess-abcdef12')
+    expect(view.repoRoot).toBe('D:/repo')
+    expect(view.repoRootShort).toBe('D:/repo')
+    expect(view.sessionToken).toBe('sess-abc')
+    expect(view.fixed).toBe(true)
+  })
+
+  it('长路径保尾截断（… + 尾部——路径尾段信息量最大；REPO_BINDING_PATH_MAX 封顶）', () => {
+    const longRoot = 'D:/' + 'deep/'.repeat(20) + 'repo-tail'
+    const view = repoBindingView({ ...initial, status: mkSnapshot({ repoRoot: longRoot }) }, 'sess-abcdef12')
+    expect(view.repoRootShort.startsWith('…')).toBe(true)
+    expect(view.repoRootShort.endsWith('repo-tail')).toBe(true)
+    expect(view.repoRootShort.length).toBeLessThanOrEqual(57) // … + 56
+    expect(view.fixed).toBe(false)
   })
 })
