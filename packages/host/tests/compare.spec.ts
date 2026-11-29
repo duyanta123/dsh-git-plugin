@@ -157,7 +157,7 @@ describe('compareBranches — 对称差（[清单 36]）', () => {
     commitFile(repo, 'g.txt', '1\n', 'feature 1')
     git(repo, 'checkout', '-q', 'main')
     const service = makeService(repo)
-    const viaService = await service.compareBranches({ base: 'main', compare: 'feature' })
+    const viaService = await service.compareBranches(scopeOf(repo), { base: 'main', compare: 'feature' })
     expect(viaService.aheadCount).toBe(1)
     expect(viaService.behindCount).toBe(0)
     expect(viaService.ahead[0]!.subject).toBe('feature 1')

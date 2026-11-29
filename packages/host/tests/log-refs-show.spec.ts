@@ -205,7 +205,7 @@ describe('log — 分页与钳制（已知 DAG）', () => {
   it('@Remote log 接线（GitService）与引擎一致', async () => {
     const harness = await knownDag()
     const service = makeService(harness.repo)
-    const viaService: LogPage = await service.log({ limit: 3, skip: 0 })
+    const viaService: LogPage = await service.log(scopeOf(harness.repo), { limit: 3, skip: 0 })
     const viaEngine = await harness.engine.log(scopeOf(harness.repo), { limit: 3, skip: 0 })
     expect(viaService.commits.map((row) => row.oid)).toEqual(viaEngine.commits.map((row) => row.oid))
     expect(viaService.hasMore).toBe(true)
@@ -398,10 +398,10 @@ describe('getCommitDetail — 元数据/文件清单/refs 过滤', () => {
   it('@Remote getCommitDetail / refs 接线（GitService）', async () => {
     const harness = await knownDag()
     const service = makeService(harness.repo)
-    const detail = await service.getCommitDetail({ oid: harness.oids.oct, path: null })
+    const detail = await service.getCommitDetail(scopeOf(harness.repo), { oid: harness.oids.oct, path: null })
     expect(detail.commit.oid).toBe(harness.oids.oct)
     expect(detail.refs.map((ref) => ref.fullName)).toContain('refs/tags/v1')
-    const refs = await service.refs()
+    const refs = await service.refs(scopeOf(harness.repo))
     expect(refs.head.kind).toBe('branch')
     expect(refs.head.oid).toBe(harness.oids.oct)
   })

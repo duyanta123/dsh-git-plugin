@@ -56,12 +56,14 @@ export async function scratchRepo(
 
 /**
  * 引擎级测试的 scope 夹具（0.5.0 提交序列 2——计划 §3.3 引擎公有方法 scope 首参）：
- * sessionId 'test'（序列内无消费面）、workspaceRoot = 夹具仓库、source 标
- * 'header-cwd'（直接给目录的测试通道，非解析产物——ScopeResolver 的行为面归
- * workspace.spec 的表驱动用例管）。
+ * sessionId 'test'（直连调用面无 lookup 解析——消费面只有分片键/缓存键）、
+ * workspaceRoot = 夹具仓库、source 标 'header-cwd'（直接给目录的测试通道，非解析
+ * 产物——ScopeResolver 的行为面归 workspace.spec 的表驱动用例管）。
+ * 0.5.0 提交序列 5：source 可选覆盖（identity 的 workspaceSource 投影断言需要
+ * 'workspace-override' 夹具——service 直连把 scope 原样进引擎，来源即调用方给的值）。
  */
-export function scopeOf(workspaceRoot: string): GitRepoScope {
-  return { sessionId: 'test', workspaceRoot, source: 'header-cwd', delegated: false }
+export function scopeOf(workspaceRoot: string, source: GitRepoScope['source'] = 'header-cwd'): GitRepoScope {
+  return { sessionId: 'test', workspaceRoot, source, delegated: false }
 }
 
 /**

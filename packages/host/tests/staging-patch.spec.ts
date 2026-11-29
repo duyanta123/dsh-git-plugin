@@ -106,7 +106,7 @@ describe('stagePatch — hunk 级两态（[清单 10]，D7=B）', () => {
 
   it('两 hunk patch 只 stage 第一个 → world 重读：index 只含选中 hunk，worktree 保留另一个', async () => {
     const { repo, service, hunk1 } = await makeTwoHunkWorld('two-hunk')
-    const result = await service.stagePatch({ path: 'big.txt', patch: hunk1 })
+    const result = await service.stagePatch(scopeOf(repo), { path: 'big.txt', patch: hunk1 })
     expect(result.staged).toBe(1) // 单 hunk patch ⇒ staged = 1（hunk 计数语义）
     // world 重读 index：staged 侧只有 HUNK1，绝无 HUNK2。
     const staged = worldStagedDiff(repo, 'big.txt')
@@ -122,7 +122,7 @@ describe('stagePatch — hunk 级两态（[清单 10]，D7=B）', () => {
     const base = await commitFile(repo, 'u.txt', 'u1\nu2\nu3\nu4\n', 'seed u')
     // worktree 改动 → 文件级 stage（v1 面）→ staged diff 即 u2→V2。
     await writeFile(join(repo, 'u.txt'), 'u1\nV2\nu3\nu4\n', 'utf8')
-    await service.stage(['u.txt'])
+    await service.stage(scopeOf(repo), ['u.txt'])
     expect(worldStagedPaths(repo)).toEqual(['u.txt'])
     // staged 侧同构勾选：对 staged diff 的选中片做反向应用。
     const stagedPatch = [
@@ -137,7 +137,7 @@ describe('stagePatch — hunk 级两态（[清单 10]，D7=B）', () => {
       ' u4',
       '',
     ].join('\n')
-    const result = await service.stagePatch({ path: 'u.txt', patch: stagedPatch, direction: 'unstage' })
+    const result = await service.stagePatch(scopeOf(repo), { path: 'u.txt', patch: stagedPatch, direction: 'unstage' })
     expect(result.staged).toBe(1)
     // world 重读：index 恢复 HEAD（该文件不再在 staged 视图）；worktree 改动仍在。
     expect(worldStagedPaths(repo)).toEqual([])
@@ -163,7 +163,7 @@ describe('stagePatch — hunk 级两态（[清单 10]，D7=B）', () => {
       ' r5',
       '',
     ].join('\n')
-    const result = await service.stagePatch({ path: 'recount.txt', patch: drifting })
+    const result = await service.stagePatch(scopeOf(repo), { path: 'recount.txt', patch: drifting })
     expect(result.staged).toBe(1)
     // world 重读 index blob：R2 已进 index、r2 消失。
     expect(worldIndexBlob(repo, 'recount.txt')).toBe('r1\nR2\nr3\nr4\nr5\n')
@@ -184,7 +184,7 @@ describe('stagePatch — hunk 级两态（[清单 10]，D7=B）', () => {
       ' nope3',
       '',
     ].join('\n')
-    const rejection = await rejectionOf(() => service.stagePatch({ path: 'm.txt', patch: bogus }))
+    const rejection = await rejectionOf(() => service.stagePatch(scopeOf(repo), { path: 'm.txt', patch: bogus }))
     expect(rejection.code).toBe('git/stage-patch-failed')
     expect(rejection.details.path).toBe('m.txt')
     expect(typeof rejection.details.stderr).toBe('string')
@@ -196,12 +196,12 @@ describe('stagePatch — hunk 级两态（[清单 10]，D7=B）', () => {
   it('空 path / 空 patch ⇒ bad-request invalid-options（零命令）', async () => {
     const { repo, service } = await makeWorld('empty')
     await commitFile(repo, 'e.txt', 'e\n', 'seed e')
-    const noPath = await rejectionOf(() => service.stagePatch({ path: '', patch: 'diff --git a/e.txt b/e.txt\n' }))
+    const noPath = await rejectionOf(() => service.stagePatch(scopeOf(repo), { path: '', patch: 'diff --git a/e.txt b/e.txt\n' }))
     expect(noPath.code).toBe('git/bad-request')
     expect(noPath.details.reason).toBe('invalid-options')
-    const noPatch = await rejectionOf(() => service.stagePatch({ path: 'e.txt', patch: '  ' }))
+    const noPatch = await rejectionOf(() => service.stagePatch(scopeOf(repo), { path: 'e.txt', patch: '  ' }))
     expect(noPatch.code).toBe('git/bad-request')
-    const badDirection = await rejectionOf(() => service.stagePatch({ path: 'e.txt', patch: 'x\n', direction: 'sideways' as never }))
+    const badDirection = await rejectionOf(() => service.stagePatch(scopeOf(repo), { path: 'e.txt', patch: 'x\n', direction: 'sideways' as never }))
     expect(badDirection.code).toBe('git/bad-request')
     expect(worldStagedPaths(repo)).toEqual([])
   })
@@ -219,7 +219,7 @@ describe('stagePatch — 二进制与模式变更 hunk 拒绝（零命令）', (
       'Ycm`^F%D^M#ovS?0DDq7',
       '',
     ].join('\n')
-    const rejection = await rejectionOf(() => service.stagePatch({ path: 'b.bin', patch: binaryPatch }))
+    const rejection = await rejectionOf(() => service.stagePatch(scopeOf(repo), { path: 'b.bin', patch: binaryPatch }))
     expect(rejection.code).toBe('git/stage-patch-failed')
     expect(String(rejection.details.stderr)).toContain('binary')
     expect(worldStagedPaths(repo)).toEqual([])
@@ -239,7 +239,7 @@ describe('stagePatch — 二进制与模式变更 hunk 拒绝（零命令）', (
       '+echo changed',
       '',
     ].join('\n')
-    const rejection = await rejectionOf(() => service.stagePatch({ path: 's.sh', patch: modePatch }))
+    const rejection = await rejectionOf(() => service.stagePatch(scopeOf(repo), { path: 's.sh', patch: modePatch }))
     expect(rejection.code).toBe('git/stage-patch-failed')
     expect(String(rejection.details.stderr)).toContain('mode')
     expect(worldStagedPaths(repo)).toEqual([])
@@ -253,7 +253,7 @@ describe('stagePatch — 二进制与模式变更 hunk 拒绝（零命令）', (
       '+fresh content',
       '',
     ].join('\n')
-    const added = await service.stagePatch({ path: 'new.txt', patch: addPatch })
+    const added = await service.stagePatch(scopeOf(repo), { path: 'new.txt', patch: addPatch })
     expect(added.staged).toBe(1)
     expect(worldStagedPaths(repo)).toEqual(['new.txt'])
   })
@@ -275,7 +275,7 @@ describe('stagePatch — CRLF 与中文路径夹具（方案 §5.10 必测）', 
       ' c3',
       '',
     ].join('\r\n')
-    const result = await service.stagePatch({ path: 'crlf.txt', patch: crlfPatch })
+    const result = await service.stagePatch(scopeOf(repo), { path: 'crlf.txt', patch: crlfPatch })
     expect(result.staged).toBe(1)
     // world 重读 index blob：字节级 CRLF 保留（autocrlf=false 不归一）。
     expect(worldIndexBlob(repo, 'crlf.txt')).toBe('c1\r\nC2\r\nc3\r\n')
@@ -298,7 +298,7 @@ describe('stagePatch — CRLF 与中文路径夹具（方案 §5.10 必测）', 
       ' d3',
       '',
     ].join('\n')
-    const outcome = await service.stagePatch({ path: 'drift.txt', patch: lfPatch }).then(
+    const outcome = await service.stagePatch(scopeOf(repo), { path: 'drift.txt', patch: lfPatch }).then(
       (value) => ({ ok: true as const, value }),
       (cause: unknown) => ({ ok: false as const, cause }),
     )
@@ -328,7 +328,7 @@ describe('stagePatch — CRLF 与中文路径夹具（方案 §5.10 必测）', 
       '+改过的第二行',
       '',
     ].join('\n')
-    const result = await service.stagePatch({ path: 'docs/中文 说明.md', patch: zhPatch })
+    const result = await service.stagePatch(scopeOf(repo), { path: 'docs/中文 说明.md', patch: zhPatch })
     expect(result.staged).toBe(1)
     expect(worldStagedPaths(repo)).toEqual(['docs/中文 说明.md'])
     expect(worldIndexBlob(repo, 'docs/中文 说明.md')).toBe('第一行\n改过的第二行\n')

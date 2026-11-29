@@ -81,12 +81,21 @@ export interface GitStreamHandle<Out, In> extends AsyncIterable<Out> {
   dispose(): void
 }
 
-/** 挂载后的 `git` 命名空间方法面（与生成命名空间签名同构；结构化窄化用）。 */
+/**
+ * 挂载后的 `git` 命名空间方法面（与生成命名空间签名同构；结构化窄化用）。
+ *
+ * **c5 中间态登记**（0.5.0 提交序列 5；0.5.0-commit-7 修）：host 侧 50 个 scope
+ * 首参方法的 wire 面已带 `gitRepoScopeId`（lookup 参数），本 face 与调用点仍是
+ * 旧参数形状——bundle 由新描述符重生成后这些方法的运行时调用全部
+ * `gateway/arguments-invalid`，属预期中间态（计划 §3.2 spike 登记 ③ 同款）。
+ * identity/diff 的次参改名（identityScope/diffScope）随 wire 同步落笔——参数名
+ * 是描述符面，改名避免 `diff(scope, scope, …)` 双 scope 词汇碰撞。
+ */
 interface GitNamespaceFace {
   ping(signal?: AbortSignal): Promise<RemoteResult<GitPingResult>>
-  identity(scope?: GitIdentityScope, signal?: AbortSignal): Promise<RemoteResult<GitIdentityResult>>
+  identity(identityScope?: GitIdentityScope, signal?: AbortSignal): Promise<RemoteResult<GitIdentityResult>>
   status(signal?: AbortSignal): Promise<RemoteResult<GitStatusSnapshot>>
-  diff(scope: DiffScope, path: string | null, signal?: AbortSignal): Promise<RemoteResult<DiffResult>>
+  diff(diffScope: DiffScope, path: string | null, signal?: AbortSignal): Promise<RemoteResult<DiffResult>>
   followStatus(signal?: AbortSignal): GitStreamHandle<GitStatusFrame, GitFollowCommand>
   /** 写操作切片（host ⑤ mutations 模块已上线；discard 形状 = 三重守卫入参）。 */
   stage(paths: string[], signal?: AbortSignal): Promise<RemoteResult<StageResult>>

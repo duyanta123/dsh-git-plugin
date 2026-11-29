@@ -177,7 +177,7 @@ describe('conflictList — fresh 扫描与七码形状（[13]）', () => {
       const { repo, service } = await makeWorld(`shape-${code}`)
       await commitFile(repo, 'seed.txt', 'seed\n', 'seed')
       await craftUnmerged(repo, 'f.txt', spec)
-      const result = await service.conflictList()
+      const result = await service.conflictList(scopeOf(repo))
       expect(result.conflicts).toHaveLength(1)
       const entry = result.conflicts[0]!
       expect(entry.path).toBe('f.txt')
@@ -200,7 +200,7 @@ describe('conflictList — fresh 扫描与七码形状（[13]）', () => {
   it('无冲突仓库 ⇒ conflicts 空、operation=null（不抛错）', async () => {
     const { repo, service } = await makeWorld('clean')
     await commitFile(repo, 'a.txt', 'a\n', 'seed')
-    const result = await service.conflictList()
+    const result = await service.conflictList(scopeOf(repo))
     expect(result).toEqual({ conflicts: [], operation: null, abortable: false })
     expect(worldClean(repo)).toBe(true)
   })
@@ -220,11 +220,11 @@ describe('conflictList — operation 探测四态（[13] §3.3）', () => {
 
   it('cherry-pick 冲突 ⇒ operation=cherry-pick、abortable=true', async () => {
     const { repo, service, sideOid, mainOid } = await makeConflictBase('op-cp')
-    await service.cherryPick({ oid: sideOid, acknowledged: true, baseRevision: mainOid }).then(
+    await service.cherryPick(scopeOf(repo), { oid: sideOid, acknowledged: true, baseRevision: mainOid }).then(
       () => { throw new Error('expected conflict') },
       (cause: unknown) => { expect(remoteErrorOf(cause)?.code).toBe('git/merge-conflict') },
     )
-    const result = await service.conflictList()
+    const result = await service.conflictList(scopeOf(repo))
     expect(result.operation).toBe('cherry-pick')
     expect(result.abortable).toBe(true)
     expect(result.conflicts.map((entry) => entry.code)).toEqual(['UU'])
@@ -234,9 +234,9 @@ describe('conflictList — operation 探测四态（[13] §3.3）', () => {
   it('revert 冲突 ⇒ operation=revert、abortable=true', async () => {
     const { repo, service, mainOid } = await makeConflictBase('op-revert')
     const sideOid = execFileSync('git', ['rev-parse', 'side'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
-    const rejected = await rejectionOf(() => service.revert({ oid: sideOid, acknowledged: true, baseRevision: mainOid }))
+    const rejected = await rejectionOf(() => service.revert(scopeOf(repo), { oid: sideOid, acknowledged: true, baseRevision: mainOid }))
     expect(rejected.code).toBe('git/merge-conflict')
-    const result = await service.conflictList()
+    const result = await service.conflictList(scopeOf(repo))
     expect(result.operation).toBe('revert')
     expect(result.abortable).toBe(true)
     expect(pseudoHeadExists(repo, 'REVERT_HEAD')).toBe(true)
@@ -247,7 +247,7 @@ describe('conflictList — operation 探测四态（[13] §3.3）', () => {
     const merge = gitLoose(repo, 'merge', 'side', '-m', 'merge')
     expect(merge.status).toBe(1)
     expect(worldUnmerged(repo)).toEqual(['f.txt'])
-    const result = await service.conflictList()
+    const result = await service.conflictList(scopeOf(repo))
     expect(result.operation).toBe('merge')
     expect(result.abortable).toBe(true)
     expect(pseudoHeadExists(repo, 'MERGE_HEAD')).toBe(true)
@@ -260,7 +260,7 @@ describe('conflictList — operation 探测四态（[13] §3.3）', () => {
     const rebase = gitLoose(repo, 'rebase', 'main')
     expect(rebase.status).toBe(1)
     expect(worldUnmerged(repo)).toEqual(['f.txt'])
-    const result = await service.conflictList()
+    const result = await service.conflictList(scopeOf(repo))
     expect(result.operation).toBe('rebase')
     expect(result.abortable).toBe(true)
     expect(gitDirState(repo, 'rebase-merge') || gitDirState(repo, 'rebase-apply')).toBe(true)
@@ -274,10 +274,10 @@ describe('conflictResolve — 七码×两向矩阵逐格 world 重读（[13] §3
         const { repo, service } = await makeWorld(`matrix-${code}-${resolution}`)
         await commitFile(repo, 'seed.txt', 'seed\n', 'seed')
         await craftUnmerged(repo, 'f.txt', spec)
-        const before = await service.conflictList()
+        const before = await service.conflictList(scopeOf(repo))
         expect(before.conflicts[0]?.code).toBe(code)
 
-        const result = await service.conflictResolve({ choices: [{ path: 'f.txt', resolution }] })
+        const result = await service.conflictResolve(scopeOf(repo), { choices: [{ path: 'f.txt', resolution }] })
         expect(result.resolved).toEqual(['f.txt'])
 
         // world 重读 1：unmerged 清空。
@@ -304,9 +304,9 @@ describe('conflictResolve — 七码×两向矩阵逐格 world 重读（[13] §3
     for (const [code, spec] of Object.entries(CODE_STAGE_SPECS)) {
       await craftUnmerged(repo, `${code}.txt`, spec)
     }
-    const before = await service.conflictList()
+    const before = await service.conflictList(scopeOf(repo))
     expect(before.conflicts).toHaveLength(7)
-    const result = await service.conflictResolve({
+    const result = await service.conflictResolve(scopeOf(repo), {
       choices: Object.keys(CODE_STAGE_SPECS).map((code) => ({ path: `${code}.txt`, resolution: 'ours' as const })),
     })
     expect(result.resolved).toEqual(Object.keys(CODE_STAGE_SPECS).map((code) => `${code}.txt`))
@@ -326,7 +326,7 @@ describe('conflictResolve — 七码×两向矩阵逐格 world 重读（[13] §3
     await writeFile(join(repo, '.gitattributes'), 'g.txt filter=failing\n', 'utf8')
     git(repo, 'config', 'filter.failing.clean', 'exit 1')
     git(repo, 'config', 'filter.failing.required', 'true')
-    const rejection = await rejectionOf(() => service.conflictResolve({
+    const rejection = await rejectionOf(() => service.conflictResolve(scopeOf(repo), {
       choices: [
         { path: 'a.txt', resolution: 'theirs' },
         { path: 'g.txt', resolution: 'theirs' },
@@ -354,7 +354,7 @@ describe('conflictResolve — 七码×两向矩阵逐格 world 重读（[13] §3
     await writeFile(join(repo, '.gitattributes'), 'g.txt filter=failing\n', 'utf8')
     git(repo, 'config', 'filter.failing.clean', 'exit 1')
     git(repo, 'config', 'filter.failing.required', 'true')
-    const rejection = await rejectionOf(() => service.conflictMarkResolved({ paths: ['a.txt', 'g.txt'] }))
+    const rejection = await rejectionOf(() => service.conflictMarkResolved(scopeOf(repo), { paths: ['a.txt', 'g.txt'] }))
     expect(rejection.code).toBe('git/git-error')
     expect(rejection.details.resolved).toEqual(['a.txt'])
     // world 重读（index 真相 + fs 直读——理由同上）：a.txt stage-0、g.txt 仍 unmerged。
@@ -367,7 +367,7 @@ describe('conflictResolve — 七码×两向矩阵逐格 world 重读（[13] §3
     const { repo, service } = await makeWorld('neg-resolve')
     const seed = await commitFile(repo, 'clean.txt', 'clean\n', 'seed')
     await craftUnmerged(repo, 'f.txt', CODE_STAGE_SPECS.UU!)
-    const rejection = await rejectionOf(() => service.conflictResolve({ choices: [{ path: 'clean.txt', resolution: 'ours' }] }))
+    const rejection = await rejectionOf(() => service.conflictResolve(scopeOf(repo), { choices: [{ path: 'clean.txt', resolution: 'ours' }] }))
     expect(rejection.code).toBe('git/bad-request')
     expect(rejection.details.reason).toBe('path-not-conflicted')
     expect(rejection.details.paths).toEqual(['clean.txt'])
@@ -380,7 +380,7 @@ describe('conflictResolve — 七码×两向矩阵逐格 world 重读（[13] §3
   it('choices 空 ⇒ git/no-paths（mutations empty-array 纪律同款）', async () => {
     const { repo, service } = await makeWorld('empty-resolve')
     await commitFile(repo, 'a.txt', 'a\n', 'seed')
-    const rejection = await rejectionOf(() => service.conflictResolve({ choices: [] }))
+    const rejection = await rejectionOf(() => service.conflictResolve(scopeOf(repo), { choices: [] }))
     expect(rejection.code).toBe('git/no-paths')
     expect(rejection.details.op).toBe('conflictResolve')
     expect(worldClean(repo)).toBe(true)
@@ -393,7 +393,7 @@ describe('conflictMarkResolved — 手动标记（含删除侧 rm 路径）（[1
     await commitFile(repo, 'seed.txt', 'seed\n', 'seed')
     await craftUnmerged(repo, 'f.txt', CODE_STAGE_SPECS.UU!)
     await writeFile(join(repo, 'f.txt'), 'manually merged\n', 'utf8')
-    const result = await service.conflictMarkResolved({ paths: ['f.txt'] })
+    const result = await service.conflictMarkResolved(scopeOf(repo), { paths: ['f.txt'] })
     expect(result.resolved).toEqual(['f.txt'])
     expect(worldUnmerged(repo)).toEqual([])
     const stages = worldIndexStages(repo, 'f.txt')
@@ -416,7 +416,7 @@ describe('conflictMarkResolved — 手动标记（含删除侧 rm 路径）（[1
     await craftUnmerged(repo, 'ud.txt', CODE_STAGE_SPECS.UD!)
     const rmTarget = join(repo, 'ud.txt')
     await unlink(rmTarget)
-    const result = await service.conflictMarkResolved({ paths: ['dd.txt', 'ud.txt'] })
+    const result = await service.conflictMarkResolved(scopeOf(repo), { paths: ['dd.txt', 'ud.txt'] })
     expect(result.resolved).toEqual(['dd.txt', 'ud.txt'])
     expect(worldUnmerged(repo)).toEqual([])
     expect(worldIndexStages(repo, 'dd.txt')).toEqual([])
@@ -428,7 +428,7 @@ describe('conflictMarkResolved — 手动标记（含删除侧 rm 路径）（[1
     const { repo, service } = await makeWorld('neg-mark')
     await commitFile(repo, 'clean.txt', 'clean\n', 'seed')
     await craftUnmerged(repo, 'f.txt', CODE_STAGE_SPECS.UU!)
-    const rejection = await rejectionOf(() => service.conflictMarkResolved({ paths: ['clean.txt'] }))
+    const rejection = await rejectionOf(() => service.conflictMarkResolved(scopeOf(repo), { paths: ['clean.txt'] }))
     expect(rejection.code).toBe('git/bad-request')
     expect(rejection.details.reason).toBe('path-not-conflicted')
     expect(worldUnmerged(repo)).toEqual(['f.txt'])
@@ -442,7 +442,7 @@ describe('operationContinue — 守卫与 cherry-pick 双提交链全链（[13] 
     await commitFile(repo, 'seed.txt', 'seed\n', 'seed')
     await craftUnmerged(repo, 'f.txt', CODE_STAGE_SPECS.UU!)
     const head = worldHead(repo)
-    const rejection = await rejectionOf(() => service.operationContinue())
+    const rejection = await rejectionOf(() => service.operationContinue(scopeOf(repo)))
     expect(rejection.code).toBe('git/bad-request')
     expect(rejection.details.reason).toBe('conflicts-remaining')
     expect(rejection.details.paths).toEqual(['f.txt'])
@@ -454,7 +454,7 @@ describe('operationContinue — 守卫与 cherry-pick 双提交链全链（[13] 
   it('无中间态且无冲突 ⇒ bad-request invalid-options', async () => {
     const { repo, service } = await makeWorld('guard-none')
     await commitFile(repo, 'a.txt', 'a\n', 'seed')
-    const rejection = await rejectionOf(() => service.operationContinue())
+    const rejection = await rejectionOf(() => service.operationContinue(scopeOf(repo)))
     expect(rejection.code).toBe('git/bad-request')
     expect(rejection.details.reason).toBe('invalid-options')
     expect(worldClean(repo)).toBe(true)
@@ -482,22 +482,22 @@ describe('operationContinue — 守卫与 cherry-pick 双提交链全链（[13] 
     expect(pseudoHeadExists(repo, 'CHERRY_PICK_HEAD')).toBe(true)
 
     // 第一冲突：conflictList 探到 cherry-pick + UU。
-    const listed = await service.conflictList()
+    const listed = await service.conflictList(scopeOf(repo))
     expect(listed.operation).toBe('cherry-pick')
     expect(listed.conflicts.map((entry) => [entry.path, entry.code])).toEqual([['f.txt', 'UU']])
 
     // 守卫：冲突未解 ⇒ conflicts-remaining。
-    const guard = await rejectionOf(() => service.operationContinue())
+    const guard = await rejectionOf(() => service.operationContinue(scopeOf(repo)))
     expect(guard.details.reason).toBe('conflicts-remaining')
 
     // resolve（theirs = 'side f'——ours 会把这笔 pick 变成空提交，git 会拒绝 continue）。
-    const resolved1 = await service.conflictResolve({ choices: [{ path: 'f.txt', resolution: 'theirs' }] })
+    const resolved1 = await service.conflictResolve(scopeOf(repo), { choices: [{ path: 'f.txt', resolution: 'theirs' }] })
     expect(resolved1.resolved).toEqual(['f.txt'])
     expect(worldUnmerged(repo)).toEqual([])
     expect(await readFile(join(repo, 'f.txt'), 'utf8')).toBe('side f\n')
 
     // continue #1：S1 落一笔提交，序役推进到 S2 ⇒ 第二冲突 {done:false, conflicted}。
-    const first = await service.operationContinue()
+    const first = await service.operationContinue(scopeOf(repo))
     expect(first).toEqual({ op: 'cherry-pick', done: false, conflicted: ['g.txt'] })
     // world：HEAD 已推进一笔（S1 的 message），CHERRY_PICK_HEAD 仍在（S2 待处理）。
     expect(worldHead(repo)).not.toBe(mainOid)
@@ -506,9 +506,9 @@ describe('operationContinue — 守卫与 cherry-pick 双提交链全链（[13] 
     expect(worldUnmerged(repo)).toEqual(['g.txt'])
 
     // 第二冲突解决 + continue #2：done:true、序役清空。
-    const resolved2 = await service.conflictResolve({ choices: [{ path: 'g.txt', resolution: 'theirs' }] })
+    const resolved2 = await service.conflictResolve(scopeOf(repo), { choices: [{ path: 'g.txt', resolution: 'theirs' }] })
     expect(resolved2.resolved).toEqual(['g.txt'])
-    const second = await service.operationContinue()
+    const second = await service.operationContinue(scopeOf(repo))
     expect(second).toEqual({ op: 'cherry-pick', done: true, conflicted: [] })
     // world：HEAD 前进第二笔（S2 的 message）、序役伪引用清空、工作区干净、内容符合所向。
     expect(git(repo, 'log', '-1', '--format=%s').trim()).toBe('side two')
@@ -538,11 +538,11 @@ describe('operationContinue — 守卫与 cherry-pick 双提交链全链（[13] 
     const topicOid = await commitFile(repo, 'f.txt', 'topic line\n', 'topic edit')
     git(repo, 'checkout', '-q', 'main')
     const mainOid = await commitFile(repo, 'f.txt', 'main line\n', 'main edit')
-    const rejected = await rejectionOf(() => service.revert({ oid: topicOid, acknowledged: true, baseRevision: mainOid }))
+    const rejected = await rejectionOf(() => service.revert(scopeOf(repo), { oid: topicOid, acknowledged: true, baseRevision: mainOid }))
     expect(rejected.code).toBe('git/merge-conflict')
-    const resolved = await service.conflictResolve({ choices: [{ path: 'f.txt', resolution: 'theirs' }] })
+    const resolved = await service.conflictResolve(scopeOf(repo), { choices: [{ path: 'f.txt', resolution: 'theirs' }] })
     expect(resolved.resolved).toEqual(['f.txt'])
-    const continued = await service.operationContinue()
+    const continued = await service.operationContinue(scopeOf(repo))
     expect(continued).toEqual({ op: 'revert', done: true, conflicted: [] })
     // world：revert 提交落地（theirs 决议 = topic 提交的父版本 'base line'——逆向应用
     // 的真实结果）、REVERT_HEAD 清空、干净。
@@ -564,7 +564,7 @@ describe('abortOperation 扩展 — merge/rebase 中间态（[13] §3.3）', () 
     expect(worldUnmerged(repo)).toEqual(['a.txt'])
     expect(pseudoHeadExists(repo, 'MERGE_HEAD')).toBe(true)
 
-    const aborted = await service.abortOperation()
+    const aborted = await service.abortOperation(scopeOf(repo))
     expect(aborted).toEqual({ aborted: 'merge' })
     // world：HEAD 回原位、MERGE_HEAD 清除、工作区干净、a.txt 复原为 main 版本。
     expect(worldHead(repo)).toBe(mainOid)
@@ -573,7 +573,7 @@ describe('abortOperation 扩展 — merge/rebase 中间态（[13] §3.3）', () 
     expect(worldClean(repo)).toBe(true)
     expect(await readFile(join(repo, 'a.txt'), 'utf8')).toBe('main line\n')
     // 幂等：无中间态 ⇒ 空成功（零命令）。
-    const idempotent = await service.abortOperation()
+    const idempotent = await service.abortOperation(scopeOf(repo))
     expect(idempotent).toEqual({ aborted: null })
   })
 
@@ -583,10 +583,10 @@ describe('abortOperation 扩展 — merge/rebase 中间态（[13] §3.3）', () 
     const rebase = gitLoose(repo, 'rebase', 'main')
     expect(rebase.status).toBe(1)
     expect(worldUnmerged(repo)).toEqual(['a.txt'])
-    const listed = await service.conflictList()
+    const listed = await service.conflictList(scopeOf(repo))
     expect(listed.operation).toBe('rebase')
 
-    const aborted = await service.abortOperation()
+    const aborted = await service.abortOperation(scopeOf(repo))
     expect(aborted).toEqual({ aborted: 'rebase' })
     // world：回 side 原提交、rebase 目录清除、干净。
     expect(worldHead(repo)).toBe(sideOid)

@@ -100,7 +100,7 @@ describe('reset — 三档 world 重读（[清单 37]）', () => {
     const { repo, service } = await makeWorld('soft')
     const c0 = await commitFile(repo, 'a.txt', 'a\n', 'seed a')
     const c1 = await commitFile(repo, 'b.txt', 'b\n', 'add b')
-    const result = await service.reset({ kind: 'soft', target: 'HEAD~1', acknowledged: true, baseRevision: c1 })
+    const result = await service.reset(scopeOf(repo), { kind: 'soft', target: 'HEAD~1', acknowledged: true, baseRevision: c1 })
     expect(result).toEqual({ op: 'reset', oldOid: c1, newOid: c0 })
     // world：HEAD 回到 c0；b.txt 的改动在暂存区。
     expect(worldHead(repo)).toBe(c0)
@@ -112,9 +112,9 @@ describe('reset — 三档 world 重读（[清单 37]）', () => {
     const { repo, service } = await makeWorld('mixed')
     await commitFile(repo, 'a.txt', 'a\n', 'seed a')
     const c1 = await commitFile(repo, 'b.txt', 'b\n', 'add b')
-    await service.reset({ kind: 'soft', target: 'HEAD~1', acknowledged: true, baseRevision: c1 })
+    await service.reset(scopeOf(repo), { kind: 'soft', target: 'HEAD~1', acknowledged: true, baseRevision: c1 })
     // 此刻 staged=[b.txt]，HEAD=c0。mixed target=null（= HEAD）只重置 index。
-    const result = await service.reset({ kind: 'mixed', target: null, acknowledged: true, baseRevision: worldHead(repo) })
+    const result = await service.reset(scopeOf(repo), { kind: 'mixed', target: null, acknowledged: true, baseRevision: worldHead(repo) })
     expect(result.op).toBe('reset')
     expect(result.oldOid).toBe(result.newOid)
     expect(worldStaged(repo)).toEqual([])
@@ -131,7 +131,7 @@ describe('reset — 三档 world 重读（[清单 37]）', () => {
     const c1 = await commitFile(repo, 'b.txt', 'b\n', 'add b')
     await writeFile(join(repo, 'a.txt'), 'dirty\n', 'utf8')
     await writeFile(join(repo, 'untracked.txt'), 'untracked\n', 'utf8')
-    const result = await service.reset({ kind: 'hard', target: null, acknowledged: true, baseRevision: c1 })
+    const result = await service.reset(scopeOf(repo), { kind: 'hard', target: null, acknowledged: true, baseRevision: c1 })
     expect(result.op).toBe('reset')
     expect(result.oldOid).toBe(c1)
     expect(result.newOid).toBe(c1)
@@ -149,7 +149,7 @@ describe('reset — 三档 world 重读（[清单 37]）', () => {
     const { repo, service } = await makeWorld('hard-back')
     const c0 = await commitFile(repo, 'a.txt', 'a\n', 'seed a')
     const c1 = await commitFile(repo, 'b.txt', 'b\n', 'add b')
-    const result = await service.reset({ kind: 'hard', target: 'HEAD~1', acknowledged: true, baseRevision: c1 })
+    const result = await service.reset(scopeOf(repo), { kind: 'hard', target: 'HEAD~1', acknowledged: true, baseRevision: c1 })
     expect(result).toEqual({ op: 'reset', oldOid: c1, newOid: c0 })
     expect(worldHead(repo)).toBe(c0)
     expect(worldClean(repo)).toBe(true)
@@ -162,7 +162,7 @@ describe('reset — 三档 world 重读（[清单 37]）', () => {
     const c0 = await commitFile(repo, 'a.txt', 'a\n', 'seed a')
     const c1 = await commitFile(repo, 'b.txt', 'b\n', 'add b')
     for (const kind of ['soft', 'mixed', 'hard'] as const) {
-      const rejection = await rejectionOf(() => service.reset({ kind, target: 'HEAD~1', acknowledged: false, baseRevision: c1 }))
+      const rejection = await rejectionOf(() => service.reset(scopeOf(repo), { kind, target: 'HEAD~1', acknowledged: false, baseRevision: c1 }))
       expect(rejection.code).toBe('git/bad-request')
       expect(rejection.details.reason).toBe('unacknowledged')
     }
@@ -179,7 +179,7 @@ describe('reset — 三档 world 重读（[清单 37]）', () => {
     await commitFile(repo, 'a.txt', 'a\n', 'seed a')
     const c1 = await commitFile(repo, 'b.txt', 'b\n', 'add b')
     const stale = '1'.repeat(40)
-    const rejection = await rejectionOf(() => service.reset({ kind: 'soft', target: 'HEAD~1', acknowledged: true, baseRevision: stale }))
+    const rejection = await rejectionOf(() => service.reset(scopeOf(repo), { kind: 'soft', target: 'HEAD~1', acknowledged: true, baseRevision: stale }))
     expect(rejection.code).toBe('git/bad-request')
     expect(rejection.details).toMatchObject({ reason: 'stale-base-revision', expected: stale, actual: c1 })
     expect(worldHead(repo)).toBe(c1)
@@ -202,7 +202,7 @@ describe('cherryPick / revert — 冲突与成功路径（[清单 37]）', () =>
 
   it('cherry-pick 冲突 ⇒ merge-conflict（conflicted 与 world 重读一致、abortable）', async () => {
     const { repo, service, sideOid, mainOid } = await makeConflictWorld('cp-conflict')
-    const rejection = await rejectionOf(() => service.cherryPick({ oid: sideOid, acknowledged: true, baseRevision: mainOid }))
+    const rejection = await rejectionOf(() => service.cherryPick(scopeOf(repo), { oid: sideOid, acknowledged: true, baseRevision: mainOid }))
     expect(rejection.code).toBe('git/merge-conflict')
     expect(rejection.details).toEqual({ op: 'cherry-pick', conflicted: ['a.txt'], abortable: true })
     // world 重读：中间态在场，未合并集 == details.conflicted。
@@ -219,7 +219,7 @@ describe('cherryPick / revert — 冲突与成功路径（[清单 37]）', () =>
     const sideOid = await commitFile(repo, '文档.txt', 'side line\n', 'side edit')
     git(repo, 'checkout', '-q', 'main')
     const mainOid = await commitFile(repo, '文档.txt', 'main line\n', 'main edit')
-    const rejection = await rejectionOf(() => service.cherryPick({ oid: sideOid, acknowledged: true, baseRevision: mainOid }))
+    const rejection = await rejectionOf(() => service.cherryPick(scopeOf(repo), { oid: sideOid, acknowledged: true, baseRevision: mainOid }))
     expect(rejection.code).toBe('git/merge-conflict')
     // -z 口径（与 merge-rebase.ts conflictedPaths / conflicts.ts scanUnmerged 统一）：
     // NUL 分隔、路径原样——行分割口径（旧实现）会 C-引号化非 ASCII 路径。
@@ -230,13 +230,13 @@ describe('cherryPick / revert — 冲突与成功路径（[清单 37]）', () =>
 
   it('CHERRY_PICK_HEAD 在场 ⇒ operation-in-progress（cherryPick 与 reset 叠加皆拒）', async () => {
     const { repo, service, sideOid, mainOid } = await makeConflictWorld('cp-overlap')
-    const conflict = await rejectionOf(() => service.cherryPick({ oid: sideOid, acknowledged: true, baseRevision: mainOid }))
+    const conflict = await rejectionOf(() => service.cherryPick(scopeOf(repo), { oid: sideOid, acknowledged: true, baseRevision: mainOid }))
     expect(conflict.code).toBe('git/merge-conflict')
     const head = worldHead(repo)
-    const again = await rejectionOf(() => service.cherryPick({ oid: sideOid, acknowledged: true, baseRevision: head }))
+    const again = await rejectionOf(() => service.cherryPick(scopeOf(repo), { oid: sideOid, acknowledged: true, baseRevision: head }))
     expect(again.code).toBe('git/operation-in-progress')
     expect(again.details).toEqual({ op: 'cherry-pick' })
-    const overlapReset = await rejectionOf(() => service.reset({ kind: 'soft', target: null, acknowledged: true, baseRevision: head }))
+    const overlapReset = await rejectionOf(() => service.reset(scopeOf(repo), { kind: 'soft', target: null, acknowledged: true, baseRevision: head }))
     expect(overlapReset.code).toBe('git/operation-in-progress')
     expect(overlapReset.details.op).toBe('cherry-pick')
   })
@@ -244,11 +244,11 @@ describe('cherryPick / revert — 冲突与成功路径（[清单 37]）', () =>
   it('abort 后回原 HEAD（world 重读：HEAD/中间态/工作区复原）；再 abort 幂等 null', async () => {
     const { repo, service, mainOid } = await makeConflictWorld('cp-abort')
     const sideOid = execFileSync('git', ['rev-parse', 'side'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
-    const conflict = await rejectionOf(() => service.cherryPick({ oid: sideOid, acknowledged: true, baseRevision: worldHead(repo) }))
+    const conflict = await rejectionOf(() => service.cherryPick(scopeOf(repo), { oid: sideOid, acknowledged: true, baseRevision: worldHead(repo) }))
     expect(conflict.code).toBe('git/merge-conflict')
     expect(worldUnmerged(repo)).toEqual(['a.txt'])
 
-    const aborted = await service.abortOperation()
+    const aborted = await service.abortOperation(scopeOf(repo))
     expect(aborted).toEqual({ aborted: 'cherry-pick' })
     // world：HEAD 回原位、中间态清除、工作区干净、a.txt 复原为 main 版本。
     expect(worldHead(repo)).toBe(mainOid)
@@ -256,7 +256,7 @@ describe('cherryPick / revert — 冲突与成功路径（[清单 37]）', () =>
     expect(worldClean(repo)).toBe(true)
     expect(await readFile(join(repo, 'a.txt'), 'utf8')).toBe('main line\n')
     // 幂等：无中间态 ⇒ 空成功（零命令）。
-    const idempotent = await service.abortOperation()
+    const idempotent = await service.abortOperation(scopeOf(repo))
     expect(idempotent).toEqual({ aborted: null })
   })
 
@@ -267,7 +267,7 @@ describe('cherryPick / revert — 冲突与成功路径（[清单 37]）', () =>
     const side2 = await commitFile(repo, 'side.txt', 'side file\n', 'side adds file')
     git(repo, 'checkout', '-q', 'main')
     expect(side2).not.toBe(sideOid)
-    const result = await service.cherryPick({ oid: side2, acknowledged: true, baseRevision: worldHead(repo) })
+    const result = await service.cherryPick(scopeOf(repo), { oid: side2, acknowledged: true, baseRevision: worldHead(repo) })
     expect(result.op).toBe('cherry-pick')
     expect(result.oldOid).toBe(mainOid)
     const newHead = worldHead(repo)
@@ -282,7 +282,7 @@ describe('cherryPick / revert — 冲突与成功路径（[清单 37]）', () =>
     const { repo, service, mainOid } = await makeConflictWorld('revert-ok')
     // revert main edit：逆向补丁把 a.txt 从 'main line' 退回 'base line'（无冲突——
     // 工作区内容与 main edit 的父版本一致）。
-    const result = await service.revert({ oid: mainOid, acknowledged: true, baseRevision: mainOid })
+    const result = await service.revert(scopeOf(repo), { oid: mainOid, acknowledged: true, baseRevision: mainOid })
     expect(result.op).toBe('revert')
     expect(result.oldOid).toBe(mainOid)
     expect(result.newOid).toBe(worldHead(repo))
@@ -290,7 +290,7 @@ describe('cherryPick / revert — 冲突与成功路径（[清单 37]）', () =>
     expect(worldClean(repo)).toBe(true)
     const revertHead = worldHead(repo)
     // 空 revert：同一提交再 revert 一次 ⇒ git-error（op 'revert'），world 不动、无 REVERT_HEAD。
-    const empty = await rejectionOf(() => service.revert({ oid: mainOid, acknowledged: true, baseRevision: revertHead }))
+    const empty = await rejectionOf(() => service.revert(scopeOf(repo), { oid: mainOid, acknowledged: true, baseRevision: revertHead }))
     expect(empty.code).toBe('git/git-error')
     expect(empty.details.op).toBe('revert')
     expect(worldHead(repo)).toBe(revertHead)
@@ -306,17 +306,17 @@ describe('cherryPick / revert — 冲突与成功路径（[清单 37]）', () =>
     git(repo, 'checkout', '-q', 'main')
     const mainOid = await commitFile(repo, 'a.txt', 'main line\n', 'main edit')
     // revert topic edit：其逆向补丁基于 topic 父版本，main 的 a.txt 已相异 ⇒ 冲突。
-    const rejection = await rejectionOf(() => service.revert({ oid: topicOid, acknowledged: true, baseRevision: mainOid }))
+    const rejection = await rejectionOf(() => service.revert(scopeOf(repo), { oid: topicOid, acknowledged: true, baseRevision: mainOid }))
     expect(rejection.code).toBe('git/merge-conflict')
     expect(rejection.details).toEqual({ op: 'revert', conflicted: ['a.txt'], abortable: true })
     expect(pseudoHeadExists(repo, 'REVERT_HEAD')).toBe(true)
     expect(pseudoHeadExists(repo, 'CHERRY_PICK_HEAD')).toBe(false)
     expect(worldUnmerged(repo)).toEqual(['a.txt'])
     // REVERT_HEAD 在场 ⇒ 叠加拒绝（op 'revert'）→ abort 复原。
-    const overlap = await rejectionOf(() => service.cherryPick({ oid: topicOid, acknowledged: true, baseRevision: worldHead(repo) }))
+    const overlap = await rejectionOf(() => service.cherryPick(scopeOf(repo), { oid: topicOid, acknowledged: true, baseRevision: worldHead(repo) }))
     expect(overlap.code).toBe('git/operation-in-progress')
     expect(overlap.details.op).toBe('revert')
-    const aborted = await service.abortOperation()
+    const aborted = await service.abortOperation(scopeOf(repo))
     expect(aborted).toEqual({ aborted: 'revert' })
     expect(worldHead(repo)).toBe(mainOid)
     expect(worldClean(repo)).toBe(true)
@@ -328,10 +328,10 @@ describe('time-travel — 守卫', () => {
   it('unknown revision ⇒ unknown-revision（cherryPick oid / reset target）', async () => {
     const { repo, service } = await makeWorld('unknown-rev')
     const head = await commitFile(repo, 'a.txt', 'a\n', 'seed')
-    const badOid = await rejectionOf(() => service.cherryPick({ oid: 'no-such-rev', acknowledged: true, baseRevision: head }))
+    const badOid = await rejectionOf(() => service.cherryPick(scopeOf(repo), { oid: 'no-such-rev', acknowledged: true, baseRevision: head }))
     expect(badOid.code).toBe('git/unknown-revision')
     expect(badOid.details).toEqual({ op: 'cherryPick', revision: 'no-such-rev' })
-    const badTarget = await rejectionOf(() => service.reset({ kind: 'hard', target: 'no-such-target', acknowledged: true, baseRevision: head }))
+    const badTarget = await rejectionOf(() => service.reset(scopeOf(repo), { kind: 'hard', target: 'no-such-target', acknowledged: true, baseRevision: head }))
     expect(badTarget.code).toBe('git/unknown-revision')
     expect(badTarget.details.op).toBe('reset')
     expect(worldHead(repo)).toBe(head)
@@ -339,13 +339,13 @@ describe('time-travel — 守卫', () => {
 
   it('unborn ⇒ no-branch（state unborn）；detached ⇒ no-branch（state detached）', async () => {
     const { repo, service } = await makeWorld('branches')
-    const unborn = await rejectionOf(() => service.reset({ kind: 'mixed', target: null, acknowledged: true, baseRevision: null }))
+    const unborn = await rejectionOf(() => service.reset(scopeOf(repo), { kind: 'mixed', target: null, acknowledged: true, baseRevision: null }))
     expect(unborn.code).toBe('git/no-branch')
     expect(unborn.details.state).toBe('unborn')
     await commitFile(repo, 'a.txt', 'a\n', 'seed')
     const head = worldHead(repo)
     git(repo, 'checkout', '-q', '--detach', head)
-    const detached = await rejectionOf(() => service.cherryPick({ oid: head, acknowledged: true, baseRevision: head }))
+    const detached = await rejectionOf(() => service.cherryPick(scopeOf(repo), { oid: head, acknowledged: true, baseRevision: head }))
     expect(detached.code).toBe('git/no-branch')
     expect(detached.details.state).toBe('detached')
   })

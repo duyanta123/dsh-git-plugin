@@ -521,11 +521,11 @@ describe('@Remote diff 接线（spec §1.2 签名 + 服务面）', () => {
     expect(git(b, 'status', '--porcelain')).toBe('')
   })
 
-  it('service.diff(scope, path) 走 wire 形状：scope/path/files/totalTruncated/generatedAt', async () => {
+  it('service.diff(gitRepoScope, diffScope, path) 走 wire 形状：scope/path/files/totalTruncated/generatedAt', async () => {
     const repo = await baseRepo('dshgit-df-rpc-')
     await writeFile(join(repo, 'a.txt'), 'a1\na2-rpc\n', 'utf8')
     const service = makeService(repo)
-    const result = await service.diff('worktree', null)
+    const result = await service.diff(scopeOf(repo), 'worktree', null)
     expect(result.scope).toBe('worktree')
     expect(result.path).toBeNull()
     expect(result.files.map(file => file.path)).toEqual(['a.txt'])
@@ -537,7 +537,7 @@ describe('@Remote diff 接线（spec §1.2 签名 + 服务面）', () => {
   it('service 层 not-repository 抛 git/no-repository', async () => {
     const plain = await scratchDir('dshgit-df-rpcplain-', cleanups)
     const service = makeService(plain)
-    const error = await service.diff('staged', null).then(
+    const error = await service.diff(scopeOf(plain), 'staged', null).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )

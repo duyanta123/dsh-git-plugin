@@ -587,7 +587,7 @@ describe('R5 manual（显式刷新：唯一旁路 R2 的原因）', () => {
       watchEnabled: true,
     })
     const controller = new AbortController()
-    const pump = new FramePump(await service.followStatus(controller.signal))
+    const pump = new FramePump(await service.followStatus(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.some(frame => frame.reason === 'manual'), 10_000)).toBe(true)
       // uplink 恰有一个 refresh → 恰一帧 manual；mystery 被忽略。
@@ -669,7 +669,7 @@ describe('R6 降级（watch 抛错仅 warn 一次转纯轮询）', () => {
       watchEnabled: true,
     })
     const controller = new AbortController()
-    const pump = new FramePump(await service.followStatus(controller.signal))
+    const pump = new FramePump(await service.followStatus(scopeOf(repo), controller.signal))
     try {
       expect(await pump.waitFor(frames => frames.length >= 1, 10_000)).toBe(true)
       expect(service.watcherOf().degradedToPolling).toBe(true)

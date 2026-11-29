@@ -78,13 +78,13 @@ describe('initRepository — [清单 8] 非 git 目录引导（§6.7）', () => 
   it('空目录 init 成功：InitResult 回读 + world 重读（is-inside-work-tree / HEAD 符号引用）', async () => {
     const dir = await scratchDir('dshgit-admin-empty-', cleanups)
     const service = makeService(dir)
-    const result = await service.initRepository()
+    const result = await service.initRepository(scopeOf(dir))
     expect(result.branch).toBe(worldHeadBranch(dir))
     expect(result.branch).not.toBe('')
     expect(worldIsInsideWorkTree(dir)).toBe(true)
     expect(norm(result.repoRoot)).toBe(norm(dir))
     // init 后 status 引擎缓存失效链：直接可读 ready 快照（无 TTL 等待）。
-    const snapshot = await service.status()
+    const snapshot = await service.status(scopeOf(dir))
     expect(snapshot.branch.unborn).toBe(true)
     expect(norm(snapshot.repoRoot)).toBe(norm(dir))
   })
@@ -94,7 +94,7 @@ describe('initRepository — [清单 8] 非 git 目录引导（§6.7）', () => 
     git(repo, 'commit', '--allow-empty', '-qm', 'seed')
     const headBefore = worldHead(repo)
     const service = makeService(repo)
-    const rejection = await rejectionOf(() => service.initRepository())
+    const rejection = await rejectionOf(() => service.initRepository(scopeOf(repo)))
     expect(rejection.code).toBe('git/init-failed')
     expect(rejection.details.path).toBe(repo)
     expect(rejection.details.reason).toBe('already-a-repository')
@@ -109,7 +109,7 @@ describe('initRepository — [清单 8] 非 git 目录引导（§6.7）', () => 
     const sub = join(repo, 'nested')
     mkdirSync(sub, { recursive: true })
     const service = makeService(sub)
-    const rejection = await rejectionOf(() => service.initRepository())
+    const rejection = await rejectionOf(() => service.initRepository(scopeOf(repo)))
     expect(rejection.code).toBe('git/init-failed')
     expect(rejection.details.reason).toBe('already-a-repository')
     expect(worldHeadBranch(repo)).toBe('main')
@@ -121,7 +121,7 @@ describe('initRepository — [清单 8] 非 git 目录引导（§6.7）', () => 
     const dir = nativeDir(raw)
     writeFileSync(join(dir, 'README.md'), 'project files before init\n', 'utf8')
     const service = makeService(dir)
-    const result = await service.initRepository()
+    const result = await service.initRepository(scopeOf(dir))
     expect(result.branch).toBe(worldHeadBranch(dir))
     expect(worldIsInsideWorkTree(dir)).toBe(true)
     // 预置文件原样保留（init 不清理工作区）。
@@ -132,12 +132,12 @@ describe('initRepository — [清单 8] 非 git 目录引导（§6.7）', () => 
     const dir = await scratchDir('dshgit-admin-reprobe-', cleanups)
     const service = makeService(dir)
     // init 前：not-repository 稳定事实（status RPC 抛 no-repository 且进 TTL 缓存）。
-    const before = await rejectionOf(() => service.status())
+    const before = await rejectionOf(() => service.status(scopeOf(dir)))
     expect(before.code).toBe('git/no-repository')
     // followStatus 流帧面：订阅即 error 帧（仓库不存在）。
     const controller = new AbortController()
     const frames: GitStatusFrame[] = []
-    const stream = service.followStatus(controller.signal)
+    const stream = service.followStatus(scopeOf(dir), controller.signal)
     const pump = (async () => {
       for await (const frame of stream) {
         frames.push(frame)
@@ -146,7 +146,7 @@ describe('initRepository — [清单 8] 非 git 目录引导（§6.7）', () => 
     })().catch(() => {})
     await new Promise((resolve) => setTimeout(resolve, 500))
     // init 后：缓存失效 + R3 mutation 帧 → 流内 status 帧（R1 error → R3 status）。
-    const result = await service.initRepository()
+    const result = await service.initRepository(scopeOf(dir))
     expect(result.branch).toBe(worldHeadBranch(dir))
     await Promise.race([pump, new Promise((resolve) => setTimeout(resolve, 4_000))])
     controller.abort()
@@ -158,15 +158,17 @@ describe('initRepository — [清单 8] 非 git 目录引导（§6.7）', () => 
     expect(statusFrame?.snapshot.branch.unborn).toBe(true)
     expect(norm(statusFrame?.snapshot.repoRoot ?? '')).toBe(norm(dir))
     // init 后 status RPC 直接 ready（缓存失效就地重探，无 TTL 等待）。
-    const after = await service.status()
+    const after = await service.status(scopeOf(dir))
     expect(after.branch.unborn).toBe(true)
   })
 
-  it('workspace 解析不出 ⇒ git/session-workspace-unresolved（无目录可 init）', async () => {
+  it('override 失效 ⇒ git/session-workspace-unresolved（resolver 层拒绝——c5 起解析在 gateway lookup）', async () => {
     // workspaceOverride 指向已删除目录（realpath 失败 ⇒ 解析失败，不回落）。
     const ghost = join(tmpdir(), `dshgit-admin-ghost-${String(Date.now())}`)
     const service = makeService(ghost)
-    const rejection = await rejectionOf(() => service.initRepository())
+    // ScopeResolver 规则 1：override realpath 失败 ⇒ 保留旧码且不回落会话解析——
+    // wire 面任何方法都在 lookup 处拒绝（引擎吃不到 scope，init 零命令）。
+    const rejection = await rejectionOf(() => service.resolveScopeOf('any-session'))
     expect(rejection.code).toBe('git/session-workspace-unresolved')
   })
 })

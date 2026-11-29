@@ -12,8 +12,17 @@
  *
  * 各批次接线史（⑤ status 引擎模块 / ④-C diff 引擎模块 / M9 watcher·followStatus 模块 /
  * ⑤ mutations·commit 模块 / M6 remote-ops 模块 / M7 message-gen 模块 / F7 提交图数据层模块 /
- * v2 批次一~四 / v3 批次一~五，逐批 @Remote/域码/Config 接线明细原文）已迁
+ * v2 批次一~四 / v3 批次一~五 / 0.5.0 提交序列 1~5，逐批 @Remote/域码/Config 接线明细原文）已迁
  * docs/host-wiring-notes.md §1（NOTICE.md/PORTING.md 登记面不变）。
+ *
+ * 0.5.0 提交序列 5（会话级改造 c5，计划 v3 §3.2/§3.3）wire 面总注：50 个 @Remote
+ * 方法首参 `gitRepoScope`（typert lookup——wire 只传 `gitRepoScopeId`，host 收到
+ * ScopeResolver 解析的 GitRepoScope 对象；豁免 ping/agentToolsStatus/auditLog/
+ * automationStatus/checkpointList/checkpointDiff 六个）+ autoFetchOnce（非 wire，
+ * 自行经 ScopeResolver 解析）= 计划口径的 51 个 scope 消费面；方法数 56 不变
+ * （scope 是参数）。各方法 @throws 清单中的 git/session-workspace-unresolved /
+ * git/scope-unavailable 现出自 gateway lookup 解析层（ScopeResolver.resolveForWire
+ * 透传），域码语义不变；identity/diff 次参改名 identityScope/diffScope。
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -51,7 +60,11 @@ import { StatusEngine, STATUS_CACHE_TTL_MS } from './status.ts'
 import { StatusWatcher, DEFAULT_DEBOUNCE_MS, DEFAULT_POLL_INTERVAL_MS } from './watcher.ts'
 import type { GitFsWatchFace } from './watcher.ts'
 import { WorkspaceResolver } from './workspace.ts'
-import type { GitSessionEventFace, GitSessionEventHost, GitSessionFace, GitWorkspaceQueryHost, GitWorkspaceResolution } from './workspace.ts'
+import type { GitSessionEventFace, GitSessionEventHost, GitSessionFace, GitWorkspaceQueryHost } from './workspace.ts'
+import { ScopeResolver } from './scope.ts'
+import type {
+  GitScopePersistenceFace, GitScopeProjectionCacheFace, GitScopeSessionsFace, GitScopeWorkingDirectoryFace,
+} from './scope.ts'
 import { SessionWatch, DEFAULT_CHECKPOINT_MAX_TURNS } from './session-watch.ts'
 import type { SessionWatchHost, GitWorkspaceChangesFace } from './session-watch.ts'
 import { CheckpointsEngine } from './checkpoints.ts'
@@ -108,26 +121,15 @@ const IDENTITY_SCOPE_FLAGS: Readonly<Record<GitIdentityScope, readonly string[]>
 })
 
 /**
- * c2 过渡 scope 的 sessionId 占位（0.5.0 提交序列 2 中间态，提交序列 5 删除）：
- * lookup 接线（c5）前 wire 面仍无 sessionId，index 的旧签名 Remote/withWrite 以旧
- * WorkspaceResolver 解析包过渡 scope 时填本常量。本序列内 sessionId 的消费面 =
- * watcher 分片键（c4，计划 §3.5）——全部 wire 流挂 legacy 分片，真实会话分片随
- * c5 wire 面带 scope 后启用。
+ * autoFetch 的合成 scope 会话 id（后台定时 fetch 非 wire 请求——无调用会话可指）：
+ * R7 缓解（计划 v3 §4 Phase 0 条目 6 + Phase 3 登记）下 autoFetch 仅在
+ * `workspaceOverride` 非空时运行，而 ScopeResolver 规则 1 对**任何** sessionId 都
+ * 解析到 override 目录（先于会话校验，scope.ts 解析规则 1）——合成 id 只作 wire
+ * 身份占位，workspaceRoot 与 source 由 override 唯一决定（'workspace-override'）。
+ * scope 只来自可信来源（§0.2 不变量 6）：该 id 是插件自身的后台任务标识，不是
+ * 模型参数里的 sessionId。
  */
-const LEGACY_SCOPE_SESSION_ID = 'legacy'
-
-/**
- * c4 过渡的流挂载 scope（0.5.0 提交序列 4 中间态，提交序列 5 替换为真 scope 首参）：
- * wire 面 followStatus 尚无 scope（c5 lookup 接线时改），流统一挂 legacy 分片——
- * 分片键 = {@link LEGACY_SCOPE_SESSION_ID}。workspaceRoot 字段为占位：分片不钉死
- * scope（§3.5），buildFrame 每帧经 resolveScope 重解析，此值无消费面。
- */
-const LEGACY_FOLLOW_SCOPE: GitRepoScope = {
-  sessionId: LEGACY_SCOPE_SESSION_ID,
-  workspaceRoot: '',
-  source: 'header-cwd',
-  delegated: false,
-}
+const AUTO_FETCH_SCOPE_SESSION_ID = 'auto-fetch'
 
 /** GitRunner bounds 与工作区解析（Config；超时分档照 spec §1.0.2）。 */
 export interface Config {
@@ -277,7 +279,9 @@ export interface Config {
 /** `ping`/`identity`/`status`/`diff`/`followStatus`/写操作之外的可读常量：本服务当前端点清单（诊断用）。 */
 export const REMOTE_METHODS = ['ping', 'identity', 'status', 'diff', 'followStatus', 'stage', 'unstage', 'discard', 'commit', 'push', 'pull', 'fetch', 'generateCommitMessage', 'log', 'refs', 'getCommitDetail', 'branchCreate', 'branchSwitch', 'branchDelete', 'tagCreate', 'tagDelete', 'remoteList', 'worktreeList', 'worktreeAdd', 'worktreeRemove', 'blame', 'compareBranches', 'cherryPick', 'revert', 'reset', 'abortOperation', 'stagePatch', 'stashPush', 'stashList', 'stashPop', 'stashDrop', 'scanStaged', 'repoDiagnostics', 'initRepository', 'submoduleStatus', 'auditLog', 'generatePrDescription', 'createPr', 'prForBranch', 'conflictList', 'conflictResolve', 'conflictMarkResolved', 'operationContinue', 'branchMerge', 'rebase', 'agentToolsStatus', 'checkpointList', 'checkpointDiff', 'checkpointRestore', 'attributionGet', 'automationStatus'] as const
 
-/** `REMOTE_METHODS` 的权威注释口径：16（v1）→25（批次一）→31（批次二）→38（批次三）→44（批次四：+initRepository/submoduleStatus/auditLog/generatePrDescription/createPr/prForBranch）→**48**（v3 批次一：+conflictList/conflictResolve/conflictMarkResolved/operationContinue）→**50**（v3 批次二：+branchMerge/rebase）→**51**（v3 批次三：+agentToolsStatus）→**55**（v3 批次四：+checkpointList/checkpointDiff/checkpointRestore/attributionGet）→**56**（v3 批次五：+automationStatus）。 */
+/**
+ * `REMOTE_METHODS` 的权威注释口径：16（v1）→25（批次一）→31（批次二）→38（批次三）→44（批次四：+initRepository/submoduleStatus/auditLog/generatePrDescription/createPr/prForBranch）→**48**（v3 批次一：+conflictList/conflictResolve/conflictMarkResolved/operationContinue）→**50**（v3 批次二：+branchMerge/rebase）→**51**（v3 批次三：+agentToolsStatus）→**55**（v3 批次四：+checkpointList/checkpointDiff/checkpointRestore/attributionGet）→**56**（v3 批次五：+automationStatus）→**56 不变**（0.5.0 提交序列 5，计划 v3 §3.2/§3.3：scope 是**参数**不是方法——51 个 scope 消费面 = 50 个 @Remote 方法首参 `gitRepoScope`（lookup 参数名 = key，豁免 ping/agentToolsStatus/auditLog/automationStatus/checkpointList/checkpointDiff 六个）+ autoFetchOnce（非 wire 后台面）；identity/diff 的次参改名 identityScope/diffScope）。
+ */
 
 /**
  * 写出口遥测字段对（{@link GitService.withWrite} fieldsOf 回调产物；Phase 2 样板收敛）：
@@ -365,6 +369,15 @@ export class GitService extends TypertRemoteService {
   private readonly graph: GraphEngine
   private readonly statusWatcher: StatusWatcher
   private readonly workspace: WorkspaceResolver
+  /**
+   * 会话级仓库作用域解析器（0.5.0 提交序列 5，计划 v3 §3.1/§3.2）：wire 面的 lookup
+   * provider resolve（resolveForWire——UI 路径，只抛 RemoteError）与本服务内部消费面
+   * （autoFetchOnce 的后台 scope；watcher 分片每帧重解析）共用同一实例。
+   * `this.workspace`（WorkspaceResolver）**尚未删除**：automation/agent-tools 的
+   * 会话目录比对面（c6 scope 化收口）与写守卫歧义判据仍消费它——计划 §5.1
+   * 「workspace.ts 0.5.0 删除」在 c6 落地。
+   */
+  private readonly scopes: ScopeResolver
   private readonly logger: GitLoggerFace
   /** Agent 工具面运行态（v3 批次三 [清单 45]——agentToolsStatus 投影宿主；registerAgentTools 原地更新）。 */
   private readonly agentToolsState: AgentToolsStatusState
@@ -393,6 +406,35 @@ export class GitService extends TypertRemoteService {
       outputMaxBytes: resolved.outputMaxBytes,
     })
     this.workspace = new WorkspaceResolver(resolved.workspaceOverride, ctx as unknown as GitWorkspaceQueryHost)
+    // 会话级作用域解析器（计划 §3.1 ScopeDeps 四切片函数式现读通道——fiber 时序跟随，
+    // 缺席即逐级降级；ctx.get 的 strict 抛错吸收与形状校验在本类静态读取器）。
+    this.scopes = new ScopeResolver({
+      override: resolved.workspaceOverride,
+      sessions: () => GitService.readSessionsFace(ctx),
+      workingDirectory: () => GitService.readWorkingDirectoryFace(ctx),
+      persistence: () => GitService.readSessionPersistenceFace(ctx),
+      projectionCache: () => GitService.readSessionProjectionCacheFace(ctx),
+    })
+    // typert lookup provider 注册（0.5.0 提交序列 5，计划 v3 §3.2 落纸值；S1 spike
+    // 实测结论 §3.2 条目 1/2）：wire 面全部 50 个 scope 首参方法的 `gitRepoScope`
+    // 参数由本 provider 解析——gateway 收到 `gitRepoScopeId`（wire 身份 = sessionId）
+    // 后调 resolve，resolveForWire 失败抛 RemoteError 原样透传（绝不返回 undefined
+    // ——那会折叠成 gateway/lookup-not-found，丢域码诊断）。
+    // 注册时序：`ctx.inject(['sessions','typert'])`（不裸 ctx.get）——插件 fiber 内
+    // 注册，宿主两服务就绪即生效；tests 裸 Context 无 sessions/typert 时不触发（直连
+    // 调用面不消费 provider，无影响）。`resource` 按 S1 结论省略（§3.2「resource 缺席
+    // 差异」落纸）：TypertResourceKindFor 依赖 TypertResourceMap 声明合并，本包类型
+    // 程序无 session 资源注册 ⇒ 声明即 never，resource:'session' 类型不可达；resource
+    // 只影响资源声明面、不影响 lookup 解析。
+    ctx.inject(['sessions', 'typert'], (scope) => {
+      scope.typert.lookups.register('gitRepoScope', {
+        parameter: 'gitRepoScope',
+        wire: 'gitRepoScopeId', // wire 固定为 `${key}Id`（生成器契约，analyzer 实读）。
+        hostTypeSymbol: 'dsh-gitkit/types#GitRepoScope',   // S1 build:host 产物实读钉死。
+        wireTypeSymbol: 'dsh-gitkit/types#GitRepoScopeId', // S1 同上；wire 类型必须是命名公共类型。
+        resolve: (sessionId) => this.scopes.resolveForWire(sessionId),
+      })
+    })
     this.statusEngine = new StatusEngine(this.runners.readonly, {
       cacheTtlMs: STATUS_CACHE_TTL_MS,
     })
@@ -513,19 +555,11 @@ export class GitService extends TypertRemoteService {
         logger: this.logger,
       },
     )
-    // 0.5.0 提交序列 4（计划 §3.5 分片化）：引擎按 sessionId 分片——重解析通道按
-    // 分片键传参。c4 中间态：legacy 分片（全部 wire 流的挂载点）走旧 WorkspaceResolver
-    // 解析包（与 Remote 读面同源）；真实会话分片（session/event 的 workspace-root/change
-    // 键）在 wire 面带 scope（提交序列 5）前没有订阅通道——requestSync 对无订阅分片
-    // no-op，本防御支不可达，c5 接 ScopeResolver/lookup 后成为真解析。
-    this.statusWatcher = new StatusWatcher(this.statusEngine, GitService.readFsFace(ctx), async (sessionId) => {
-      if (sessionId === LEGACY_SCOPE_SESSION_ID) return this.legacyScope()
-      throw gitError(
-        'git/scope-unavailable',
-        `watcher shard "${sessionId}" has no scope resolution channel until the wire face carries sessionId (commit sequence 5)`,
-        { sessionId },
-      )
-    }, {
+    // 0.5.0 提交序列 4（计划 §3.5 分片化）+ 序列 5（ScopeResolver 接线）：引擎按
+    // sessionId 分片——重解析通道按分片键传参。wire 流挂载真会话分片（followStatus
+    // 首参 gitRepoScope 的 sessionId）；每帧经 resolveForWire 重解析（UI 路径不上溯），
+    // workspaceRoot 迁移即关/重建 watch + scope 帧；解析失败出错误帧不动解析锚。
+    this.statusWatcher = new StatusWatcher(this.statusEngine, GitService.readFsFace(ctx), (sessionId) => this.scopes.resolveForWire(sessionId), {
       debounceMs: resolved.debounceMs,
       pollIntervalMs: resolved.pollIntervalMs,
       watchEnabled: resolved.watchEnabled,
@@ -535,10 +569,9 @@ export class GitService extends TypertRemoteService {
     // workspace-root/change 事件（data = { cwd }）经 session/event 发布——与 turn/start
     // 监听同一机制（workspace.ts 先例，监听随宿主 fiber 清理，不进 static inject）。
     // 触发该会话分片 requestSync(session.id, 'scope')：分片不钉死 scope，下一次重算
-    // 经 resolveScope 重解析出新 workspaceRoot → 关/重建 watch、清 R2 基线、scope 帧
+    // 经 resolveForWire 重解析出新 workspaceRoot → 关/重建 watch、清 R2 基线、scope 帧
     // （R2 旁路）即时通告客户端；R4 轮询兜底不受影响。分片无订阅者（会话无打开的面板）
-    // 时 requestSync 为 no-op——R1 initial 已携带订阅时刻的最新世界。c4 中间态 wire 流
-    // 尚未带 sessionId（c5 改），事件触发在真宿主暂无帧落点（no-op），轮询兜底照旧。
+    // 时 requestSync 为 no-op——R1 initial 已携带订阅时刻的最新世界。
     ;(ctx as unknown as GitSessionEventHost).on('session/event', (session: GitSessionFace, event: GitSessionEventFace) => {
       if (event.type !== 'workspace-root/change') return
       if (typeof session?.id !== 'string' || session.id === '') return
@@ -690,27 +723,30 @@ export class GitService extends TypertRemoteService {
 
   /**
    * git 身份查询（spec §1.4 commit 前置校验第 1 步的独立查询面 [清单 55]）：
-   * 对解析到的工作区跑 `git config --get [--local|--global|--system] user.name|user.email`。
+   * 对请求会话的仓库跑 `git config --get [--local|--global|--system] user.name|user.email`。
    * 退出码语义（任务口径 + 本机 git 2.55.0.windows.2 实测）：0 = 有值（空串值按缺失）；
    * **1 = 键未设置（缺失）**；≥2 = 命令失败（`git/git-error`，stderr 脱敏后进 details）。
-   * 这是带参 @Remote 方法：`scope` 经 strict 描述符 codec 过线（verify-load 以
-   * 非法 scope 断言 `gateway/input-invalid`，证明 strict 注册链路真实生效）。
-   * @param scope 配置作用域；缺省 = 合并视图（与 commit 前置校验同语义）。
+   * 0.5.0 提交序列 5（计划 v3 §3.2/§3.3）：首参 `gitRepoScope`（lookup 参数名 = key，
+   * gateway 经 provider 解析）；原首参 `scope`（GitIdentityScope）改名 `identityScope`
+   * ——避免 identity(scope, scope,…) 双 scope 词汇碰撞（wire + client + verify:load 同步）。
+   * @param gitRepoScope 请求会话的仓库作用域（wire 侧只传 gitRepoScopeId）。
+   * @param identityScope 配置作用域；缺省 = 合并视图（与 commit 前置校验同语义）。
    * @returns 两个键的生效值与缺失清单；不抛 identity-missing（查询面返回状态，
-   *   抛该码的职责在 commit 前置校验）。
+   *   抛该码的职责在 commit 前置校验）。workspaceSource = scope.source 的收窄投影
+   *   （GitScopeSource 四态 → wire 两态：'workspace-override' 同名直传，其余三态皆
+   *   「会话解析」语义 ⇒ 'session'——wire 结果词汇不扩面，client 显示面零改动）。
    */
   @Remote
-  async identity(scope?: GitIdentityScope, signal?: AbortSignal): Promise<GitIdentityResult> {
-    const workspace = await this.workspace.resolve()
-    const name = await this.configGet(workspace, scope, 'user.name', signal)
-    const email = await this.configGet(workspace, scope, 'user.email', signal)
+  async identity(gitRepoScope: GitRepoScope, identityScope?: GitIdentityScope, signal?: AbortSignal): Promise<GitIdentityResult> {
+    const name = await this.configGet(gitRepoScope.workspaceRoot, identityScope, 'user.name', signal)
+    const email = await this.configGet(gitRepoScope.workspaceRoot, identityScope, 'user.email', signal)
     const missing = [
       ...(name === null ? ['user.name'] : []),
       ...(email === null ? ['user.email'] : []),
     ]
     logRead(this.logger, 'identity', {
-      scope: scope ?? 'merged',
-      workspaceSource: workspace.source,
+      identityScope: identityScope ?? 'merged',
+      workspaceSource: gitRepoScope.source,
       complete: missing.length === 0,
     })
     return {
@@ -718,26 +754,26 @@ export class GitService extends TypertRemoteService {
       email,
       missing,
       complete: missing.length === 0,
-      workspace: workspace.root,
-      workspaceSource: workspace.source,
+      workspace: gitRepoScope.workspaceRoot,
+      workspaceSource: gitRepoScope.source === 'workspace-override' ? 'workspace-override' : 'session',
     }
   }
 
   /**
    * 单键 `git config --get`（exit 1 = 缺失 → null，其余非零 → git/git-error）——共享
-   * 实现在 op-guards.ts configGetScalar（四份同语义实现收口）；scope 旗标组装留在
-   * 调用侧（IDENTITY_SCOPE_FLAGS 查表），失败出口的 logFailure 经 onFailure 保序。
+   * 实现在 op-guards.ts configGetScalar（四份同语义实现收口）；identityScope 旗标组装
+   * 留在调用侧（IDENTITY_SCOPE_FLAGS 查表），失败出口的 logFailure 经 onFailure 保序。
    */
   private async configGet(
-    workspace: GitWorkspaceResolution,
-    scope: GitIdentityScope | undefined,
+    workspaceRoot: string,
+    identityScope: GitIdentityScope | undefined,
     key: 'user.name' | 'user.email',
     signal?: AbortSignal,
   ): Promise<string | null> {
-    const scopeFlag = scope === undefined ? [] : IDENTITY_SCOPE_FLAGS[scope]
+    const scopeFlag = identityScope === undefined ? [] : IDENTITY_SCOPE_FLAGS[identityScope]
     return configGetScalar(
       this.runners.readonly,
-      workspace.root,
+      workspaceRoot,
       ['config', ...scopeFlag, '--get', key],
       `identity(config --get ${key})`,
       signal,
@@ -753,11 +789,9 @@ export class GitService extends TypertRemoteService {
    *   git/timeout、git/git-error（git 失败兜底）。
    */
   @Remote
-  async status(signal?: AbortSignal): Promise<GitStatusSnapshot> {
+  async status(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<GitStatusSnapshot> {
     const startedAt = Date.now()
-    // c2 过渡（提交序列 5 删除）：wire 面尚未带 sessionId，引擎 scope 由旧解析包出。
-    const repoScope = await this.legacyScope()
-    const state = await this.statusEngine.current(repoScope, signal)
+    const state = await this.statusEngine.current(gitRepoScope, signal)
     if (state.error !== null) {
       logFailure(this.logger, 'status', state.error.code)
       throw state.error
@@ -774,20 +808,18 @@ export class GitService extends TypertRemoteService {
    * 文件级 diff（spec §1.2 [清单 2/3/59]）：工作区/暂存双路 + untracked no-index 特例。
    * 权限 A；幂等；无缓存（每次实跑）。单文件 patch 失败不炸整体（patch:null，
    * 调用仍成功）；listing 失败/非仓库抛域错误。
-   * @param scope 'worktree' = 工作区对 index；'staged' = index 对 HEAD（[清单 3]）。
-   * @param path null = 该 scope 全部变更文件（预算内）；给定 = 单文件（不在变更
+   * @param diffScope 'worktree' = 工作区对 index；'staged' = index 对 HEAD（[清单 3]）。
+   * @param path null = 该 diffScope 全部变更文件（预算内）；给定 = 单文件（不在变更
    *   集合内 ⇒ files: []）。
    * @throws git/no-repository（details.probed）、git/session-workspace-unresolved、
    *   git/timeout、git/git-error（listing 失败兜底）。
    */
   @Remote
-  async diff(scope: DiffScope, path: string | null, signal?: AbortSignal): Promise<DiffResult> {
+  async diff(gitRepoScope: GitRepoScope, diffScope: DiffScope, path: string | null, signal?: AbortSignal): Promise<DiffResult> {
     const startedAt = Date.now()
-    // c2 过渡：repoScope = 会话仓库作用域（c5 wire 面 diffScope/会话 scope 同落）。
-    const repoScope = await this.legacyScope()
-    const result = await this.diffEngine.diff(repoScope, scope, path, signal)
+    const result = await this.diffEngine.diff(gitRepoScope, diffScope, path, signal)
     logRead(this.logger, 'diff', {
-      scope,
+      scope: diffScope,
       pathCount: result.files.length,
       totalTruncated: result.totalTruncated,
       durationMs: Date.now() - startedAt,
@@ -803,8 +835,8 @@ export class GitService extends TypertRemoteService {
    *   git/git-error、git/timeout。
    */
   @Remote
-  async stage(paths: string[], signal?: AbortSignal): Promise<StageResult> {
-    return this.withWrite('stage', (scope) => this.mutations.stage(scope, paths, signal), (result, durationMs) => ({
+  async stage(gitRepoScope: GitRepoScope, paths: string[], signal?: AbortSignal): Promise<StageResult> {
+    return this.withWrite(gitRepoScope, 'stage', (scope) => this.mutations.stage(scope, paths, signal), (result, durationMs) => ({
       log: { pathCount: result.staged, durationMs },
       audit: { pathCount: result.staged },
     }))
@@ -818,8 +850,8 @@ export class GitService extends TypertRemoteService {
    *   git/git-error、git/timeout。
    */
   @Remote
-  async unstage(paths: string[], signal?: AbortSignal): Promise<UnstageResult> {
-    return this.withWrite('unstage', (scope) => this.mutations.unstage(scope, paths, signal), (result, durationMs) => ({
+  async unstage(gitRepoScope: GitRepoScope, paths: string[], signal?: AbortSignal): Promise<UnstageResult> {
+    return this.withWrite(gitRepoScope, 'unstage', (scope) => this.mutations.unstage(scope, paths, signal), (result, durationMs) => ({
       log: { pathCount: result.unstaged, durationMs },
       audit: { pathCount: result.unstaged },
     }))
@@ -834,8 +866,8 @@ export class GitService extends TypertRemoteService {
    *   git/no-repository、git/git-error、git/timeout。
    */
   @Remote
-  async discard(options: DiscardOptions, signal?: AbortSignal): Promise<DiscardResult> {
-    return this.withWrite('discard', (scope) => this.mutations.discard(scope, options, signal), (result, durationMs) => ({
+  async discard(gitRepoScope: GitRepoScope, options: DiscardOptions, signal?: AbortSignal): Promise<DiscardResult> {
+    return this.withWrite(gitRepoScope, 'discard', (scope) => this.mutations.discard(scope, options, signal), (result, durationMs) => ({
       log: { pathCount: result.discarded, durationMs },
       audit: { pathCount: result.discarded },
     }))
@@ -853,8 +885,8 @@ export class GitService extends TypertRemoteService {
    *   git/timeout、git/git-error。
    */
   @Remote
-  async commit(options: CommitOptions, signal?: AbortSignal): Promise<CommitResult> {
-    return this.withWrite('commit', (scope) => this.commitEngine.commit(scope, options, signal), (_result, durationMs) => ({
+  async commit(gitRepoScope: GitRepoScope, options: CommitOptions, signal?: AbortSignal): Promise<CommitResult> {
+    return this.withWrite(gitRepoScope, 'commit', (scope) => this.commitEngine.commit(scope, options, signal), (_result, durationMs) => ({
       // 日志不含 message 正文（spec §1.0.6）；durationMs 居首 = v1 四方法 logWrite 字段序。
       log: { durationMs, amend: options.amend, skipHooks: options.skipHooks },
       audit: { amend: options.amend, skipHooks: options.skipHooks, trailerCount: options.trailers?.length ?? 0 },
@@ -873,8 +905,8 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/no-repository、git/timeout、git/git-error。
    */
   @Remote
-  async push(options: PushOptions, signal?: AbortSignal): Promise<PushResult> {
-    return this.withWrite('push', (scope) => this.remoteOps.push(scope, options, signal), (result, durationMs) => ({
+  async push(gitRepoScope: GitRepoScope, options: PushOptions, signal?: AbortSignal): Promise<PushResult> {
+    return this.withWrite(gitRepoScope, 'push', (scope) => this.remoteOps.push(scope, options, signal), (result, durationMs) => ({
       log: { durationMs, setUpstream: result.setUpstreamUsed, remote: result.remote, branch: result.branch },
       audit: { remote: result.remote, branch: result.branch, setUpstream: result.setUpstreamUsed, force: options.force === true },
     }))
@@ -890,8 +922,8 @@ export class GitService extends TypertRemoteService {
    *   git/timeout、git/git-error。
    */
   @Remote
-  async pull(signal?: AbortSignal): Promise<PullResult> {
-    return this.withWrite('pull', (scope) => this.remoteOps.pull(scope, signal), (result, durationMs) => ({
+  async pull(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<PullResult> {
+    return this.withWrite(gitRepoScope, 'pull', (scope) => this.remoteOps.pull(scope, signal), (result, durationMs) => ({
       log: { durationMs, remote: result.remote },
       audit: { remote: result.remote },
     }))
@@ -905,8 +937,8 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/no-repository、git/timeout、git/git-error。
    */
   @Remote
-  async fetch(options: FetchOptions, signal?: AbortSignal): Promise<FetchResult> {
-    return this.withWrite('fetch', (scope) => this.remoteOps.fetch(scope, options, signal), (result, durationMs) => ({
+  async fetch(gitRepoScope: GitRepoScope, options: FetchOptions, signal?: AbortSignal): Promise<FetchResult> {
+    return this.withWrite(gitRepoScope, 'fetch', (scope) => this.remoteOps.fetch(scope, options, signal), (result, durationMs) => ({
       log: { durationMs, remote: result.remote, pruned: result.pruned },
       audit: { remote: result.remote, pruned: result.pruned },
     }))
@@ -925,10 +957,10 @@ export class GitService extends TypertRemoteService {
    *   git/timeout、git/git-error。
    */
   @Remote
-  async generateCommitMessage(signal?: AbortSignal): Promise<GeneratedCommitMessage> {
+  async generateCommitMessage(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<GeneratedCommitMessage> {
     const startedAt = Date.now()
     try {
-      const result = await this.messageGen.generate(await this.legacyScope(), signal)
+      const result = await this.messageGen.generate(gitRepoScope, signal)
       // 成功日志在引擎内已记（含 conventional/filesConsidered）；此处补服务面耗时。
       logRead(this.logger, 'generateCommitMessage', { durationMs: Date.now() - startedAt })
       return result
@@ -946,9 +978,9 @@ export class GitService extends TypertRemoteService {
    * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async log(options: LogOptions, signal?: AbortSignal): Promise<LogPage> {
+  async log(gitRepoScope: GitRepoScope, options: LogOptions, signal?: AbortSignal): Promise<LogPage> {
     const startedAt = Date.now()
-    const page = await this.graph.log(await this.legacyScope(), options, signal)
+    const page = await this.graph.log(gitRepoScope, options, signal)
     logRead(this.logger, 'log', {
       count: page.commits.length,
       hasMore: page.hasMore,
@@ -966,9 +998,9 @@ export class GitService extends TypertRemoteService {
    * @throws git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async refs(signal?: AbortSignal): Promise<RefsSnapshot> {
+  async refs(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<RefsSnapshot> {
     const startedAt = Date.now()
-    const snapshot = await this.graph.refs(await this.legacyScope(), signal)
+    const snapshot = await this.graph.refs(gitRepoScope, signal)
     logRead(this.logger, 'refs', {
       refCount: snapshot.refs.length,
       head: snapshot.head.kind,
@@ -985,9 +1017,9 @@ export class GitService extends TypertRemoteService {
    *   git/git-error（修订无效/记录契约破坏；单文件 patch 失败降级 patch:null 不炸整体）。
    */
   @Remote
-  async getCommitDetail(options: ShowOptions, signal?: AbortSignal): Promise<CommitDetail> {
+  async getCommitDetail(gitRepoScope: GitRepoScope, options: ShowOptions, signal?: AbortSignal): Promise<CommitDetail> {
     const startedAt = Date.now()
-    const detail = await this.graph.getCommitDetail(await this.legacyScope(), options, signal)
+    const detail = await this.graph.getCommitDetail(gitRepoScope, options, signal)
     logRead(this.logger, 'getCommitDetail', {
       oid: detail.commit.oid.slice(0, 12),
       pathCount: detail.files.length,
@@ -1053,33 +1085,17 @@ export class GitService extends TypertRemoteService {
   }
 
   /**
-   * c2 过渡 scope 构造（0.5.0 提交序列 2 的中间态；提交序列 5 lookup 接线后删除）：
-   * 旧 {@link WorkspaceResolver.resolve()} 的解析结果包成 {@link GitRepoScope} 传给
-   * 已 scope 化的引擎公有方法——wire 面仍无 sessionId（c5 才注册 lookup），行为与
-   * 0.4.1 逐字等价（同一解析器、同一 realpath 语义、同一域错误）。
-   *
-   * 映射登记：`GitWorkspaceSource` → `GitScopeSource`——'workspace-override' 同名
-   * 直传；'session'（最近顶层会话 cwd 记忆）四态词汇中最近似 'header-cwd'（旧解析
-   * 器无 workingDirectory/投影缓存面，来源即会话头 cwd 的记忆值）。过渡态的 source
-   * 只被 status 的「已固定」徽标判定消费（scope.source === 'workspace-override'），
-   * 该支与旧直读等价；sessionId 恒 {@link LEGACY_SCOPE_SESSION_ID}（序列内无消费面）。
-   * delegated 恒 false（旧解析器不感知委托形态——诊断字段无输入）。
-   */
-  private async legacyScope(): Promise<GitRepoScope> {
-    const workspace = await this.workspace.resolve()
-    return {
-      sessionId: LEGACY_SCOPE_SESSION_ID,
-      workspaceRoot: workspace.root,
-      source: workspace.source === 'workspace-override' ? 'workspace-override' : 'header-cwd',
-      delegated: false,
-    }
-  }
-
-  /**
    * 31 个写 op（30 个 @Remote 写方法 + {@link autoFetchOnce}）共用的
    * startedAt/try/logWrite/auditOk/afterWrite/return/catch/errorCodeOf/logFailure/
    * auditFail/throw 样板本体——auditOk/auditFail 的全部调用点唯一化到这里，逐 op
    * 差异用 fieldsOf 回调（字段白名单）与 options 位（notify/logRead/swallow）表达。
+   *
+   * 0.5.0 提交序列 5（计划 v3 §3.3「withWrite(scope, op, run, fieldsOf, options)
+   * 30 个调用点补首参」）：scope 由 wire 面的请求首参 `gitRepoScope`（lookup 解析
+   * 产物）显式传入，run 回调签名不变（仍回传同一 scope 进引擎）。本包装器**不再**
+   * 自行解析工作区——0.4.1 起 fail-closed 的「无歧义可守」最终态；autoFetchOnce 是
+   * 唯一的非 wire 调用点（后台 scope 由 {@link autoFetchOnce} 自行经 ScopeResolver
+   * 解析）。
    *
    * 成功出口时序（31 op 钉死，tests/audit-snapshot.spec 全 op 快照）：引擎执行 →
    * fieldsOf 组装逐 op 白名单字段（**只在引擎成功后调用**——失败出口零字段组装）→
@@ -1095,18 +1111,21 @@ export class GitService extends TypertRemoteService {
    * swallow:true（吞错 resolve(undefined)——后台任务永不向 UI 报错，§7.4 fetch 版）。
    */
   private async withWrite<T>(
+    gitRepoScope: GitRepoScope,
     op: string,
     run: (scope: GitRepoScope) => Promise<T>,
     fieldsOf: (result: T, durationMs: number) => WriteTelemetry,
     options: { notify?: boolean; logRead?: boolean; swallow: true },
   ): Promise<T | undefined>
   private async withWrite<T>(
+    gitRepoScope: GitRepoScope,
     op: string,
     run: (scope: GitRepoScope) => Promise<T>,
     fieldsOf: (result: T, durationMs: number) => WriteTelemetry,
     options?: { notify?: boolean; logRead?: boolean; swallow?: boolean },
   ): Promise<T>
   private async withWrite<T>(
+    gitRepoScope: GitRepoScope,
     op: string,
     run: (scope: GitRepoScope) => Promise<T>,
     fieldsOf: (result: T, durationMs: number) => WriteTelemetry,
@@ -1116,18 +1135,15 @@ export class GitService extends TypertRemoteService {
     try {
       // 0.4.1 Phase 0（计划 §4 条目 3）：写守卫在 run() 之前——拒绝是零命令的（引擎
       // 一次 git 子进程都没起）。拒绝走同一失败出口（logFailure + auditFail 入环 +
-      // 原样抛出），audit 环里 op 可辨、code=git/scope-required。
+      // 原样抛出），audit 环里 op 可辨、code=git/scope-required。**过渡守卫**：scope
+      // 已逐请求显式后本守卫仍保留到 0.5.x 删除（计划 Phase 3——Config writeGuard 同批）。
       this.assertWriteAllowed()
-      // 0.5.0 提交序列 2（计划 §3.3「withWrite 的 30 个调用点补首参」的过渡半）：
-      // scope 在 run() 之前构造（run 回调携带 scope 进引擎）——c5 lookup 接线后本
-      // 行换成 wire 解析的请求 scope，run 回调签名不变。
-      const scope = await this.legacyScope()
-      const result = await run(scope)
+      const result = await run(gitRepoScope)
       const telemetry = fieldsOf(result, Date.now() - startedAt)
       if (options.logRead === true) logRead(this.logger, op, telemetry.log)
       else logWrite(this.logger, op, telemetry.log)
       this.auditOk(op, startedAt, telemetry.audit)
-      if (options.notify !== false) this.afterWrite(scope)
+      if (options.notify !== false) this.afterWrite(gitRepoScope)
       return result
     } catch (cause) {
       const code = errorCodeOf(cause)
@@ -1148,8 +1164,8 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async branchCreate(options: BranchCreateOptions, signal?: AbortSignal): Promise<BranchCreateResult> {
-    return this.withWrite('branchCreate', (scope) => this.refsAdmin.branchCreate(scope, options, signal), (result, durationMs) => ({
+  async branchCreate(gitRepoScope: GitRepoScope, options: BranchCreateOptions, signal?: AbortSignal): Promise<BranchCreateResult> {
+    return this.withWrite(gitRepoScope, 'branchCreate', (scope) => this.refsAdmin.branchCreate(scope, options, signal), (result, durationMs) => ({
       log: { name: result.name, checkedOut: result.checkedOut, durationMs },
       audit: { name: result.name, checkedOut: result.checkedOut },
     }))
@@ -1162,8 +1178,8 @@ export class GitService extends TypertRemoteService {
    *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async branchSwitch(name: string, signal?: AbortSignal): Promise<BranchSwitchResult> {
-    return this.withWrite('branchSwitch', (scope) => this.refsAdmin.branchSwitch(scope, name, signal), (result, durationMs) => ({
+  async branchSwitch(gitRepoScope: GitRepoScope, name: string, signal?: AbortSignal): Promise<BranchSwitchResult> {
+    return this.withWrite(gitRepoScope, 'branchSwitch', (scope) => this.refsAdmin.branchSwitch(scope, name, signal), (result, durationMs) => ({
       log: { from: result.from ?? '(detached)', to: result.to, durationMs },
       audit: { from: result.from ?? '(detached)', to: result.to },
     }))
@@ -1178,8 +1194,8 @@ export class GitService extends TypertRemoteService {
    *   git/timeout、git/git-error。
    */
   @Remote
-  async branchDelete(options: BranchDeleteOptions, signal?: AbortSignal): Promise<BranchDeleteResult> {
-    return this.withWrite('branchDelete', (scope) => this.refsAdmin.branchDelete(scope, options, signal), (result, durationMs) => ({
+  async branchDelete(gitRepoScope: GitRepoScope, options: BranchDeleteOptions, signal?: AbortSignal): Promise<BranchDeleteResult> {
+    return this.withWrite(gitRepoScope, 'branchDelete', (scope) => this.refsAdmin.branchDelete(scope, options, signal), (result, durationMs) => ({
       log: { name: result.deleted, force: options.force === true, wasMerged: result.wasMerged, durationMs },
       audit: { name: result.deleted, force: options.force === true, wasMerged: result.wasMerged },
     }))
@@ -1193,8 +1209,8 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async tagCreate(options: TagCreateOptions, signal?: AbortSignal): Promise<TagCreateResult> {
-    return this.withWrite('tagCreate', (scope) => this.refsAdmin.tagCreate(scope, options, signal), (result, durationMs) => ({
+  async tagCreate(gitRepoScope: GitRepoScope, options: TagCreateOptions, signal?: AbortSignal): Promise<TagCreateResult> {
+    return this.withWrite(gitRepoScope, 'tagCreate', (scope) => this.refsAdmin.tagCreate(scope, options, signal), (result, durationMs) => ({
       log: { name: result.name, annotated: result.annotated, force: options.force === true, durationMs },
       audit: { name: result.name, annotated: result.annotated, force: options.force === true },
     }))
@@ -1206,8 +1222,8 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async tagDelete(name: string, signal?: AbortSignal): Promise<TagDeleteResult> {
-    return this.withWrite('tagDelete', (scope) => this.refsAdmin.tagDelete(scope, name, signal), (result, durationMs) => ({
+  async tagDelete(gitRepoScope: GitRepoScope, name: string, signal?: AbortSignal): Promise<TagDeleteResult> {
+    return this.withWrite(gitRepoScope, 'tagDelete', (scope) => this.refsAdmin.tagDelete(scope, name, signal), (result, durationMs) => ({
       log: { name: result.deleted, durationMs },
       audit: { name: result.deleted },
     }))
@@ -1220,9 +1236,9 @@ export class GitService extends TypertRemoteService {
    *   git/git-error（行解析契约破坏 / 命令失败兜底）。
    */
   @Remote
-  async remoteList(signal?: AbortSignal): Promise<RemoteListResult> {
+  async remoteList(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<RemoteListResult> {
     const startedAt = Date.now()
-    const result = await this.refsAdmin.remoteList(await this.legacyScope(), signal)
+    const result = await this.refsAdmin.remoteList(gitRepoScope, signal)
     logRead(this.logger, 'remoteList', { count: result.remotes.length, durationMs: Date.now() - startedAt })
     return result
   }
@@ -1233,9 +1249,9 @@ export class GitService extends TypertRemoteService {
    *   git/git-error（块解析契约破坏 / 命令失败兜底）。
    */
   @Remote
-  async worktreeList(signal?: AbortSignal): Promise<WorktreeListResult> {
+  async worktreeList(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<WorktreeListResult> {
     const startedAt = Date.now()
-    const result = await this.refsAdmin.worktreeList(await this.legacyScope(), signal)
+    const result = await this.refsAdmin.worktreeList(gitRepoScope, signal)
     logRead(this.logger, 'worktreeList', { count: result.worktrees.length, durationMs: Date.now() - startedAt })
     return result
   }
@@ -1249,8 +1265,8 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async worktreeAdd(options: WorktreeAddOptions, signal?: AbortSignal): Promise<WorktreeAddResult> {
-    return this.withWrite('worktreeAdd', (scope) => this.refsAdmin.worktreeAdd(scope, options, signal), (result, durationMs) => ({
+  async worktreeAdd(gitRepoScope: GitRepoScope, options: WorktreeAddOptions, signal?: AbortSignal): Promise<WorktreeAddResult> {
+    return this.withWrite(gitRepoScope, 'worktreeAdd', (scope) => this.refsAdmin.worktreeAdd(scope, options, signal), (result, durationMs) => ({
       log: { path: result.path, branch: result.branch ?? '(detached)', durationMs },
       audit: { path: result.path, branch: result.branch ?? '(detached)' },
     }))
@@ -1265,8 +1281,8 @@ export class GitService extends TypertRemoteService {
    *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async worktreeRemove(options: WorktreeRemoveOptions, signal?: AbortSignal): Promise<WorktreeRemoveResult> {
-    return this.withWrite('worktreeRemove', (scope) => this.refsAdmin.worktreeRemove(scope, options, signal), (result, durationMs) => ({
+  async worktreeRemove(gitRepoScope: GitRepoScope, options: WorktreeRemoveOptions, signal?: AbortSignal): Promise<WorktreeRemoveResult> {
+    return this.withWrite(gitRepoScope, 'worktreeRemove', (scope) => this.refsAdmin.worktreeRemove(scope, options, signal), (result, durationMs) => ({
       log: { path: result.removed, force: options.force === true, durationMs },
       audit: { path: result.removed, force: options.force === true },
     }))
@@ -1284,9 +1300,9 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async blame(options: BlameOptions, signal?: AbortSignal): Promise<BlameResult> {
+  async blame(gitRepoScope: GitRepoScope, options: BlameOptions, signal?: AbortSignal): Promise<BlameResult> {
     const startedAt = Date.now()
-    const result = await this.blameEngine.blame(await this.legacyScope(), options, signal)
+    const result = await this.blameEngine.blame(gitRepoScope, options, signal)
     logRead(this.logger, 'blame', {
       path: options.path,
       ref: result.ref ?? '(worktree)',
@@ -1306,9 +1322,9 @@ export class GitService extends TypertRemoteService {
    *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async compareBranches(options: CompareOptions, signal?: AbortSignal): Promise<BranchCompareResult> {
+  async compareBranches(gitRepoScope: GitRepoScope, options: CompareOptions, signal?: AbortSignal): Promise<BranchCompareResult> {
     const startedAt = Date.now()
-    const result = await this.graph.compareBranches(await this.legacyScope(), options, signal)
+    const result = await this.graph.compareBranches(gitRepoScope, options, signal)
     logRead(this.logger, 'compareBranches', {
       base: result.base,
       compare: result.compare,
@@ -1330,8 +1346,8 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async cherryPick(options: CherryPickOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
-    return this.withWrite('cherryPick', (scope) => this.timeTravel.cherryPick(scope, options, signal), (result, durationMs) => ({
+  async cherryPick(gitRepoScope: GitRepoScope, options: CherryPickOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
+    return this.withWrite(gitRepoScope, 'cherryPick', (scope) => this.timeTravel.cherryPick(scope, options, signal), (result, durationMs) => ({
       log: {
         oid: options.oid.slice(0, 12),
         oldOid: result.oldOid.slice(0, 12),
@@ -1349,8 +1365,8 @@ export class GitService extends TypertRemoteService {
    * @throws 同 cherryPick。
    */
   @Remote
-  async revert(options: RevertOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
-    return this.withWrite('revert', (scope) => this.timeTravel.revert(scope, options, signal), (result, durationMs) => ({
+  async revert(gitRepoScope: GitRepoScope, options: RevertOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
+    return this.withWrite(gitRepoScope, 'revert', (scope) => this.timeTravel.revert(scope, options, signal), (result, durationMs) => ({
       log: {
         oid: options.oid.slice(0, 12),
         oldOid: result.oldOid.slice(0, 12),
@@ -1370,8 +1386,8 @@ export class GitService extends TypertRemoteService {
    *   git/timeout、git/git-error。
    */
   @Remote
-  async reset(options: ResetOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
-    return this.withWrite('reset', (scope) => this.timeTravel.reset(scope, options, signal), (result, durationMs) => ({
+  async reset(gitRepoScope: GitRepoScope, options: ResetOptions, signal?: AbortSignal): Promise<TimeTravelResult> {
+    return this.withWrite(gitRepoScope, 'reset', (scope) => this.timeTravel.reset(scope, options, signal), (result, durationMs) => ({
       log: {
         kind: options.kind,
         target: options.target ?? '(HEAD)',
@@ -1393,10 +1409,10 @@ export class GitService extends TypertRemoteService {
    *   git/git-error。
    */
   @Remote
-  async abortOperation(signal?: AbortSignal): Promise<AbortOperationResult> {
+  async abortOperation(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<AbortOperationResult> {
     // abort 只在清掉中间态时改仓库状态——null 短路也走 afterWrite（幂等失效无害，
     // 包装器 notify 缺省 true 同口径）。
-    return this.withWrite('abortOperation', (scope) => this.timeTravel.abortOperation(scope, signal), (result, durationMs) => ({
+    return this.withWrite(gitRepoScope, 'abortOperation', (scope) => this.timeTravel.abortOperation(scope, signal), (result, durationMs) => ({
       log: { aborted: result.aborted ?? '(none)', durationMs },
       audit: { aborted: result.aborted ?? '(none)' },
     }))
@@ -1413,9 +1429,9 @@ export class GitService extends TypertRemoteService {
    *   git/git-error。
    */
   @Remote
-  async conflictList(signal?: AbortSignal): Promise<ConflictListResult> {
+  async conflictList(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<ConflictListResult> {
     const startedAt = Date.now()
-    const result = await this.conflicts.conflictList(await this.legacyScope(), signal)
+    const result = await this.conflicts.conflictList(gitRepoScope, signal)
     logRead(this.logger, 'conflictList', {
       count: result.conflicts.length,
       operation: result.operation ?? '(none)',
@@ -1434,8 +1450,8 @@ export class GitService extends TypertRemoteService {
    *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async conflictResolve(options: ConflictResolveOptions, signal?: AbortSignal): Promise<ConflictResolveResult> {
-    return this.withWrite('conflictResolve', (scope) => this.conflicts.conflictResolve(scope, options, signal), (result, durationMs) => ({
+  async conflictResolve(gitRepoScope: GitRepoScope, options: ConflictResolveOptions, signal?: AbortSignal): Promise<ConflictResolveResult> {
+    return this.withWrite(gitRepoScope, 'conflictResolve', (scope) => this.conflicts.conflictResolve(scope, options, signal), (result, durationMs) => ({
       log: { resolvedCount: result.resolved.length, durationMs },
       audit: { resolvedCount: result.resolved.length },
     }))
@@ -1449,8 +1465,8 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async conflictMarkResolved(options: ConflictMarkOptions, signal?: AbortSignal): Promise<ConflictMarkResult> {
-    return this.withWrite('conflictMarkResolved', (scope) => this.conflicts.conflictMarkResolved(scope, options, signal), (result, durationMs) => ({
+  async conflictMarkResolved(gitRepoScope: GitRepoScope, options: ConflictMarkOptions, signal?: AbortSignal): Promise<ConflictMarkResult> {
+    return this.withWrite(gitRepoScope, 'conflictMarkResolved', (scope) => this.conflicts.conflictMarkResolved(scope, options, signal), (result, durationMs) => ({
       log: { resolvedCount: result.resolved.length, durationMs },
       audit: { resolvedCount: result.resolved.length },
     }))
@@ -1467,8 +1483,8 @@ export class GitService extends TypertRemoteService {
    *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async operationContinue(signal?: AbortSignal): Promise<OperationContinueResult> {
-    return this.withWrite('operationContinue', (scope) => this.conflicts.operationContinue(scope, signal), (result, durationMs) => ({
+  async operationContinue(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<OperationContinueResult> {
+    return this.withWrite(gitRepoScope, 'operationContinue', (scope) => this.conflicts.operationContinue(scope, signal), (result, durationMs) => ({
       log: { op: result.op, done: result.done, conflicted: result.conflicted.length, durationMs },
       audit: { op: result.op, done: result.done, conflicted: result.conflicted.length },
     }))
@@ -1489,8 +1505,8 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async branchMerge(options: BranchMergeOptions, signal?: AbortSignal): Promise<BranchMergeResult> {
-    return this.withWrite('branchMerge', (scope) => this.mergeRebase.branchMerge(scope, options, signal), (result, durationMs) => ({
+  async branchMerge(gitRepoScope: GitRepoScope, options: BranchMergeOptions, signal?: AbortSignal): Promise<BranchMergeResult> {
+    return this.withWrite(gitRepoScope, 'branchMerge', (scope) => this.mergeRebase.branchMerge(scope, options, signal), (result, durationMs) => ({
       log: {
         branch: options.branch,
         fastForward: options.fastForward,
@@ -1516,8 +1532,8 @@ export class GitService extends TypertRemoteService {
    * @throws 同 branchMerge。
    */
   @Remote
-  async rebase(options: RebaseOptions, signal?: AbortSignal): Promise<RebaseResult> {
-    return this.withWrite('rebase', (scope) => this.mergeRebase.rebase(scope, options, signal), (result, durationMs) => ({
+  async rebase(gitRepoScope: GitRepoScope, options: RebaseOptions, signal?: AbortSignal): Promise<RebaseResult> {
+    return this.withWrite(gitRepoScope, 'rebase', (scope) => this.mergeRebase.rebase(scope, options, signal), (result, durationMs) => ({
       log: {
         upstream: options.upstream,
         onto: options.onto ?? '(none)',
@@ -1603,8 +1619,8 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async checkpointRestore(options: CheckpointRestoreOptions, signal?: AbortSignal): Promise<CheckpointRestoreResult> {
-    return this.withWrite('checkpointRestore', (scope) => this.checkpoints.checkpointRestore(scope, options, signal), (result, durationMs) => ({
+  async checkpointRestore(gitRepoScope: GitRepoScope, options: CheckpointRestoreOptions, signal?: AbortSignal): Promise<CheckpointRestoreResult> {
+    return this.withWrite(gitRepoScope, 'checkpointRestore', (scope) => this.checkpoints.checkpointRestore(scope, options, signal), (result, durationMs) => ({
       log: { seq: options.seq, applied: result.applied.length, failed: result.failed.length, durationMs },
       audit: { seq: options.seq, applied: result.applied.length, failed: result.failed.length },
     }))
@@ -1619,9 +1635,9 @@ export class GitService extends TypertRemoteService {
    *   git/git-error（status 扫描失败兜底）。
    */
   @Remote
-  async attributionGet(signal?: AbortSignal): Promise<AttributionResult> {
+  async attributionGet(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<AttributionResult> {
     const startedAt = Date.now()
-    const result = await this.checkpoints.attributionGet(await this.legacyScope(), signal)
+    const result = await this.checkpoints.attributionGet(gitRepoScope, signal)
     logRead(this.logger, 'attributionGet', {
       count: result.entries.length,
       durationMs: Date.now() - startedAt,
@@ -1663,8 +1679,8 @@ export class GitService extends TypertRemoteService {
    *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async stagePatch(options: StagePatchOptions, signal?: AbortSignal): Promise<StagePatchResult> {
-    return this.withWrite('stagePatch', (scope) => this.stagingPatch.stagePatch(scope, options, signal), (result, durationMs) => ({
+  async stagePatch(gitRepoScope: GitRepoScope, options: StagePatchOptions, signal?: AbortSignal): Promise<StagePatchResult> {
+    return this.withWrite(gitRepoScope, 'stagePatch', (scope) => this.stagingPatch.stagePatch(scope, options, signal), (result, durationMs) => ({
       log: { path: options.path, direction: options.direction ?? 'stage', staged: result.staged, durationMs },
       audit: { path: options.path, direction: options.direction ?? 'stage', staged: result.staged },
     }))
@@ -1679,8 +1695,8 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async stashPush(options: StashPushOptions, signal?: AbortSignal): Promise<StashOpResult> {
-    return this.withWrite('stashPush', (scope) => this.stash.stashPush(scope, options, signal), (_result, durationMs) => ({
+  async stashPush(gitRepoScope: GitRepoScope, options: StashPushOptions, signal?: AbortSignal): Promise<StashOpResult> {
+    return this.withWrite(gitRepoScope, 'stashPush', (scope) => this.stash.stashPush(scope, options, signal), (_result, durationMs) => ({
       log: {
         includeUntracked: options.includeUntracked === true,
         hasMessage: typeof options.message === 'string' && options.message !== '',
@@ -1700,9 +1716,9 @@ export class GitService extends TypertRemoteService {
    *   git/git-error（行解析契约破坏 / 命令失败兜底）。
    */
   @Remote
-  async stashList(signal?: AbortSignal): Promise<StashListResult> {
+  async stashList(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<StashListResult> {
     const startedAt = Date.now()
-    const result = await this.stash.stashList(await this.legacyScope(), signal)
+    const result = await this.stash.stashList(gitRepoScope, signal)
     logRead(this.logger, 'stashList', { count: result.stashes.length, durationMs: Date.now() - startedAt })
     return result
   }
@@ -1716,8 +1732,8 @@ export class GitService extends TypertRemoteService {
    *   git/timeout、git/git-error。
    */
   @Remote
-  async stashPop(options: StashPopOptions, signal?: AbortSignal): Promise<StashOpResult> {
-    return this.withWrite('stashPop', (scope) => this.stash.stashPop(scope, options, signal), (result, durationMs) => ({
+  async stashPop(gitRepoScope: GitRepoScope, options: StashPopOptions, signal?: AbortSignal): Promise<StashOpResult> {
+    return this.withWrite(gitRepoScope, 'stashPop', (scope) => this.stash.stashPop(scope, options, signal), (result, durationMs) => ({
       log: { index: result.index, durationMs },
       audit: { index: result.index },
     }))
@@ -1730,8 +1746,8 @@ export class GitService extends TypertRemoteService {
    *   git/no-repository、git/session-workspace-unresolved、git/timeout、git/git-error。
    */
   @Remote
-  async stashDrop(options: StashDropOptions, signal?: AbortSignal): Promise<StashOpResult> {
-    return this.withWrite('stashDrop', (scope) => this.stash.stashDrop(scope, options, signal), (result, durationMs) => ({
+  async stashDrop(gitRepoScope: GitRepoScope, options: StashDropOptions, signal?: AbortSignal): Promise<StashOpResult> {
+    return this.withWrite(gitRepoScope, 'stashDrop', (scope) => this.stash.stashDrop(scope, options, signal), (result, durationMs) => ({
       log: { index: result.index, durationMs },
       audit: { index: result.index },
     }))
@@ -1748,9 +1764,9 @@ export class GitService extends TypertRemoteService {
    *   git/git-error（清单/cat-file 失败兜底）。
    */
   @Remote
-  async scanStaged(signal?: AbortSignal): Promise<CommitScanResult> {
+  async scanStaged(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<CommitScanResult> {
     const startedAt = Date.now()
-    const result = await this.guardScan.scanStaged(await this.legacyScope(), signal)
+    const result = await this.guardScan.scanStaged(gitRepoScope, signal)
     logRead(this.logger, 'scanStaged', {
       blocked: result.blocked,
       violationCount: result.violations.length,
@@ -1767,9 +1783,9 @@ export class GitService extends TypertRemoteService {
    *   git/git-error（config 失败兜底）。
    */
   @Remote
-  async repoDiagnostics(signal?: AbortSignal): Promise<RepoDiagnostics> {
+  async repoDiagnostics(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<RepoDiagnostics> {
     const startedAt = Date.now()
-    const result = await this.diagnostics.repoDiagnostics(await this.legacyScope(), signal)
+    const result = await this.diagnostics.repoDiagnostics(gitRepoScope, signal)
     logRead(this.logger, 'repoDiagnostics', {
       autocrlf: result.autocrlf ?? '(unset)',
       crlfCount: result.worktreeCrlfCount,
@@ -1793,8 +1809,8 @@ export class GitService extends TypertRemoteService {
    *   （init 后 rev-parse 反常失败 = 契约破坏）、git/timeout、git/git-error。
    */
   @Remote
-  async initRepository(signal?: AbortSignal): Promise<InitResult> {
-    return this.withWrite('initRepository', (scope) => this.adminRepo.initRepository(scope, signal), (result, durationMs) => ({
+  async initRepository(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<InitResult> {
+    return this.withWrite(gitRepoScope, 'initRepository', (scope) => this.adminRepo.initRepository(scope, signal), (result, durationMs) => ({
       log: { branch: result.branch, durationMs },
       audit: { repoRoot: result.repoRoot, branch: result.branch },
     }))
@@ -1809,9 +1825,9 @@ export class GitService extends TypertRemoteService {
    *   git/git-error（行解析契约破坏 / 命令失败兜底）。
    */
   @Remote
-  async submoduleStatus(signal?: AbortSignal): Promise<SubmoduleStatusResult> {
+  async submoduleStatus(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<SubmoduleStatusResult> {
     const startedAt = Date.now()
-    const result = await this.submodule.submoduleStatus(await this.legacyScope(), signal)
+    const result = await this.submodule.submoduleStatus(gitRepoScope, signal)
     logRead(this.logger, 'submoduleStatus', { count: result.submodules.length, durationMs: Date.now() - startedAt })
     return result
   }
@@ -1842,10 +1858,10 @@ export class GitService extends TypertRemoteService {
    *   git/timeout、git/git-error。
    */
   @Remote
-  async generatePrDescription(signal?: AbortSignal): Promise<PrDescription> {
+  async generatePrDescription(gitRepoScope: GitRepoScope, signal?: AbortSignal): Promise<PrDescription> {
     const startedAt = Date.now()
     try {
-      const result = await this.messageGen.generatePrDescription(await this.legacyScope(), signal)
+      const result = await this.messageGen.generatePrDescription(gitRepoScope, signal)
       logRead(this.logger, 'generatePrDescription', { durationMs: Date.now() - startedAt })
       return result
     } catch (cause) {
@@ -1866,10 +1882,10 @@ export class GitService extends TypertRemoteService {
    *   git/pr-create-failed、git/session-workspace-unresolved、git/timeout。
    */
   @Remote
-  async createPr(options: PrCreateOptions, signal?: AbortSignal): Promise<PrResult> {
+  async createPr(gitRepoScope: GitRepoScope, options: PrCreateOptions, signal?: AbortSignal): Promise<PrResult> {
     // 特例 [清单 46]：notify:false——成功出口无 afterWrite（创建 PR 是外部可见写动作
     // 但不改本仓 status 世界——零 invalidate/notify-mutation，[清单 46] 双出口仍入环）。
-    return this.withWrite('createPr', (scope) => this.pr.createPr(scope, options, signal), (result, durationMs) => ({
+    return this.withWrite(gitRepoScope, 'createPr', (scope) => this.pr.createPr(scope, options, signal), (result, durationMs) => ({
       log: { draft: options.draft === true, number: result.number, durationMs },
       audit: { base: options.base ?? '(default)', head: options.head ?? '(current)', draft: options.draft === true, titleChars: options.title.length },
     }), { notify: false })
@@ -1884,10 +1900,10 @@ export class GitService extends TypertRemoteService {
    *   git/session-workspace-unresolved、git/timeout。
    */
   @Remote
-  async prForBranch(branch: string, signal?: AbortSignal): Promise<PrLinkResult | null> {
+  async prForBranch(gitRepoScope: GitRepoScope, branch: string, signal?: AbortSignal): Promise<PrLinkResult | null> {
     const startedAt = Date.now()
     try {
-      const result = await this.pr.prForBranch(await this.legacyScope(), branch, signal)
+      const result = await this.pr.prForBranch(gitRepoScope, branch, signal)
       logRead(this.logger, 'prForBranch', { found: result !== null, durationMs: Date.now() - startedAt })
       return result
     } catch (cause) {
@@ -1901,25 +1917,49 @@ export class GitService extends TypertRemoteService {
    * 后台 fetch（remote=null 走 upstream 三态缺省解析链，remote-ops 复用）；失败仅
    * logger.warn 不投 UI 错误（后台任务不得弹窗打扰——GCM 弹窗面 README §5 既有注记）；
    * 成功走 afterWrite 语义刷新 behind（R3 帧，R2 去重下净零变化不推帧）。并发防抖：
-   * 上一轮未完成则跳过本轮。
+   * 上一轮未完成则跳过本轮。**本函数绝不 reject**（c4 及以前由 withWrite 的 swallow
+   * 面兜底、c5 起后台 scope 解析的失败出口也走同款 logFailure + auditFail 后吞掉
+   * ——定时器回调 `void this.autoFetchOnce()` 不允许产生 unhandledRejection：
+   * dsh CLI 的 fail-loud 守卫（packages/boot/app-boot 的 proc.on('unhandledRejection')
+   * → report + exit(1)）会把未处理拒绝升格为整个 `dsh web` 进程致命退出）。
    */
   async autoFetchOnce(): Promise<void> {
     if (this.autoFetchInFlight) return
     // 0.4.1 fail-closed（计划 v3 §4 条目 6/R7）：autoFetch 是后台写（remote-tracking
-    // 引用面），`workspaceOverride` 为空时落点跟随「最近会话」的全局解析——多工作区
-    // 下可能 fetch 到别家仓库。override 钉死时目标唯一，保留。debug 一次（后台任务
-    // 不发声于 info/warn——spec §1.0.6）；0.5.0 scope 化后重新设计（R7 缓解登记）。
+    // 引用面），`workspaceOverride` 为空时无唯一落点——多工作区下可能 fetch 到别家
+    // 仓库。override 钉死时目标唯一，保留。debug 一次（后台任务不发声于 info/warn
+    // ——spec §1.0.6）；0.5.0 仍走 override-only（R7），按活跃会话的重新设计归 Phase 3。
     if (this.workspace.overrideConfig === '') {
-      this.logger.debug('git autoFetch skipped (no workspaceOverride; autoFetch paused for multi-workspace safety until per-request scope lands)')
+      this.logger.debug('git autoFetch skipped (no workspaceOverride; autoFetch paused for multi-workspace safety until per-session redesign lands)')
       return
     }
+    // startedAt 前置到 scope 解析之前：解析失败的 auditFail 入环沿用与 withWrite
+    // 失败出口同一的耗时起点（0.4.1 该耗时含解析——逐字保真）。
+    const startedAt = Date.now()
     this.autoFetchInFlight = true
     try {
+      // 后台 scope（非 wire 请求——无调用会话可指）：override 门已过，ScopeResolver
+      // 规则 1 对任何 sessionId 都解析到 override 目录（AUTO_FETCH_SCOPE_SESSION_ID
+      // 仅 wire 身份占位）。**解析失败必须就地接住**：本调用在 withWrite 之前，
+      // 到不了其 swallow 面（0.4.1 的解析在 withWrite 内部——c5 提前后的回归缝隙，
+      // 评审修复）；override 目录运行期失效（realpath 失败）⇒ git/session-workspace-
+      // unresolved 从这里抛出。失败出口 = withWrite 的 swallow 分支同款时序
+      // （errorCodeOf → logFailure warn 级附 code → auditFail 入环 → 吞掉），
+      // 永不向上抛、不进错误帧/错误面板（§7.4 的 fetch 版）。
+      let scope: GitRepoScope
+      try {
+        scope = await this.scopes.resolveForWire(AUTO_FETCH_SCOPE_SESSION_ID)
+      } catch (cause) {
+        const code = errorCodeOf(cause)
+        logFailure(this.logger, 'autoFetch', code)
+        this.auditFail('autoFetch', startedAt, code)
+        return
+      }
       // 后台 fetch 也是写操作（remote-tracking 引用面变更）——双出口同入审计环；op 名
       // 'autoFetch' 与显式 fetch 在环内可辨。logRead:true = 成功日志走 debug 级
       // （读操作纪律，无 logWrite info 行）；swallow:true = 后台任务失败面仅 warn
       // （code 附带），绝不向上抛、不进错误帧/错误面板（§7.4 的 fetch 版）。
-      await this.withWrite('autoFetch', (scope) => this.remoteOps.fetch(scope, { remote: null }), (result) => ({
+      await this.withWrite(scope, 'autoFetch', (s) => this.remoteOps.fetch(s, { remote: null }), (result) => ({
         log: { remote: result.remote, pruned: result.pruned },
         audit: { remote: result.remote, pruned: result.pruned },
       }), { logRead: true, swallow: true })
@@ -1962,17 +2002,18 @@ export class GitService extends TypertRemoteService {
    * 「stream Remote methods must return Iterable/AsyncIterable/RemoteStream」）。
    */
   @Remote({ mode: 'stream' })
-  followStatus(signal?: AbortSignal): RemoteStream<GitStatusFrame, GitFollowCommand> {
-    // 0.5.0 提交序列 4（计划 §3.5）：流挂 legacy 分片（分片键 = LEGACY_SCOPE_SESSION_ID；
-    // 分片不钉死 scope——每帧经 resolveScope 重解析旧全局解析的世界）。wire 面带真
-    // scope 首参（按调用会话分片）随提交序列 5 lookup 接线。
-    const stream = this.statusWatcher.follow(LEGACY_FOLLOW_SCOPE, signal)
-    this.pumpFollowCommands()
+  followStatus(gitRepoScope: GitRepoScope, signal?: AbortSignal): RemoteStream<GitStatusFrame, GitFollowCommand> {
+    // 0.5.0 提交序列 5（计划 §3.3/§6 接口草案）：流挂请求会话的分片（分片键 =
+    // gitRepoScope.sessionId——lookup provider 经 resolveForWire 解析出的请求 scope；
+    // stream 的 lookup 只在开流时解析一次，平台 gateway openStream 实读）。分片不钉死
+    // scope：每帧经 resolveForWire 重解析（c4 已落地），会话目录迁移即时跟随（§3.5）。
+    const stream = this.statusWatcher.follow(gitRepoScope, signal)
+    this.pumpFollowCommands(gitRepoScope)
     return stream
   }
 
-  /** R5 上行命令泵：读本流 uplink（单消费者），`refresh` → watcher.refresh(LEGACY_FOLLOW_SCOPE)——uplink 按分片（c4 中间态 = legacy 分片；c5 换真 scope）。 */
-  private pumpFollowCommands(): void {
+  /** R5 上行命令泵：读本流 uplink（单消费者），`refresh` → watcher.refresh(scope)——uplink 只刷本分片（计划 §3.5）。 */
+  private pumpFollowCommands(scope: GitRepoScope): void {
     const invocation = (this.ctx as unknown as { invocation?: GitInvocationFace }).invocation
     if (invocation === undefined) return
     let upstream: AsyncIterable<unknown>
@@ -1984,7 +2025,7 @@ export class GitService extends TypertRemoteService {
     }
     void (async () => {
       for await (const item of upstream) {
-        if (isGitFollowCommand(item)) this.statusWatcher.refresh(LEGACY_FOLLOW_SCOPE)
+        if (isGitFollowCommand(item)) this.statusWatcher.refresh(scope)
       }
     })().catch(() => {
       // 载波失败/半关闭：流终止由 invocation.signal 与帧流生成器结束承担，无需处理。
@@ -2078,9 +2119,72 @@ export class GitService extends TypertRemoteService {
     }
   }
 
-  /** 供测试与后续模块复用的工作区解析入口（不影响 wire 面）。 */
-  resolveWorkspace(): Promise<GitWorkspaceResolution> {
-    return this.workspace.resolve()
+  /**
+   * ScopeResolver 四切片的结构化读取（0.5.0 提交序列 5，计划 §3.1 ScopeDeps；
+   * readWorkspaceChangesFace/readAgentToolsFace 同款先例——**可选切片，绝不进
+   * static inject**：切片缺席 = 解析规则逐级降级，不阻断服务激活）。切片在解析
+   * 调用点逐次现读（fiber 时序跟随——闭包工厂每调重取，ctx.get strict 抛错吸收）。
+   */
+  private static readSessionsFace(ctx: Context): GitScopeSessionsFace | undefined {
+    try {
+      const candidate: unknown = (ctx as unknown as { get(key: string): unknown }).get('sessions')
+      if (typeof candidate !== 'object' || candidate === null) return undefined
+      const face = candidate as Partial<GitScopeSessionsFace>
+      if (typeof face.get !== 'function') return undefined
+      return candidate as GitScopeSessionsFace
+    } catch {
+      return undefined
+    }
+  }
+
+  /** workingDirectory 切片读取（live 会话的权威目录源；缺席 ⇒ header.cwd 回退）。 */
+  private static readWorkingDirectoryFace(ctx: Context): GitScopeWorkingDirectoryFace | undefined {
+    try {
+      const candidate: unknown = (ctx as unknown as { get(key: string): unknown }).get('workingDirectory')
+      if (typeof candidate !== 'object' || candidate === null) return undefined
+      const face = candidate as Partial<GitScopeWorkingDirectoryFace>
+      if (typeof face.get !== 'function') return undefined
+      return candidate as GitScopeWorkingDirectoryFace
+    } catch {
+      return undefined
+    }
+  }
+
+  /** sessionPersistence 切片读取（归档会话的 header 来源；缺席 ⇒ 归档支降级）。 */
+  private static readSessionPersistenceFace(ctx: Context): GitScopePersistenceFace | undefined {
+    try {
+      const candidate: unknown = (ctx as unknown as { get(key: string): unknown }).get('sessionPersistence')
+      if (typeof candidate !== 'object' || candidate === null) return undefined
+      const face = candidate as Partial<GitScopePersistenceFace>
+      if (typeof face.stat !== 'function') return undefined
+      return candidate as GitScopePersistenceFace
+    } catch {
+      return undefined
+    }
+  }
+
+  /** sessionProjectionCache 切片读取（归档会话的 workingDirectory 投影来源）。 */
+  private static readSessionProjectionCacheFace(ctx: Context): GitScopeProjectionCacheFace | undefined {
+    try {
+      const candidate: unknown = (ctx as unknown as { get(key: string): unknown }).get('sessionProjectionCache')
+      if (typeof candidate !== 'object' || candidate === null) return undefined
+      const face = candidate as Partial<GitScopeProjectionCacheFace>
+      if (typeof face.cachedSnapshot !== 'function') return undefined
+      return candidate as GitScopeProjectionCacheFace
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * 供测试与诊断复用的 wire 解析入口（不影响 wire 面）：{@link ScopeResolver.resolveForWire}
+   * 直通——与 lookup provider resolve 同一失败语义（只抛 RemoteError：override 失效 =
+   * git/session-workspace-unresolved；会话/目录不可用 = git/scope-unavailable）。
+   * 0.5.0 提交序列 5 起 wire 方法一律吃已解析 scope（解析发生在 gateway lookup），
+   * 本入口是测试侧观察「同一个解析器」的唯一通道。
+   */
+  resolveScopeOf(sessionId: string): Promise<GitRepoScope> {
+    return this.scopes.resolveForWire(sessionId)
   }
 
   /**

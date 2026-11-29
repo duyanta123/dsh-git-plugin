@@ -388,7 +388,7 @@ async function makeRestoreWorld(userChangedA = false): Promise<{
 describe('checkpointRestore — 真仓集成（真 git apply -R，world 重读）', () => {
   it('turn 内新增/修改/删除/替换全量恢复：文件消失/回值/重现，worktree 回 HEAD（world 重读）', async () => {
     const { repo, service, headOid } = await makeRestoreWorld()
-    const result = await service.checkpointRestore({ seq: 5, paths: null, acknowledged: true, baseRevision: headOid }) as CheckpointRestoreResult
+    const result = await service.checkpointRestore(scopeOf(repo), { seq: 5, paths: null, acknowledged: true, baseRevision: headOid }) as CheckpointRestoreResult
     expect(result.applied.sort()).toEqual(['a.txt', 'c.txt', 'd.txt', 'r.txt'])
     expect(result.failed).toEqual([])
     // world 重读：新增消失、修改回值、删除重现、coarse 替换回值、worktree 干净（== HEAD）。
@@ -420,7 +420,7 @@ describe('checkpointRestore — 真仓集成（真 git apply -R，world 重读�
     ]])
     const service = makeService(repo, fakeFace(records))
     feedChange(service, 9, 2)
-    const result = await service.checkpointRestore({ seq: 9, paths: null, acknowledged: true, baseRevision: worldHead(repo) }) as CheckpointRestoreResult
+    const result = await service.checkpointRestore(scopeOf(repo), { seq: 9, paths: null, acknowledged: true, baseRevision: worldHead(repo) }) as CheckpointRestoreResult
     expect(result.applied).toEqual(['f.txt'])
     expect(result.failed).toEqual([])
     expect(await import('node:fs/promises').then((fs) => fs.readFile(join(repo, 'nested', 'f.txt'), 'utf8'))).toBe('f1\nf2\nf3\n')
@@ -429,7 +429,7 @@ describe('checkpointRestore — 真仓集成（真 git apply -R，world 重读�
 
   it('turn 后用户再改 a.txt：apply 失败 ⇒ failed 列表（部分成功——已成功项不回滚）', async () => {
     const { repo, service, headOid } = await makeRestoreWorld(true)
-    const result = await service.checkpointRestore({ seq: 5, paths: null, acknowledged: true, baseRevision: headOid }) as CheckpointRestoreResult
+    const result = await service.checkpointRestore(scopeOf(repo), { seq: 5, paths: null, acknowledged: true, baseRevision: headOid }) as CheckpointRestoreResult
     expect(result.applied.sort()).toEqual(['c.txt', 'd.txt', 'r.txt'])
     expect(result.failed).toHaveLength(1)
     expect(result.failed[0]!.path).toBe('a.txt')
@@ -441,15 +441,15 @@ describe('checkpointRestore — 真仓集成（真 git apply -R，world 重读�
 
   it('baseRevision 过期拒绝（零命令）+ unacknowledged 零命令 + 未知 seq ⇒ checkpoint-unavailable', async () => {
     const { repo, service, headOid } = await makeRestoreWorld()
-    const stale = await rejectionOf(() => service.checkpointRestore({ seq: 5, paths: null, acknowledged: true, baseRevision: 'f'.repeat(40) }))
+    const stale = await rejectionOf(() => service.checkpointRestore(scopeOf(repo), { seq: 5, paths: null, acknowledged: true, baseRevision: 'f'.repeat(40) }))
     expect(stale.code).toBe('git/bad-request')
     expect(stale.details).toMatchObject({ reason: 'stale-base-revision', expected: 'f'.repeat(40), actual: headOid })
     expect(existsSync(join(repo, 'c.txt'))).toBe(true)
-    const unacked = await rejectionOf(() => service.checkpointRestore({ seq: 5, paths: null, acknowledged: false, baseRevision: headOid }))
+    const unacked = await rejectionOf(() => service.checkpointRestore(scopeOf(repo), { seq: 5, paths: null, acknowledged: false, baseRevision: headOid }))
     expect(unacked.code).toBe('git/bad-request')
     expect(unacked.details).toMatchObject({ reason: 'unacknowledged' })
     expect(existsSync(join(repo, 'c.txt'))).toBe(true)
-    const unknownSeq = await rejectionOf(() => service.checkpointRestore({ seq: 999, paths: null, acknowledged: true, baseRevision: headOid }))
+    const unknownSeq = await rejectionOf(() => service.checkpointRestore(scopeOf(repo), { seq: 999, paths: null, acknowledged: true, baseRevision: headOid }))
     expect(unknownSeq.code).toBe('git/checkpoint-unavailable')
     expect(unknownSeq.details).toEqual({ seq: 999 })
     expect(existsSync(join(repo, 'c.txt'))).toBe(true)
@@ -457,26 +457,26 @@ describe('checkpointRestore — 真仓集成（真 git apply -R，world 重读�
 
   it('paths 子集恢复 + 空数组 no-paths + 记录外路径 bad-request（零命令）', async () => {
     const { repo, service, headOid } = await makeRestoreWorld()
-    const subset = await service.checkpointRestore({ seq: 5, paths: ['c.txt'], acknowledged: true, baseRevision: headOid }) as CheckpointRestoreResult
+    const subset = await service.checkpointRestore(scopeOf(repo), { seq: 5, paths: ['c.txt'], acknowledged: true, baseRevision: headOid }) as CheckpointRestoreResult
     expect(subset.applied).toEqual(['c.txt'])
     expect(subset.failed).toEqual([])
     expect(existsSync(join(repo, 'c.txt'))).toBe(false)
     expect(await import('node:fs/promises').then((fs) => fs.readFile(join(repo, 'a.txt'), 'utf8'))).toBe('a1\nX2\na3\n')
-    const empty = await rejectionOf(() => service.checkpointRestore({ seq: 5, paths: [], acknowledged: true, baseRevision: headOid }))
+    const empty = await rejectionOf(() => service.checkpointRestore(scopeOf(repo), { seq: 5, paths: [], acknowledged: true, baseRevision: headOid }))
     expect(empty.code).toBe('git/no-paths')
-    const alien = await rejectionOf(() => service.checkpointRestore({ seq: 5, paths: ['nope.txt'], acknowledged: true, baseRevision: headOid }))
+    const alien = await rejectionOf(() => service.checkpointRestore(scopeOf(repo), { seq: 5, paths: ['nope.txt'], acknowledged: true, baseRevision: headOid }))
     expect(alien.code).toBe('git/bad-request')
     expect(alien.details).toMatchObject({ reason: 'invalid-options' })
     expect(existsSync(join(repo, 'c.txt'))).toBe(false) // 守卫失败后零命令（c.txt 未复活）
   })
 
   it('binary/oversized 记录：恢复面 failed（部分成功——其余文本文件照常恢复）', async () => {
-    const { service, headOid, records } = await makeRestoreWorld()
+    const { repo, service, headOid, records } = await makeRestoreWorld()
     records.get(5)!.files.push({ path: 'bin.dat', display: 'bin.dat', added: 0, deleted: 0 })
     records.get(5)!.diffs.set(4, { kind: 'binary', path: 'bin.dat', display: 'bin.dat' })
     records.get(5)!.files.push({ path: 'huge.txt', display: 'huge.txt', added: 0, deleted: 0 })
     records.get(5)!.diffs.set(5, { kind: 'oversized', path: 'huge.txt', display: 'huge.txt' })
-    const result = await service.checkpointRestore({ seq: 5, paths: null, acknowledged: true, baseRevision: headOid }) as CheckpointRestoreResult
+    const result = await service.checkpointRestore(scopeOf(repo), { seq: 5, paths: null, acknowledged: true, baseRevision: headOid }) as CheckpointRestoreResult
     expect(result.applied.sort()).toEqual(['a.txt', 'c.txt', 'd.txt', 'r.txt'])
     const reasons = new Map(result.failed.map((row) => [row.path, row.reason]))
     expect(reasons.get('bin.dat')).toContain('binary')
@@ -503,7 +503,7 @@ describe('checkpointRestore — 真仓集成（真 git apply -R，world 重读�
     ]])
     const service = makeService(repo, fakeFace(records))
     feedChange(service, 8, 1)
-    const result = await service.checkpointRestore({ seq: 8, paths: null, acknowledged: true, baseRevision: worldHead(repo) }) as CheckpointRestoreResult
+    const result = await service.checkpointRestore(scopeOf(repo), { seq: 8, paths: null, acknowledged: true, baseRevision: worldHead(repo) }) as CheckpointRestoreResult
     expect(result.failed).toEqual([])
     expect(result.applied).toEqual(['eol.txt'])
     expect(await import('node:fs/promises').then((fs) => fs.readFile(join(repo, 'eol.txt'), 'utf8'))).toBe('one\r\ntwo\r\n')
@@ -511,10 +511,10 @@ describe('checkpointRestore — 真仓集成（真 git apply -R，world 重读�
   })
 
   it('审计双出口：成功 ok:true 入环；stale-base 失败 ok:false + code 入环（§6.5 纪律）', async () => {
-    const { service, headOid } = await makeRestoreWorld()
+    const { repo, service, headOid } = await makeRestoreWorld()
     void headOid
-    await service.checkpointRestore({ seq: 5, paths: null, acknowledged: true, baseRevision: headOid })
-    await rejectionOf(() => service.checkpointRestore({ seq: 5, paths: null, acknowledged: true, baseRevision: 'f'.repeat(40) }))
+    await service.checkpointRestore(scopeOf(repo), { seq: 5, paths: null, acknowledged: true, baseRevision: headOid })
+    await rejectionOf(() => service.checkpointRestore(scopeOf(repo), { seq: 5, paths: null, acknowledged: true, baseRevision: 'f'.repeat(40) }))
     const log = await service.auditLog({ limit: 10 })
     const rows = log.entries.filter((entry) => entry.op === 'checkpointRestore')
     expect(rows.length).toBeGreaterThanOrEqual(2)
@@ -529,11 +529,11 @@ describe('checkpointRestore — sessionId 判别半 + recorder 封顶如实分�
   it('多会话 seq 碰撞：裸 seq 歧义硬拒（零命令）；带 sessionId 唯一解析照常恢复（world 重读）', async () => {
     const { repo, service, headOid } = await makeRestoreWorld()
     feedChange(service, 5, 3, T0, 'sess-b') // 第二会话同 seq ⇒ 跨会话碰撞
-    const ambiguous = await rejectionOf(() => service.checkpointRestore({ seq: 5, paths: null, acknowledged: true, baseRevision: headOid }))
+    const ambiguous = await rejectionOf(() => service.checkpointRestore(scopeOf(repo), { seq: 5, paths: null, acknowledged: true, baseRevision: headOid }))
     expect(ambiguous.code).toBe('git/checkpoint-unavailable')
     expect(String(ambiguous.message)).toContain('several live sessions')
     expect(existsSync(join(repo, 'c.txt'))).toBe(true) // 歧义拒绝零命令
-    const restored = await service.checkpointRestore({ seq: 5, paths: null, acknowledged: true, baseRevision: headOid, sessionId: SID }) as CheckpointRestoreResult
+    const restored = await service.checkpointRestore(scopeOf(repo), { seq: 5, paths: null, acknowledged: true, baseRevision: headOid, sessionId: SID }) as CheckpointRestoreResult
     expect(restored.applied.sort()).toEqual(['a.txt', 'c.txt', 'd.txt', 'r.txt'])
     expect(worldPorcelain(repo)).toBe('')
   })
@@ -541,7 +541,7 @@ describe('checkpointRestore — sessionId 判别半 + recorder 封顶如实分�
   it('restore-all 于封顶记录 fail-closed：checkpoint-unavailable 零命令（文案带 N/M 与补救路径）', async () => {
     const { repo, service, headOid, records } = await makeRestoreWorld()
     records.get(5)!.total = 6 // 4 listed / 6 total——workspace-changes maxFiles 封顶形状
-    const capped = await rejectionOf(() => service.checkpointRestore({ seq: 5, paths: null, acknowledged: true, baseRevision: headOid }))
+    const capped = await rejectionOf(() => service.checkpointRestore(scopeOf(repo), { seq: 5, paths: null, acknowledged: true, baseRevision: headOid }))
     expect(capped.code).toBe('git/checkpoint-unavailable')
     expect(String(capped.message)).toContain('capped to 4 of 6')
     expect(existsSync(join(repo, 'c.txt'))).toBe(true) // 静默欠恢复被前置拒绝（零命令）
@@ -550,14 +550,14 @@ describe('checkpointRestore — sessionId 判别半 + recorder 封顶如实分�
   it('显式 paths 于封顶记录可点名清单内文件；记录外路径文案区分「封顶截去」与「确不在记录」', async () => {
     const { repo, service, headOid, records } = await makeRestoreWorld()
     records.get(5)!.total = 6
-    const subset = await service.checkpointRestore({ seq: 5, paths: ['c.txt'], acknowledged: true, baseRevision: headOid }) as CheckpointRestoreResult
+    const subset = await service.checkpointRestore(scopeOf(repo), { seq: 5, paths: ['c.txt'], acknowledged: true, baseRevision: headOid }) as CheckpointRestoreResult
     expect(subset.applied).toEqual(['c.txt'])
-    const cappedAway = await rejectionOf(() => service.checkpointRestore({ seq: 5, paths: ['ghost.txt'], acknowledged: true, baseRevision: worldHead(repo) }))
+    const cappedAway = await rejectionOf(() => service.checkpointRestore(scopeOf(repo), { seq: 5, paths: ['ghost.txt'], acknowledged: true, baseRevision: worldHead(repo) }))
     expect(cappedAway.code).toBe('git/bad-request')
     expect(String(cappedAway.message)).toContain('cut by the recorder file cap')
     // 未截断记录的同形拒绝维持旧文案——两种「不在清单」可区分。
     const plain = await makeRestoreWorld()
-    const plainAlien = await rejectionOf(() => plain.service.checkpointRestore({ seq: 5, paths: ['ghost.txt'], acknowledged: true, baseRevision: plain.headOid }))
+    const plainAlien = await rejectionOf(() => plain.service.checkpointRestore(scopeOf(repo), { seq: 5, paths: ['ghost.txt'], acknowledged: true, baseRevision: plain.headOid }))
     expect(plainAlien.code).toBe('git/bad-request')
     expect(String(plainAlien.message)).toContain('not part of the checkpoint record')
   })
@@ -627,13 +627,13 @@ describe('attributionGet — 四态求交（mtime 近似判定的确定性控制
 
     // ① face 缺失 ⇒ 全部 unknown（重启前历史 / 服务未挂载）。
     const noFace = makeService(repo)
-    const unknown = await noFace.attributionGet() as AttributionResult
+    const unknown = await noFace.attributionGet(scopeOf(repo)) as AttributionResult
     expect(Object.fromEntries(unknown.entries.map((entry) => [entry.path, entry.attribution])))
       .toEqual({ 'base.txt': 'unknown', 'userfile.txt': 'unknown' })
 
     // ② face 在场但环空 ⇒ 仍 unknown（零命中无从谈起）。
     const emptyRing = makeService(repo, fakeFace(new Map()))
-    expect((await emptyRing.attributionGet() as AttributionResult).entries.every((entry) => entry.attribution === 'unknown')).toBe(true)
+    expect((await emptyRing.attributionGet(scopeOf(repo)) as AttributionResult).entries.every((entry) => entry.attribution === 'unknown')).toBe(true)
 
     // ③ 回合记录命中 base.txt（不命中 userfile.txt）：agent / user 分档。
     const records = new Map<number, FakeRecord>([[
@@ -649,14 +649,14 @@ describe('attributionGet — 四态求交（mtime 近似判定的确定性控制
     feedEnd(served, 4, T0 + 500)
     // base.txt mtime 早于回合结束 ⇒ agent；userfile.txt 零命中（有覆盖）⇒ user。
     await utimes(join(repo, 'base.txt'), new Date(T0 - 1_000), new Date(T0 - 1_000))
-    const servedResult = await served.attributionGet() as AttributionResult
+    const servedResult = await served.attributionGet(scopeOf(repo)) as AttributionResult
     expect(Object.fromEntries(servedResult.entries.map((entry) => [entry.path, entry.attribution])))
       .toEqual({ 'base.txt': 'agent', 'userfile.txt': 'user' })
     expect(servedResult.entries.find((entry) => entry.path === 'base.txt')?.turns).toEqual([4])
 
     // ④ base.txt 回合结束后又被改动（mtime 晚于 endedAt）⇒ mixed。
     await utimes(join(repo, 'base.txt'), new Date(T0 + 60_000), new Date(T0 + 60_000))
-    const mixed = await served.attributionGet() as AttributionResult
+    const mixed = await served.attributionGet(scopeOf(repo)) as AttributionResult
     expect(mixed.entries.find((entry) => entry.path === 'base.txt')?.attribution).toBe('mixed')
 
     // ⑤ 多回合同路径累积 turns（升序）。
@@ -669,7 +669,7 @@ describe('attributionGet — 四态求交（mtime 近似判定的确定性控制
     feedChange(multi, 3, 6, T0 + 1_000)
     feedEnd(multi, 6, T0 + 2_000)
     await utimes(join(repo, 'base.txt'), new Date(T0), new Date(T0))
-    const multiResult = await multi.attributionGet() as AttributionResult
+    const multiResult = await multi.attributionGet(scopeOf(repo)) as AttributionResult
     expect(multiResult.entries.find((entry) => entry.path === 'base.txt')).toMatchObject({
       turns: [4, 6], attribution: 'agent',
     })
@@ -692,7 +692,7 @@ describe('降级路径 — workspaceChanges face 缺失（plan §6.7 降级行�
     const diff = await rejectionOf(() => service.checkpointDiff({ seq: 4, index: 0 }))
     expect(diff.code).toBe('git/checkpoint-unavailable')
     expect(diff.details).toEqual({ seq: 4 })
-    const restore = await rejectionOf(() => service.checkpointRestore({ seq: 4, paths: null, acknowledged: true, baseRevision: worldHead(repo) }))
+    const restore = await rejectionOf(() => service.checkpointRestore(scopeOf(repo), { seq: 4, paths: null, acknowledged: true, baseRevision: worldHead(repo) }))
     expect(restore.code).toBe('git/checkpoint-unavailable')
   })
 

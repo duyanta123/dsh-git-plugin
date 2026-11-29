@@ -166,7 +166,7 @@ describe('branchMerge — ff 三态（[28] §4.7）', () => {
     const mainOid = worldHead(repo)
     expect(mainOid).toBe(baseOid)
 
-    const result = await service.branchMerge({ branch: 'side', fastForward: 'ff-only', acknowledged: true, baseRevision: mainOid })
+    const result = await service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'ff-only', acknowledged: true, baseRevision: mainOid })
     expect(result).toEqual({ oldOid: mainOid, newOid: sideOid, fastForward: true })
     // world 重读：HEAD 前进到 side、无合并提交（parents=1）、干净、文件落盘。
     expect(worldHead(repo)).toBe(sideOid)
@@ -193,7 +193,7 @@ describe('branchMerge — ff 三态（[28] §4.7）', () => {
     expect(worldRev(repo, 'v1')).not.toBe(sideOid)
     expect(worldRev(repo, 'v1^{commit}')).toBe(sideOid)
 
-    const result = await service.branchMerge({ branch: 'v1', fastForward: 'ff-only', acknowledged: true, baseRevision: mainOid })
+    const result = await service.branchMerge(scopeOf(repo), { branch: 'v1', fastForward: 'ff-only', acknowledged: true, baseRevision: mainOid })
     expect(result).toEqual({ oldOid: mainOid, newOid: sideOid, fastForward: true })
     // world 重读：HEAD 前进到剥壳 commit（tag 指向提交）、无合并提交、干净。
     expect(worldHead(repo)).toBe(sideOid)
@@ -203,7 +203,7 @@ describe('branchMerge — ff 三态（[28] §4.7）', () => {
 
   it('ff-only 不可 ff 拒绝：git-error（fast-forward refused）、world 不动（零命令）', async () => {
     const { repo, service, sideOid, mainOid } = await makeForkWorld('ff-only-refused')
-    const rejection = await rejectionOf(() => service.branchMerge({ branch: 'side', fastForward: 'ff-only', acknowledged: true, baseRevision: mainOid }))
+    const rejection = await rejectionOf(() => service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'ff-only', acknowledged: true, baseRevision: mainOid }))
     expect(rejection.code).toBe('git/git-error')
     expect(rejection.details.op).toBe('merge')
     expect(String(rejection.message)).toContain('fast-forward refused')
@@ -223,7 +223,7 @@ describe('branchMerge — ff 三态（[28] §4.7）', () => {
     git(repo, 'checkout', '-q', 'main')
     const mainOid = worldHead(repo)
 
-    const result = await service.branchMerge({
+    const result = await service.branchMerge(scopeOf(repo), {
       branch: 'side', fastForward: 'no-ff', message: 'verify-load merge msg', acknowledged: true, baseRevision: mainOid,
     })
     expect(result.fastForward).toBe(false)
@@ -249,7 +249,7 @@ describe('branchMerge — ff 三态（[28] §4.7）', () => {
     const ffSide = await commitFile(ff.repo, 'side.txt', 'side\n', 'side edit')
     git(ff.repo, 'checkout', '-q', 'main')
     const ffMain = worldHead(ff.repo)
-    const autoFf = await ff.service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: ffMain })
+    const autoFf = await ff.service.branchMerge(scopeOf(ff.repo), { branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: ffMain })
     expect(autoFf).toEqual({ oldOid: ffMain, newOid: ffSide, fastForward: true })
     expect(worldHead(ff.repo)).toBe(ffSide)
     expect(worldHeadParents(ff.repo)).toHaveLength(2) // [commit, base]——无合并提交
@@ -257,7 +257,7 @@ describe('branchMerge — ff 三态（[28] §4.7）', () => {
     // 态 2：分叉（干净双文件改动）⇒ 合并提交。
     const records: SpawnRecord[] = []
     const fork = await makeForkWorld('auto-commit', records)
-    const autoCommit = await fork.service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: fork.mainOid })
+    const autoCommit = await fork.service.branchMerge(scopeOf(fork.repo), { branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: fork.mainOid })
     expect(autoCommit.fastForward).toBe(false)
     expect(autoCommit.oldOid).toBe(fork.mainOid)
     const parents = worldHeadParents(fork.repo)
@@ -273,11 +273,11 @@ describe('branchMerge — ff 三态（[28] §4.7）', () => {
 
   it('up-to-date 幂等成功：已合并分支再 merge ⇒ 成功、HEAD 不动、fastForward=false（不谎报 ff）', async () => {
     const { repo, service, sideOid } = await makeForkWorld('up-to-date')
-    const first = await service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: worldHead(repo) })
+    const first = await service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: worldHead(repo) })
     expect(first.fastForward).toBe(false)
     const mergedHead = worldHead(repo)
     // 再 merge 同一分支：git "Already up to date."——exit 0 成功路径，零提交。
-    const again = await service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mergedHead })
+    const again = await service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mergedHead })
     expect(again).toEqual({ oldOid: mergedHead, newOid: mergedHead, fastForward: false })
     expect(worldHead(repo)).toBe(mergedHead)
     expect(worldHeadParents(repo)).toHaveLength(3) // 仍是那一笔合并提交
@@ -289,7 +289,7 @@ describe('branchMerge — ff 三态（[28] §4.7）', () => {
 describe('branchMerge — 冲突与 continue 链（[28] × 批次一组合）', () => {
   it('冲突 ⇒ merge-conflict op merge + conflicted 回读一致 + abortable + MERGE_HEAD；abort 回原 HEAD', async () => {
     const { repo, service, mainOid } = await makeConflictWorld('merge-conflict')
-    const rejection = await rejectionOf(() => service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mainOid }))
+    const rejection = await rejectionOf(() => service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mainOid }))
     expect(rejection.code).toBe('git/merge-conflict')
     expect(rejection.details.op).toBe('merge')
     expect(rejection.details.conflicted).toEqual(['f.txt'])
@@ -300,14 +300,14 @@ describe('branchMerge — 冲突与 continue 链（[28] × 批次一组合）', 
     expect(worldUnmerged(repo)).toEqual(rejection.details.conflicted)
 
     // 叠加拒绝：中间态在场 ⇒ operation-in-progress op 'merge'（零命令）。
-    const overlap = await rejectionOf(() => service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: worldHead(repo) }))
+    const overlap = await rejectionOf(() => service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: worldHead(repo) }))
     expect(overlap.code).toBe('git/operation-in-progress')
     expect(overlap.details.op).toBe('merge')
     expect(worldHead(repo)).toBe(mainOid)
     expect(worldUnmerged(repo)).toEqual(['f.txt'])
 
     // abort 治愈：aborted=merge、回原 HEAD、MERGE_HEAD 清空、干净、内容复原。
-    const aborted = await service.abortOperation()
+    const aborted = await service.abortOperation(scopeOf(repo))
     expect(aborted).toEqual({ aborted: 'merge' })
     expect(worldHead(repo)).toBe(mainOid)
     expect(pseudoHeadExists(repo, 'MERGE_HEAD')).toBe(false)
@@ -324,7 +324,7 @@ describe('branchMerge — 冲突与 continue 链（[28] × 批次一组合）', 
     await commitFile(repo, '文档.txt', 'side f\n', 'side edit')
     git(repo, 'checkout', '-q', 'main')
     const mainOid = await commitFile(repo, '文档.txt', 'main f\n', 'main edit')
-    const rejection = await rejectionOf(() => service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mainOid }))
+    const rejection = await rejectionOf(() => service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mainOid }))
     expect(rejection.code).toBe('git/merge-conflict')
     expect(rejection.details.op).toBe('merge')
     // -z 口径：NUL 分隔、路径原样字节——行分割口径（旧实现）在 core.quotepath 缺省下
@@ -339,13 +339,13 @@ describe('branchMerge — 冲突与 continue 链（[28] × 批次一组合）', 
 
   it('continue 链：冲突→conflictResolve(theirs)→operationContinue⇒done:true，merge 提交 parents=2 且第二父=side tip', async () => {
     const { repo, service, sideOid, mainOid } = await makeConflictWorld('merge-continue')
-    const rejection = await rejectionOf(() => service.branchMerge({ branch: 'side', fastForward: 'no-ff', acknowledged: true, baseRevision: mainOid }))
+    const rejection = await rejectionOf(() => service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'no-ff', acknowledged: true, baseRevision: mainOid }))
     expect(rejection.code).toBe('git/merge-conflict')
 
     // 批次一组合：面板解决（theirs）→ continue（GIT_EDITOR=true 防挂起——conflicts.ts）。
-    const resolved = await service.conflictResolve({ choices: [{ path: 'f.txt', resolution: 'theirs' }] })
+    const resolved = await service.conflictResolve(scopeOf(repo), { choices: [{ path: 'f.txt', resolution: 'theirs' }] })
     expect(resolved.resolved).toEqual(['f.txt'])
-    const continued = await service.operationContinue()
+    const continued = await service.operationContinue(scopeOf(repo))
     expect(continued).toEqual({ op: 'merge', done: true, conflicted: [] })
 
     // world：合并提交落地（parents = [merge, main, side]）、中间态清空、干净、内容=theirs。
@@ -364,7 +364,7 @@ describe('branchMerge — 守卫负路径（零命令；[28] §4.3 ①②③⑤�
   it('dirty 拒绝：untracked 在场 ⇒ dirty-worktree（pathCount=1、branch=main；零命令）', async () => {
     const { repo, service, mainOid } = await makeForkWorld('merge-dirty')
     await writeFile(join(repo, 'loose.txt'), 'loose\n', 'utf8')
-    const rejection = await rejectionOf(() => service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mainOid }))
+    const rejection = await rejectionOf(() => service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mainOid }))
     expect(rejection.code).toBe('git/dirty-worktree')
     expect(rejection.details.branch).toBe('main')
     expect(rejection.details.pathCount).toBe(1)
@@ -378,7 +378,7 @@ describe('branchMerge — 守卫负路径（零命令；[28] §4.3 ①②③⑤�
     const { repo, service, sideOid, mainOid } = await makeForkWorld('merge-stale')
     const stale = await commitFile(repo, 'late.txt', 'late\n', 'main late edit')
     expect(stale).not.toBe(mainOid)
-    const rejection = await rejectionOf(() => service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mainOid }))
+    const rejection = await rejectionOf(() => service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mainOid }))
     expect(rejection.code).toBe('git/bad-request')
     expect(rejection.details.reason).toBe('stale-base-revision')
     expect(rejection.details.expected).toBe(mainOid)
@@ -391,12 +391,12 @@ describe('branchMerge — 守卫负路径（零命令；[28] §4.3 ①②③⑤�
 
   it('unacknowledged ⇒ bad-request unacknowledged（零命令）；unknown branch ⇒ unknown-revision', async () => {
     const { repo, service, mainOid } = await makeForkWorld('merge-guards')
-    const unack = await rejectionOf(() => service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: false, baseRevision: mainOid }))
+    const unack = await rejectionOf(() => service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'auto', acknowledged: false, baseRevision: mainOid }))
     expect(unack.code).toBe('git/bad-request')
     expect(unack.details.reason).toBe('unacknowledged')
     expect(worldHead(repo)).toBe(mainOid)
 
-    const unknown = await rejectionOf(() => service.branchMerge({ branch: 'no-such-branch', fastForward: 'auto', acknowledged: true, baseRevision: mainOid }))
+    const unknown = await rejectionOf(() => service.branchMerge(scopeOf(repo), { branch: 'no-such-branch', fastForward: 'auto', acknowledged: true, baseRevision: mainOid }))
     expect(unknown.code).toBe('git/unknown-revision')
     expect(unknown.details.op).toBe('branchMerge')
     expect(unknown.details.revision).toBe('no-such-branch')
@@ -422,7 +422,7 @@ describe('rebase — 线性与 onto（[29] §4.7）', () => {
     // 变基作用于当前分支——回到 side（默认分支系 = 当前分支，§4.3）。
     git(repo, 'checkout', '-q', 'side')
 
-    const result = await service.rebase({ upstream: 'main', acknowledged: true, baseRevision: sideTip })
+    const result = await service.rebase(scopeOf(repo), { upstream: 'main', acknowledged: true, baseRevision: sideTip })
     expect(result.done).toBe(true)
     expect(result.oldOid).toBe(sideTip)
     expect(result.newOid).not.toBe(sideTip)
@@ -453,7 +453,7 @@ describe('rebase — 线性与 onto（[29] §4.7）', () => {
     // 变基作用于当前分支——回到 side（默认分支系 = 当前分支，§4.3）。
     git(repo, 'checkout', '-q', 'side')
 
-    const result = await service.rebase({ upstream: baseOid, onto: 'main', acknowledged: true, baseRevision: sideTip })
+    const result = await service.rebase(scopeOf(repo), { upstream: baseOid, onto: 'main', acknowledged: true, baseRevision: sideTip })
     expect(result.done).toBe(true)
     expect(result.newOid).toBe(worldHead(repo))
     // world 重读：side = main + 两笔重放（upstream..HEAD = side 两笔落新基 main）。
@@ -472,7 +472,7 @@ describe('rebase — 线性与 onto（[29] §4.7）', () => {
     git(repo, 'checkout', '-qb', 'side')
     const sideTip = await commitFile(repo, 'side.txt', 'side\n', 'side edit')
     // main 未动：side 已是 main 的线性后代 ⇒ "Current branch ... is up to date"（零重写）。
-    const result = await service.rebase({ upstream: 'main', acknowledged: true, baseRevision: sideTip })
+    const result = await service.rebase(scopeOf(repo), { upstream: 'main', acknowledged: true, baseRevision: sideTip })
     expect(result).toEqual({ oldOid: sideTip, newOid: sideTip, done: true })
     expect(worldHead(repo)).toBe(sideTip)
     expect(worldCount(repo, 'main..side')).toBe(1)
@@ -501,7 +501,7 @@ describe('rebase — 冲突循环与 abort（[29] × 批次一组合）', () => 
     const sideTip = worldRev(repo, 'side')
     // 变基作用于当前分支——回到 side（默认分支系 = 当前分支，§4.3）。
     git(repo, 'checkout', '-q', 'side')
-    const first = await rejectionOf(() => service.rebase({ upstream: 'main', acknowledged: true, baseRevision: sideTip }))
+    const first = await rejectionOf(() => service.rebase(scopeOf(repo), { upstream: 'main', acknowledged: true, baseRevision: sideTip }))
     expect(first.code).toBe('git/merge-conflict')
     expect(first.details.op).toBe('rebase')
     expect(first.details.conflicted).toEqual(['f.txt'])
@@ -510,16 +510,16 @@ describe('rebase — 冲突循环与 abort（[29] × 批次一组合）', () => 
     expect(gitDirState(repo, 'rebase-merge') || gitDirState(repo, 'rebase-apply')).toBe(true)
 
     // 第一轮：resolve f.txt（theirs）→ continue #1 ⇒ 提交第一笔、推进到第二笔 ⇒ 第二冲突。
-    await service.conflictResolve({ choices: [{ path: 'f.txt', resolution: 'theirs' }] })
-    const second = await service.operationContinue()
+    await service.conflictResolve(scopeOf(repo), { choices: [{ path: 'f.txt', resolution: 'theirs' }] })
+    const second = await service.operationContinue(scopeOf(repo))
     expect(second).toEqual({ op: 'rebase', done: false, conflicted: ['g.txt'] })
     expect(worldUnmerged(repo)).toEqual(['g.txt'])
     // 第一笔已重放落盘（world：f.txt = theirs 内容）。
     expect(await readFile(join(repo, 'f.txt'), 'utf8')).toBe('side f\n')
 
     // 第二轮：resolve g.txt（theirs）→ continue #2 ⇒ done:true。
-    await service.conflictResolve({ choices: [{ path: 'g.txt', resolution: 'theirs' }] })
-    const third = await service.operationContinue()
+    await service.conflictResolve(scopeOf(repo), { choices: [{ path: 'g.txt', resolution: 'theirs' }] })
+    const third = await service.operationContinue(scopeOf(repo))
     expect(third).toEqual({ op: 'rebase', done: true, conflicted: [] })
 
     // world：side = main + 两笔重放、subjects/内容/中间态清空/干净。
@@ -538,11 +538,11 @@ describe('rebase — 冲突循环与 abort（[29] × 批次一组合）', () => 
   it('abort 回原 HEAD：rebase 目录清除、side 原提交复原（world 重读）', async () => {
     const { repo, service, sideTip, mainOid } = await makeRebaseConflictWorld('rb-abort')
     git(repo, 'checkout', '-q', 'side')
-    const rejection = await rejectionOf(() => service.rebase({ upstream: 'main', acknowledged: true, baseRevision: sideTip }))
+    const rejection = await rejectionOf(() => service.rebase(scopeOf(repo), { upstream: 'main', acknowledged: true, baseRevision: sideTip }))
     expect(rejection.code).toBe('git/merge-conflict')
     expect(worldUnmerged(repo)).toEqual(['f.txt'])
 
-    const aborted = await service.abortOperation()
+    const aborted = await service.abortOperation(scopeOf(repo))
     expect(aborted).toEqual({ aborted: 'rebase' })
     // world：回 side 原 tip、rebase 目录清除、干净、内容复原为 side 版。
     expect(worldHead(repo)).toBe(sideTip)
@@ -557,10 +557,10 @@ describe('rebase — 冲突循环与 abort（[29] × 批次一组合）', () => 
   it('守卫：unacknowledged / unknown upstream（零命令）', async () => {
     const { repo, service, sideTip } = await makeRebaseConflictWorld('rb-guards')
     git(repo, 'checkout', '-q', 'side')
-    const unack = await rejectionOf(() => service.rebase({ upstream: 'main', acknowledged: false, baseRevision: sideTip }))
+    const unack = await rejectionOf(() => service.rebase(scopeOf(repo), { upstream: 'main', acknowledged: false, baseRevision: sideTip }))
     expect(unack.code).toBe('git/bad-request')
     expect(unack.details.reason).toBe('unacknowledged')
-    const unknown = await rejectionOf(() => service.rebase({ upstream: 'no-such-ref', acknowledged: true, baseRevision: sideTip }))
+    const unknown = await rejectionOf(() => service.rebase(scopeOf(repo), { upstream: 'no-such-ref', acknowledged: true, baseRevision: sideTip }))
     expect(unknown.code).toBe('git/unknown-revision')
     expect(unknown.details.op).toBe('rebase')
     expect(unknown.details.revision).toBe('no-such-ref')

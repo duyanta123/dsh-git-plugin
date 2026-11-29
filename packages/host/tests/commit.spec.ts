@@ -116,7 +116,7 @@ async function writeHook(repo: string, name: string, body: string): Promise<void
 /** 暂存一个文件再走服务提交的便捷路径。 */
 async function stageViaService(harness: Harness, repo: string, rel: string, content: string): Promise<void> {
   await writeFile(join(repo, rel), content, 'utf8')
-  await harness.service.stage([rel])
+  await harness.service.stage(scopeOf(repo), [rel])
 }
 
 describe('git.commit — 正常路径（spec §1.4）', () => {
@@ -125,7 +125,7 @@ describe('git.commit — 正常路径（spec §1.4）', () => {
     const harness = makeService(repo)
     await stageViaService(harness, repo, 'a.txt', '内容一\n')
     const message = 'feat(scope): 支持中文提交主题\n\n正文第一行：多行体。\n正文第二行：含特殊字符 "quotes" 与 $dollar。\n'
-    const result = await harness.service.commit({ message, amend: false, skipHooks: false })
+    const result = await harness.service.commit(scopeOf(repo), { message, amend: false, skipHooks: false })
     expect(result.amended).toBe(false)
     expect(result.branch).toBe('main')
     expect(result.shortOid).toBe(result.oid.slice(0, 7))
@@ -139,7 +139,7 @@ describe('git.commit — 正常路径（spec §1.4）', () => {
     const repo = await scratchRepo('dshgit-commit-first-', cleanups, { name: 't', email: 't@example.com' })
     const harness = makeService(repo)
     await stageViaService(harness, repo, 'first.txt', 'initial\n')
-    const result = await harness.service.commit({ message: 'feat: 首提交\n', amend: false, skipHooks: false })
+    const result = await harness.service.commit(scopeOf(repo), { message: 'feat: 首提交\n', amend: false, skipHooks: false })
     expect(result.branch).toBe('main')
     // world 重读：仓库恰有一个提交（根提交）。
     expect(commitCount(repo)).toBe(1)
@@ -150,7 +150,7 @@ describe('git.commit — 正常路径（spec §1.4）', () => {
     const repo = await scratchRepo('dshgit-commit-conv-', cleanups, { name: 't', email: 't@example.com' })
     const harness = makeService(repo)
     await stageViaService(harness, repo, 'a.txt', 'x\n')
-    const result = await harness.service.commit({ message: '随手写的消息（非 conventional）\n', amend: false, skipHooks: false })
+    const result = await harness.service.commit(scopeOf(repo), { message: '随手写的消息（非 conventional）\n', amend: false, skipHooks: false })
     expect(result.oid).toBe(headOid(repo)) // world 重读：提交真实存在
   })
 })
@@ -160,7 +160,7 @@ describe('git.commit — 守卫链（spec §1.4 顺序：身份 → 空提交保
     const repo = await scratchRepo('dshgit-commit-idless-', cleanups) // 无本地身份
     const harness = makeService(repo)
     await writeFile(join(repo, 'a.txt'), 'x\n', 'utf8')
-    const error = await harness.service.commit({ message: 'feat: x\n', amend: false, skipHooks: false }).then(
+    const error = await harness.service.commit(scopeOf(repo), { message: 'feat: x\n', amend: false, skipHooks: false }).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -181,7 +181,7 @@ describe('git.commit — 守卫链（spec §1.4 顺序：身份 → 空提交保
     git(repo, 'add', 'a.txt')
     git(repo, 'commit', '-qm', 'base')
     const before = commitCount(repo)
-    const error = await harness.service.commit({ message: 'feat: nothing\n', amend: false, skipHooks: false }).then(
+    const error = await harness.service.commit(scopeOf(repo), { message: 'feat: nothing\n', amend: false, skipHooks: false }).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -194,7 +194,7 @@ describe('git.commit — 守卫链（spec §1.4 顺序：身份 → 空提交保
   it('空提交保护：unborn 且 index 为空 → 同样 git/nothing-staged（unborn 对空树隐式比较，本机实测）', async () => {
     const repo = await scratchRepo('dshgit-commit-unborn-empty-', cleanups, { name: 't', email: 't@example.com' })
     const harness = makeService(repo)
-    await expect(harness.service.commit({ message: 'feat: x\n', amend: false, skipHooks: false }))
+    await expect(harness.service.commit(scopeOf(repo), { message: 'feat: x\n', amend: false, skipHooks: false }))
       .rejects.toMatchObject({ code: 'git/nothing-staged' })
   })
 
@@ -206,9 +206,9 @@ describe('git.commit — 守卫链（spec §1.4 顺序：身份 → 空提交保
     git(repo, 'commit', '-qm', 'base')
     await writeFile(join(repo, 'a.txt'), 'two\n', 'utf8')
     git(repo, 'add', 'a.txt') // staged 非空：越守卫 2，落守卫 3
-    await expect(harness.service.commit({ message: '', amend: false, skipHooks: false }))
+    await expect(harness.service.commit(scopeOf(repo), { message: '', amend: false, skipHooks: false }))
       .rejects.toMatchObject({ code: 'git/empty-message' })
-    await expect(harness.service.commit({ message: '   \n\t  \n', amend: false, skipHooks: false }))
+    await expect(harness.service.commit(scopeOf(repo), { message: '   \n\t  \n', amend: false, skipHooks: false }))
       .rejects.toMatchObject({ code: 'git/empty-message' })
     // world 重读：staged 仍在（未消费），无新提交。
     expect(git(repo, 'diff', '--cached', '--name-only').trim()).toBe('a.txt')
@@ -224,7 +224,7 @@ describe('git.commit — amend 两路 [清单 19]（spec §1.4）', () => {
     git(repo, 'commit', '-qm', 'original')
     const originalOid = headOid(repo)
     const originalTree = headTreeOid(repo)
-    const result = await harness.service.commit({ message: 'feat: rewritten subject\n', amend: true, skipHooks: false })
+    const result = await harness.service.commit(scopeOf(repo), { message: 'feat: rewritten subject\n', amend: true, skipHooks: false })
     expect(result.amended).toBe(true)
     expect(result.oid).not.toBe(originalOid)
     expect(headTreeOid(repo)).toBe(originalTree) // world 重读：tree 未变（仅 message 改写）
@@ -239,7 +239,7 @@ describe('git.commit — amend 两路 [清单 19]（spec §1.4）', () => {
     await writeFile(join(repo, 'a.txt'), 'one\n', 'utf8')
     git(repo, 'add', 'a.txt')
     git(repo, 'commit', '-qm', 'original subject\n\noriginal body\n')
-    const result = await harness.service.commit({ message: '   \n', amend: true, skipHooks: false })
+    const result = await harness.service.commit(scopeOf(repo), { message: '   \n', amend: true, skipHooks: false })
     expect(result.amended).toBe(true)
     // 不断言 oid 变化（M6 模块修正的既有 flake，HEAD 上 stash 后 3/3 复现）：
     // --no-edit 未改任何内容时，同一秒内的 amend 产出**同一提交对象**（tree/parents/
@@ -258,7 +258,7 @@ describe('git.commit — hook 面 [清单 20]（失败分类 / 绕过 / 改写�
     await writeHook(repo, 'pre-commit', 'echo "pre-commit hook rejects this change" >&2\nexit 1\n')
     await stageViaService(harness, repo, 'a.txt', 'one\n')
     const before = commitCount(repo)
-    const error = await harness.service.commit({ message: 'feat: hooked\n', amend: false, skipHooks: false }).then(
+    const error = await harness.service.commit(scopeOf(repo), { message: 'feat: hooked\n', amend: false, skipHooks: false }).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -278,7 +278,7 @@ describe('git.commit — hook 面 [清单 20]（失败分类 / 绕过 / 改写�
     const harness = makeService(repo)
     await writeHook(repo, 'pre-commit', 'exit 1\n')
     await stageViaService(harness, repo, 'a.txt', 'one\n')
-    const result = await harness.service.commit({ message: 'chore: skip hooks\n', amend: false, skipHooks: true })
+    const result = await harness.service.commit(scopeOf(repo), { message: 'chore: skip hooks\n', amend: false, skipHooks: true })
     expect(result.branch).toBe('main')
     expect(headMessage(repo)).toBe('chore: skip hooks\n\n')
   })
@@ -288,7 +288,7 @@ describe('git.commit — hook 面 [清单 20]（失败分类 / 绕过 / 改写�
     const harness = makeService(repo)
     await writeHook(repo, 'commit-msg', 'printf "[hook-signed]\\n" >> "$1"\nexit 0\n')
     await stageViaService(harness, repo, 'a.txt', 'one\n')
-    const result = await harness.service.commit({ message: 'feat: signed\n', amend: false, skipHooks: false })
+    const result = await harness.service.commit(scopeOf(repo), { message: 'feat: signed\n', amend: false, skipHooks: false })
     expect(result.message).toBe('feat: signed\n[hook-signed]')
     expect(headMessage(repo)).toBe('feat: signed\n[hook-signed]\n\n')
   })
@@ -301,7 +301,7 @@ describe('git.commit — hook 面 [清单 20]（失败分类 / 绕过 / 改写�
     await writeHook(repo, 'pre-commit', 'while :; do :; done\n')
     await stageViaService(harness, repo, 'a.txt', 'one\n')
     const before = commitCount(repo)
-    const error = await harness.service.commit({ message: 'feat: slow\n', amend: false, skipHooks: false }).then(
+    const error = await harness.service.commit(scopeOf(repo), { message: 'feat: slow\n', amend: false, skipHooks: false }).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -320,7 +320,7 @@ describe('git.commit — trailers（[清单 18]）与 process 捕获（[清单 6
     const repo = await scratchRepo('dshgit-commit-trailers-', cleanups, { name: 't', email: 't@example.com' })
     const harness = makeService(repo)
     await stageViaService(harness, repo, 'a.txt', 'one\n')
-    const result = await harness.service.commit({
+    const result = await harness.service.commit(scopeOf(repo), {
       message: 'feat: pair work\n\n正文说明。\n',
       amend: false,
       skipHooks: false,
@@ -343,7 +343,7 @@ describe('git.commit — trailers（[清单 18]）与 process 捕获（[清单 6
     await stageViaService(harness, repo, 'a.txt', 'one\n')
     const before = commitCount(repo)
     for (const bad of ['no-colon-here', '1invalid: value', 'Key:', 'Key:   ']) {
-      const error = await harness.service.commit({
+      const error = await harness.service.commit(scopeOf(repo), {
         message: 'feat: never lands\n', amend: false, skipHooks: false, trailers: [bad],
       }).then(
         () => { throw new Error(`expected rejection for ${JSON.stringify(bad)}`) },
@@ -361,9 +361,9 @@ describe('git.commit — trailers（[清单 18]）与 process 捕获（[清单 6
     const repo = await scratchRepo('dshgit-commit-noedit-tl-', cleanups, { name: 't', email: 't@example.com' })
     const harness = makeService(repo)
     await stageViaService(harness, repo, 'a.txt', 'one\n')
-    await harness.service.commit({ message: 'feat: base\n', amend: false, skipHooks: false })
+    await harness.service.commit(scopeOf(repo), { message: 'feat: base\n', amend: false, skipHooks: false })
     const before = commitCount(repo)
-    const error = await harness.service.commit({
+    const error = await harness.service.commit(scopeOf(repo), {
       message: '   \n', amend: true, skipHooks: false, trailers: ['Co-authored-by: A <a@example.com>'],
     }).then(
       () => { throw new Error('expected rejection') },
@@ -379,7 +379,7 @@ describe('git.commit — trailers（[清单 18]）与 process 捕获（[清单 6
     const repo = await scratchRepo('dshgit-commit-process-', cleanups, { name: 't', email: 't@example.com' })
     const harness = makeService(repo)
     await stageViaService(harness, repo, 'a.txt', 'one\n')
-    const result = await harness.service.commit({ message: 'feat: with output\n', amend: false, skipHooks: false })
+    const result = await harness.service.commit(scopeOf(repo), { message: 'feat: with output\n', amend: false, skipHooks: false })
     expect(result.process).not.toBeNull()
     const processOutput = result.process!
     expect(processOutput.timedOut).toBe(false)
@@ -396,7 +396,7 @@ describe('git.commit — trailers（[清单 18]）与 process 捕获（[清单 6
     const harness = makeService(repo)
     await writeHook(repo, 'pre-commit', 'echo hook-stdout-marker\necho hook-stderr-marker >&2\nexit 0\n')
     await stageViaService(harness, repo, 'a.txt', 'one\n')
-    const result = await harness.service.commit({ message: 'feat: hook echo\n', amend: false, skipHooks: false })
+    const result = await harness.service.commit(scopeOf(repo), { message: 'feat: hook echo\n', amend: false, skipHooks: false })
     expect(result.process).not.toBeNull()
     // hook 的 stdout 由 git 转发进进程输出（git 不做 per-hook 归因——诚实命名注）。
     expect(result.process!.stdout + result.process!.stderr).toContain('hook-stdout-marker')

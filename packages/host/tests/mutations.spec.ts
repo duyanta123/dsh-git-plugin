@@ -93,7 +93,7 @@ describe('git.stage（spec §1.3）', () => {
     await write(repo, 'a.txt', 'one modified\n')
     await write(repo, 'b.txt', 'new\n')
     const { service } = makeService(repo)
-    const result = await service.stage(['a.txt', 'b.txt'])
+    const result = await service.stage(scopeOf(repo), ['a.txt', 'b.txt'])
     expect(result).toEqual({ staged: 2 })
     // world 重读：a.txt 暂存修改、b.txt 暂存新增，worktree 侧无残留未暂存项。
     expect(porcelain(repo)).toEqual(['A  b.txt', 'M  a.txt'])
@@ -104,7 +104,7 @@ describe('git.stage（spec §1.3）', () => {
     await write(repo, 'a[1].txt', 'literal target\n')
     await write(repo, 'a1.txt', 'decoy\n')
     const { service } = makeService(repo)
-    const result = await service.stage(['a[1].txt'])
+    const result = await service.stage(scopeOf(repo), ['a[1].txt'])
     expect(result).toEqual({ staged: 1 })
     // world 重读：只有字面名进 index；glob 语义会把 [1] 匹配到 a1.txt（诱饵必须在场）。
     expect(porcelain(repo)).toEqual(['?? a1.txt', 'A  a[1].txt'])
@@ -114,7 +114,7 @@ describe('git.stage（spec §1.3）', () => {
     const repo = await scratchRepo('dshgit-mut-dedupe-', cleanups, { name: 't', email: 't@example.com' })
     await write(repo, 'a.txt', 'x\n')
     const { service } = makeService(repo)
-    const result = await service.stage(['a.txt', 'a.txt'])
+    const result = await service.stage(scopeOf(repo), ['a.txt', 'a.txt'])
     expect(result).toEqual({ staged: 1 })
     expect(porcelain(repo)).toEqual(['A  a.txt'])
   })
@@ -122,7 +122,7 @@ describe('git.stage（spec §1.3）', () => {
   it('空数组 → git/no-paths（任务口径：不做 git add -A 静默扩权）', async () => {
     const repo = await scratchRepo('dshgit-mut-nopaths-', cleanups, { name: 't', email: 't@example.com' })
     const { service } = makeService(repo)
-    const error = await service.stage([]).then(
+    const error = await service.stage(scopeOf(repo), []).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -141,7 +141,7 @@ describe('git.unstage（spec §1.3；unborn [清单 64]）', () => {
     git(repo, 'add', 'a.txt')
     git(repo, 'add', 'b.txt')
     const { service } = makeService(repo)
-    const result = await service.unstage(['a.txt', 'b.txt'])
+    const result = await service.unstage(scopeOf(repo), ['a.txt', 'b.txt'])
     expect(result).toEqual({ unstaged: 2 })
     // world 重读：index 回到 HEAD，改动保留在 worktree（M→未暂存、新增→untracked）。
     expect(porcelain(repo)).toEqual([' M a.txt', '?? b.txt'])
@@ -153,7 +153,7 @@ describe('git.unstage（spec §1.3；unborn [清单 64]）', () => {
     await write(repo, 'f.txt', 'first\n')
     git(repo, 'add', 'f.txt') // 无提交仓库的暂存（A.）
     const { service } = makeService(repo)
-    const result = await service.unstage(['f.txt'])
+    const result = await service.unstage(scopeOf(repo), ['f.txt'])
     expect(result).toEqual({ unstaged: 1 })
     // world 重读：index 空了，文件还在（untracked），仓库仍 unborn（--verify -q 非零退出）。
     expect(porcelain(repo)).toEqual(['?? f.txt'])
@@ -168,7 +168,7 @@ describe('git.unstage（spec §1.3；unborn [清单 64]）', () => {
     git(repo, 'add', 'a.txt')
     git(repo, 'commit', '-qm', 'base')
     const { service } = makeService(repo)
-    const result = await service.unstage(['a.txt', 'never-added.txt'])
+    const result = await service.unstage(scopeOf(repo), ['a.txt', 'never-added.txt'])
     expect(result).toEqual({ unstaged: 0 })
     expect(porcelain(repo)).toEqual([])
   })
@@ -176,7 +176,7 @@ describe('git.unstage（spec §1.3；unborn [清单 64]）', () => {
   it('空数组 → git/no-paths', async () => {
     const repo = await scratchRepo('dshgit-mut-unst-empty-', cleanups, { name: 't', email: 't@example.com' })
     const { service } = makeService(repo)
-    await expect(service.unstage([])).rejects.toMatchObject({ code: 'git/no-paths' })
+    await expect(service.unstage(scopeOf(repo), [])).rejects.toMatchObject({ code: 'git/no-paths' })
   })
 })
 
@@ -188,7 +188,7 @@ describe('git.discard 三重守卫（M5 任务口径）', () => {
     git(repo, 'commit', '-qm', 'base')
     await write(repo, 'a.txt', 'precious local edit\n')
     const { service } = makeService(repo)
-    const error = await service.discard({ paths: ['a.txt'], acknowledged: false, baseRevision: null }).then(
+    const error = await service.discard(scopeOf(repo), { paths: ['a.txt'], acknowledged: false, baseRevision: null }).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -206,13 +206,13 @@ describe('git.discard 三重守卫（M5 任务口径）', () => {
     git(repo, 'commit', '-qm', 'base')
     await write(repo, 'a.txt', 'precious local edit\n')
     const { service } = makeService(repo)
-    const snapshot = await service.status()
+    const snapshot = await service.status(scopeOf(repo))
     const staleOid = snapshot.branch.oid as string
     // 外部世界前进（独立 git 进程提交），客户端视角过期。
     await write(repo, 'moved.txt', 'advanced\n')
     git(repo, 'add', 'moved.txt')
     git(repo, 'commit', '-qm', 'advance')
-    const error = await service.discard({ paths: ['a.txt'], acknowledged: true, baseRevision: staleOid }).then(
+    const error = await service.discard(scopeOf(repo), { paths: ['a.txt'], acknowledged: true, baseRevision: staleOid }).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -233,8 +233,8 @@ describe('git.discard 三重守卫（M5 任务口径）', () => {
     git(repo, 'commit', '-qm', 'base')
     await write(repo, 'a.txt', 'modified\n')
     const { service } = makeService(repo)
-    const snapshot = await service.status()
-    const result = await service.discard({ paths: ['a.txt'], acknowledged: true, baseRevision: snapshot.branch.oid })
+    const snapshot = await service.status(scopeOf(repo))
+    const result = await service.discard(scopeOf(repo), { paths: ['a.txt'], acknowledged: true, baseRevision: snapshot.branch.oid })
     expect(result).toEqual({ discarded: 1 })
     await expect(readLf(repo, 'a.txt')).resolves.toBe('one\n')
   })
@@ -248,7 +248,7 @@ describe('git.discard 三重守卫（M5 任务口径）', () => {
     await write(repo, 'new.txt', 'staged only\n')
     git(repo, 'add', 'new.txt')                      // 仅暂存条目（A.）
     const { service } = makeService(repo)
-    const error = await service.discard({ paths: ['new.txt', 'a.txt'], acknowledged: true, baseRevision: null }).then(
+    const error = await service.discard(scopeOf(repo), { paths: ['new.txt', 'a.txt'], acknowledged: true, baseRevision: null }).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -266,7 +266,7 @@ describe('git.discard 三重守卫（M5 任务口径）', () => {
     await makeConflict(repo)
     expect(porcelain(repo)).toEqual(['UU c.txt']) // 夹具自检：冲突确实在
     const { service } = makeService(repo)
-    const error = await service.discard({ paths: ['c.txt'], acknowledged: true, baseRevision: null }).then(
+    const error = await service.discard(scopeOf(repo), { paths: ['c.txt'], acknowledged: true, baseRevision: null }).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -285,7 +285,7 @@ describe('git.discard 三重守卫（M5 任务口径）', () => {
     git(repo, 'add', 'a.txt')
     git(repo, 'commit', '-qm', 'base')
     const { service } = makeService(repo)
-    await expect(service.discard({ paths: ['ghost.txt'], acknowledged: true, baseRevision: null }))
+    await expect(service.discard(scopeOf(repo), { paths: ['ghost.txt'], acknowledged: true, baseRevision: null }))
       .rejects.toMatchObject({ code: 'git/bad-request', details: { reason: 'not-discardable', paths: ['ghost.txt'] } })
   })
 
@@ -296,7 +296,7 @@ describe('git.discard 三重守卫（M5 任务口径）', () => {
     git(repo, 'commit', '-qm', 'base')
     await write(repo, 'a.txt', 'modified\n')
     const { service } = makeService(repo)
-    const result = await service.discard({ paths: ['a.txt'], acknowledged: true, baseRevision: null })
+    const result = await service.discard(scopeOf(repo), { paths: ['a.txt'], acknowledged: true, baseRevision: null })
     expect(result).toEqual({ discarded: 1 })
     expect(porcelain(repo)).toEqual([])
     await expect(readLf(repo, 'a.txt')).resolves.toBe('one\n')
@@ -309,7 +309,7 @@ describe('git.discard 三重守卫（M5 任务口径）', () => {
     git(repo, 'commit', '-qm', 'base')
     await rm(join(repo, 'a.txt'))
     const { service } = makeService(repo)
-    const result = await service.discard({ paths: ['a.txt'], acknowledged: true, baseRevision: null })
+    const result = await service.discard(scopeOf(repo), { paths: ['a.txt'], acknowledged: true, baseRevision: null })
     expect(result).toEqual({ discarded: 1 })
     expect(porcelain(repo)).toEqual([])
     await expect(readLf(repo, 'a.txt')).resolves.toBe('one\n')
@@ -322,7 +322,7 @@ describe('git.discard 三重守卫（M5 任务口径）', () => {
     git(repo, 'commit', '-qm', 'base')
     await write(repo, 'junk.txt', 'untracked\n')
     const { service } = makeService(repo)
-    const result = await service.discard({ paths: ['junk.txt'], acknowledged: true, baseRevision: null })
+    const result = await service.discard(scopeOf(repo), { paths: ['junk.txt'], acknowledged: true, baseRevision: null })
     expect(result).toEqual({ discarded: 1 })
     expect(porcelain(repo)).toEqual([])
   })
@@ -335,7 +335,7 @@ describe('git.discard 三重守卫（M5 任务口径）', () => {
     await write(repo, 'a.txt', 'modified\n')
     await write(repo, 'junk.txt', 'untracked\n')
     const { service } = makeService(repo)
-    const result = await service.discard({ paths: ['junk.txt', 'a.txt'], acknowledged: true, baseRevision: null })
+    const result = await service.discard(scopeOf(repo), { paths: ['junk.txt', 'a.txt'], acknowledged: true, baseRevision: null })
     expect(result).toEqual({ discarded: 2 })
     expect(porcelain(repo)).toEqual([])
     await expect(readLf(repo, 'a.txt')).resolves.toBe('one\n')
@@ -345,7 +345,7 @@ describe('git.discard 三重守卫（M5 任务口径）', () => {
   it('空数组 → git/no-paths', async () => {
     const repo = await scratchRepo('dshgit-mut-d-empty-', cleanups, { name: 't', email: 't@example.com' })
     const { service } = makeService(repo)
-    await expect(service.discard({ paths: [], acknowledged: true, baseRevision: null }))
+    await expect(service.discard(scopeOf(repo), { paths: [], acknowledged: true, baseRevision: null }))
       .rejects.toMatchObject({ code: 'git/no-paths' })
   })
 })

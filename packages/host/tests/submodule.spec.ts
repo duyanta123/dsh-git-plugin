@@ -86,7 +86,7 @@ describe('submoduleStatus — [清单 61] 只列不递归（§6.7）', () => {
 
     // 态 1：clean——add 后检出 == index 记录（前缀 ' '）。
     addSubmodule(parent, child, 'sub')
-    const clean = await service.submoduleStatus()
+    const clean = await service.submoduleStatus(scopeOf(parent))
     expect(clean.submodules).toHaveLength(1)
     const cleanEntry = clean.submodules[0]!
     expect(cleanEntry.path).toBe('sub')
@@ -100,7 +100,7 @@ describe('submoduleStatus — [清单 61] 只列不递归（§6.7）', () => {
     writeFileSync(join(parent, 'sub', 'c.txt'), 'drifted\n', 'utf8')
     git(join(parent, 'sub'), 'add', 'c.txt')
     git(join(parent, 'sub'), 'commit', '-qm', 'drift inside submodule')
-    const mismatch = await service.submoduleStatus()
+    const mismatch = await service.submoduleStatus(scopeOf(parent))
     expect(mismatch.submodules[0]!.state).toBe('mismatch')
     expect(mismatch.submodules[0]!.oid).toBe(worldGit(join(parent, 'sub'), 'rev-parse', 'HEAD'))
     expect(mismatch.submodules[0]!.oid).not.toBe(mismatch.submodules[0]!.recordedOid)
@@ -109,7 +109,7 @@ describe('submoduleStatus — [清单 61] 只列不递归（§6.7）', () => {
 
     // 态 3：uninitialized——deinit 后无检出（oid null，recordedOid 保留，前缀 '-'）。
     execFileSync('git', ['submodule', 'deinit', '-f', 'sub'], { cwd: parent, stdio: ['ignore', 'pipe', 'pipe'] })
-    const uninitialized = await service.submoduleStatus()
+    const uninitialized = await service.submoduleStatus(scopeOf(parent))
     expect(uninitialized.submodules[0]!.state).toBe('uninitialized')
     expect(uninitialized.submodules[0]!.oid).toBeNull()
     expect(uninitialized.submodules[0]!.recordedOid).toBe(worldGitlinkOid(parent, 'sub'))
@@ -132,7 +132,7 @@ describe('submoduleStatus — [清单 61] 只列不递归（§6.7）', () => {
     git(join(parent, 'sub'), 'commit', '-qm', 'embed grandchild')
 
     const service = makeService(parent)
-    const result = await service.submoduleStatus()
+    const result = await service.submoduleStatus(scopeOf(parent))
     // 只列顶层：path 集不含 subsub（对齐 [61]「只列不递归」）。
     expect(result.submodules).toHaveLength(1)
     expect(result.submodules[0]!.path).toBe('sub')
@@ -145,12 +145,12 @@ describe('submoduleStatus — [清单 61] 只列不递归（§6.7）', () => {
     const repo = await scratchRepo('dshgit-sub-none-', cleanups)
     git(repo, 'commit', '--allow-empty', '-qm', 'seed')
     const service = makeService(repo)
-    const empty = await service.submoduleStatus()
+    const empty = await service.submoduleStatus(scopeOf(repo))
     expect(empty.submodules).toEqual([])
     // 非仓库目录：no-repository。
     const plain = await scratchDir('dshgit-sub-plain-', cleanups)
     const plainService = makeService(plain)
-    const rejection = await rejectionOf(() => plainService.submoduleStatus())
+    const rejection = await rejectionOf(() => plainService.submoduleStatus(scopeOf(plain)))
     expect(rejection.code).toBe('git/no-repository')
     expect(rejection.details.probed).toBe(plain)
   })

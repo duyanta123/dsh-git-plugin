@@ -23,7 +23,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config } from '../src/index.ts'
 import type { SpawnRecord } from './support.ts'
-import { makeGitService, scratchDir, scratchRepo } from './support.ts'
+import { makeGitService, scopeOf, scratchDir, scratchRepo } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -58,19 +58,20 @@ describe('writeGuard=ambiguity（默认档）—— withWrite 入口守卫', () 
     const repo = await scratchRepo('dshgit-wg-override-', cleanups, { name: 't', email: 't@example.com' })
     const { service } = await makeGuardWorld(repo)
     await writeFile(join(repo, 'a.txt'), 'a\n', 'utf8')
-    await expect(service.stage(['a.txt'])).resolves.toMatchObject({ staged: 1 })
+    await expect(service.stage(scopeOf(repo), ['a.txt'])).resolves.toMatchObject({ staged: 1 })
   })
 
-  it('override 空 + 零活跃会话 ⇒ 放行（无歧义；落点由引擎解析承担——无记忆时引擎报 unresolved）', async () => {
-    const { service, record } = await makeGuardWorld('')
-    await writeFile(join(await scratchDir('dshgit-wg-empty-', cleanups), 'a.txt'), 'a\n', 'utf8')
-    const error = await service.stage(['a.txt']).then(
+  it('override 空 + 零活跃会话 ⇒ 放行（无歧义；引擎按传入 scope 执行——非仓库目录如实报 no-repository）', async () => {
+    const { service } = await makeGuardWorld('')
+    const plain = await scratchDir('dshgit-wg-empty-', cleanups)
+    await writeFile(join(plain, 'a.txt'), 'a\n', 'utf8')
+    const error = await service.stage(scopeOf(plain), ['a.txt']).then(
       () => { throw new Error('expected rejection') },
       (cause: unknown) => cause,
     )
-    // 守卫放行（无 scope-required），引擎的解析失败如实上抛。
-    expect(remoteErrorOf(error)?.code).toBe('git/session-workspace-unresolved')
-    expect(record).toEqual([])
+    // 守卫放行（无 scope-required）；c5 起解析失败面在 gateway lookup（ScopeResolver），
+    // 引擎只可能吃到已解析 scope——非仓库目录的引擎错误如实上抛。
+    expect(remoteErrorOf(error)?.code).toBe('git/no-repository')
   })
 
   it('override 空 + 单活跃会话 ⇒ 放行（stage 真落地）', async () => {
@@ -78,7 +79,7 @@ describe('writeGuard=ambiguity（默认档）—— withWrite 入口守卫', () 
     const { service, ctx } = await makeGuardWorld('')
     startTurn(ctx, 's-only', repo)
     await writeFile(join(repo, 'a.txt'), 'a\n', 'utf8')
-    await expect(service.stage(['a.txt'])).resolves.toMatchObject({ staged: 1 })
+    await expect(service.stage(scopeOf(repo), ['a.txt'])).resolves.toMatchObject({ staged: 1 })
   })
 
   it('override 空 + 同目录多活跃 ⇒ 放行（去重后 size=1——D5 口径）', async () => {
@@ -87,7 +88,7 @@ describe('writeGuard=ambiguity（默认档）—— withWrite 入口守卫', () 
     startTurn(ctx, 's-a', repo)
     startTurn(ctx, 's-b', repo)
     await writeFile(join(repo, 'a.txt'), 'a\n', 'utf8')
-    await expect(service.stage(['a.txt'])).resolves.toMatchObject({ staged: 1 })
+    await expect(service.stage(scopeOf(repo), ['a.txt'])).resolves.toMatchObject({ staged: 1 })
   })
 
   it('override 空 + 两个不同目录活跃 ⇒ git/scope-required（ambiguous-session-workspace）+ 零命令 + audit 失败出口', async () => {
@@ -98,7 +99,7 @@ describe('writeGuard=ambiguity（默认档）—— withWrite 入口守卫', () 
     startTurn(ctx, 's-b', dirB)
     await writeFile(join(dirA, 'a.txt'), 'a\n', 'utf8')
 
-    const error = await service.stage(['a.txt']).then(
+    const error = await service.stage(scopeOf(dirA), ['a.txt']).then(
       () => { throw new Error('expected rejection') },
       (cause: unknown) => cause,
     )
@@ -123,7 +124,7 @@ describe('writeGuard=off —— 守卫关闭（过渡档）', () => {
     startTurn(ctx, 's-b', dirB)
     // dirA 不是仓库——stage 走到引擎层面报 no-repository（守卫没拦 = 放行的证据）。
     await writeFile(join(dirA, 'a.txt'), 'a\n', 'utf8')
-    const error = await service.stage(['a.txt']).then(
+    const error = await service.stage(scopeOf(dirA), ['a.txt']).then(
       () => { throw new Error('expected rejection') },
       (cause: unknown) => cause,
     )

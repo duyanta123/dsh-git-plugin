@@ -20,8 +20,8 @@
  *         {ok:true, gitVersion:"git version …"}；
  *      E. identity RPC 往返（remote 地基模块）：profile 层 cordis.patch.yml 把
  *         `workspaceOverride` 钉到临时真仓库 → `git/identity` 返回该仓库本地
- *         user.name/email（world 重读比对）、workspace/workspaceSource 字段；scope
- *         参数过线（带参方法往返）；
+ *         user.name/email（world 重读比对）、workspace/workspaceSource 字段；
+ *         gitRepoScopeId（c5 lookup 首参）+ identityScope（c5 改名）参数过线；
  *      F. strict 注册判别（§⑧-2 动态安装链路）：生成产物 lib/typert.host.js 经
  *         typert-loader 自动注册后，非法 scope 值被 strict codec 在网关拒绝为
  *         `gateway/input-invalid`（SRC 反射兜底下会放行到方法内 → git/git-error，
@@ -753,12 +753,20 @@ async function phaseAgentToolsOff(ctx) {
     }
 }
 
-/** 阶段⑥（§5.5 断言 E：identity RPC 往返——带参方法；workspaceOverride → 夹具仓库本地身份）。 */
+/**
+ * 阶段⑥（§5.5 断言 E：identity RPC 往返——带参方法；workspaceOverride → 夹具仓库本地身份）。
+ * 0.5.0 提交序列 5（计划 v3 §3.2/§7.3）：identity 首参 `gitRepoScope`（lookup，
+ * wire 名 `gitRepoScopeId`）、次参改名 `identityScope`——本阶段同步改名与补参；
+ * override 钉死夹具仓库 ⇒ 任何 sessionId 都解析到它（ScopeResolver 规则 1 先于
+ * 会话校验），合成 id 即可。**c5 中间态登记**：其余 scope 首参方法的 rpcCall（
+ * git/status、git/stage 等）尚未带 gitRepoScopeId，跑新 host 时按预期
+ * `gateway/arguments-invalid`——全脚本描述符/参数面重做归 0.5.0-commit-8。
+ */
 async function phaseIdentity(ctx) {
   const { apiCookie, fixtureRepo } = ctx
     // ── 5.5 断言 E：identity RPC 往返（带参方法；workspaceOverride → 夹具仓库本地身份）。
-    const identity = await rpcCall(ctx.origin, apiCookie, 'git/identity', {})
-    assert(identity.ok === true, `git/identity (no args) failed: ${JSON.stringify(identity)}`)
+    const identity = await rpcCall(ctx.origin, apiCookie, 'git/identity', { gitRepoScopeId: 'verify-session' })
+    assert(identity.ok === true, `git/identity (scope only) failed: ${JSON.stringify(identity)}`)
     assert(identity.value?.name === 'verify-user' && identity.value?.email === 'verify@example.com',
       `git/identity returned unexpected identity: ${JSON.stringify(identity)}`)
     assert(identity.value?.complete === true && Array.isArray(identity.value?.missing) && identity.value.missing.length === 0,
@@ -770,11 +778,11 @@ async function phaseIdentity(ctx) {
       `git/identity workspace should resolve to the fixture repo: ${JSON.stringify(identity.value?.workspace)} vs ${fixtureReal}`)
     step(`identity RPC round-trip OK: name=verify-user email=verify@example.com workspace=${identity.value.workspace}`)
 
-    // scope 参数显式过线（strict 描述符 codec：z.literal 联合）。
-    const identityLocal = await rpcCall(ctx.origin, apiCookie, 'git/identity', { scope: 'local' })
+    // identityScope 参数显式过线（strict 描述符 codec：z.literal 联合；c5 改名）。
+    const identityLocal = await rpcCall(ctx.origin, apiCookie, 'git/identity', { gitRepoScopeId: 'verify-session', identityScope: 'local' })
     assert(identityLocal.ok === true && identityLocal.value?.name === 'verify-user' && identityLocal.value?.email === 'verify@example.com',
-      `git/identity(scope=local) failed: ${JSON.stringify(identityLocal)}`)
-    step('identity RPC scope=local OK (parameter traversed the wire)')
+      `git/identity(identityScope=local) failed: ${JSON.stringify(identityLocal)}`)
+    step('identity RPC identityScope=local OK (parameter traversed the wire)')
 }
 
 /** 阶段⑦（§5.7 断言 K：status RPC 往返 = 状态源数据面真值 + ready 快照分支字段全量断言）。 */

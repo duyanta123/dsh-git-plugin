@@ -25,6 +25,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { mkdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -34,7 +35,7 @@ import type { GitLoggerFace } from '../src/error-codes.ts'
 import type { SubprocessFace } from '../src/git-runner.ts'
 import type { GitChangesSummaryFace, GitWorkspaceChangesFace } from '../src/session-watch.ts'
 import type { AuditEntry, CheckpointFileDiff, GitRepoScope } from '../src/types.ts'
-import { git, localSubprocess, makeGitService, scratchDir, scratchRepo } from './support.ts'
+import { git, localSubprocess, makeGitService, scopeOf, scratchDir, scratchRepo } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -253,7 +254,7 @@ async function makeCherryConflictWorld(name: string): Promise<{ repo: string; se
   const mainOid = await commitFile(repo, 'f.txt', 'main line\n', 'main edit')
   const service = makeService(repo)
   const probe = installProbes(service)
-  const conflict = await rejectionOf(() => service.cherryPick({ oid: sideOid, acknowledged: true, baseRevision: mainOid }))
+  const conflict = await rejectionOf(() => service.cherryPick(scopeOf(repo), { oid: sideOid, acknowledged: true, baseRevision: mainOid }))
   expect(conflict.code).toBe('git/merge-conflict')
   return { repo, service, probe }
 }
@@ -343,7 +344,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     await writeFile(join(repo, 'b.txt'), 'content\n', 'utf8')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.stage(['b.txt'])
+    const result = await service.stage(scopeOf(repo), ['b.txt'])
     expect(result.staged).toBe(1)
     expectOkEntry(await addedEntry(service, before), 'stage', 'pathCount=1')
     expectSuccessOrder(probe, mark, 'stage', true)
@@ -352,10 +353,10 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
   it('unstage：summary=pathCount=1（同形字段名 unstaged 源）', async () => {
     const { repo, service, probe } = await makeWorld('unstage-ok')
     await writeFile(join(repo, 'b.txt'), 'content\n', 'utf8')
-    await service.stage(['b.txt'])
+    await service.stage(scopeOf(repo), ['b.txt'])
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.unstage(['b.txt'])
+    const result = await service.unstage(scopeOf(repo), ['b.txt'])
     expect(result.unstaged).toBe(1)
     expectOkEntry(await addedEntry(service, before), 'unstage', 'pathCount=1')
     expectSuccessOrder(probe, mark, 'unstage', true)
@@ -366,7 +367,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     await writeFile(join(repo, 'a.txt'), 'dirty\n', 'utf8')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.discard({ paths: ['a.txt'], acknowledged: true, baseRevision: worldHead(repo) })
+    const result = await service.discard(scopeOf(repo), { paths: ['a.txt'], acknowledged: true, baseRevision: worldHead(repo) })
     expect(result.discarded).toBe(1)
     expectOkEntry(await addedEntry(service, before), 'discard', 'pathCount=1')
     expectSuccessOrder(probe, mark, 'discard', true)
@@ -375,19 +376,19 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
   it('commit：summary=amend/skipHooks/trailerCount 旗标三元（message 正文零落环）', async () => {
     const { repo, service, probe } = await makeWorld('commit-ok')
     await writeFile(join(repo, 'b.txt'), 'content\n', 'utf8')
-    await service.stage(['b.txt'])
+    await service.stage(scopeOf(repo), ['b.txt'])
     const before = await auditCount(service)
     const mark = probe.mark()
-    await service.commit({ message: 'feat: snapshot', amend: false, skipHooks: false })
+    await service.commit(scopeOf(repo), { message: 'feat: snapshot', amend: false, skipHooks: false })
     expectOkEntry(await addedEntry(service, before), 'commit', 'amend=false skipHooks=false trailerCount=0')
     expectSuccessOrder(probe, mark, 'commit', true)
   })
 
   it('push：summary=remote/branch/setUpstream/force 四元（首次推送 set-upstream 路径）', async () => {
-    const { service, probe } = await makeRemoteWorld('push-ok')
+    const { repo, service, probe } = await makeRemoteWorld('push-ok')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.push({ setUpstream: true })
+    const result = await service.push(scopeOf(repo), { setUpstream: true })
     expect(result.setUpstreamUsed).toBe(true)
     expect(result.remote).toBe('origin')
     expect(result.branch).toBe('main')
@@ -396,30 +397,30 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
   })
 
   it('pull：summary=remote 单字段', async () => {
-    const { service, probe } = await makeRemoteWorld('pull-ok', true)
+    const { repo, service, probe } = await makeRemoteWorld('pull-ok', true)
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.pull()
+    const result = await service.pull(scopeOf(repo))
     expect(result.remote).toBe('origin')
     expectOkEntry(await addedEntry(service, before), 'pull', 'remote=origin')
     expectSuccessOrder(probe, mark, 'pull', true)
   })
 
   it('fetch：summary=remote/pruned 二元', async () => {
-    const { service, probe } = await makeRemoteWorld('fetch-ok')
+    const { repo, service, probe } = await makeRemoteWorld('fetch-ok')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.fetch({ remote: null })
+    const result = await service.fetch(scopeOf(repo), { remote: null })
     expect(result.pruned).toBe(false)
     expectOkEntry(await addedEntry(service, before), 'fetch', 'remote=origin pruned=false')
     expectSuccessOrder(probe, mark, 'fetch', true)
   })
 
   it('branchCreate：summary=name/checkedOut 二元', async () => {
-    const { service, probe } = await makeWorld('branchcreate-ok')
+    const { repo, service, probe } = await makeWorld('branchcreate-ok')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.branchCreate({ name: 'feature' })
+    const result = await service.branchCreate(scopeOf(repo), { name: 'feature' })
     expect(result.checkedOut).toBe(false)
     expectOkEntry(await addedEntry(service, before), 'branchCreate', 'name=feature checkedOut=false')
     expectSuccessOrder(probe, mark, 'branchCreate', true)
@@ -430,7 +431,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     git(repo, 'branch', 'feature')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.branchSwitch('feature')
+    const result = await service.branchSwitch(scopeOf(repo), 'feature')
     expect(result.to).toBe('feature')
     expectOkEntry(await addedEntry(service, before), 'branchSwitch', 'from=main to=feature')
     expectSuccessOrder(probe, mark, 'branchSwitch', true)
@@ -441,17 +442,17 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     git(repo, 'branch', 'topic')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.branchDelete({ name: 'topic' })
+    const result = await service.branchDelete(scopeOf(repo), { name: 'topic' })
     expect(result.wasMerged).toBe(true)
     expectOkEntry(await addedEntry(service, before), 'branchDelete', 'name=topic force=false wasMerged=true')
     expectSuccessOrder(probe, mark, 'branchDelete', true)
   })
 
   it('tagCreate：summary=name/annotated/force 三元（lightweight）', async () => {
-    const { service, probe } = await makeWorld('tagcreate-ok')
+    const { repo, service, probe } = await makeWorld('tagcreate-ok')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.tagCreate({ name: 'v1' })
+    const result = await service.tagCreate(scopeOf(repo), { name: 'v1' })
     expect(result.annotated).toBe(false)
     expectOkEntry(await addedEntry(service, before), 'tagCreate', 'name=v1 annotated=false force=false')
     expectSuccessOrder(probe, mark, 'tagCreate', true)
@@ -462,30 +463,30 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     git(repo, 'tag', 'v1')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.tagDelete('v1')
+    const result = await service.tagDelete(scopeOf(repo), 'v1')
     expect(result.deleted).toBe('v1')
     expectOkEntry(await addedEntry(service, before), 'tagDelete', 'name=v1')
     expectSuccessOrder(probe, mark, 'tagDelete', true)
   })
 
   it('worktreeAdd：summary=path/branch 二元（newBranch 路径）', async () => {
-    const { service, probe } = await makeWorld('wtadd-ok')
+    const { repo, service, probe } = await makeWorld('wtadd-ok')
     const wtPath = join(await scratchDir('dshgit-asnap-wtadd-', cleanups), 'wt')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.worktreeAdd({ path: wtPath, newBranch: 'wtb' })
+    const result = await service.worktreeAdd(scopeOf(repo), { path: wtPath, newBranch: 'wtb' })
     expect(result.branch).toBe('wtb')
     expectOkEntry(await addedEntry(service, before), 'worktreeAdd', `path=${result.path} branch=wtb`)
     expectSuccessOrder(probe, mark, 'worktreeAdd', true)
   })
 
   it('worktreeRemove：summary=path/force 二元（净 worktree 免 force）', async () => {
-    const { service, probe } = await makeWorld('wtrm-ok')
+    const { repo, service, probe } = await makeWorld('wtrm-ok')
     const wtPath = join(await scratchDir('dshgit-asnap-wtrm-', cleanups), 'wt')
-    await service.worktreeAdd({ path: wtPath, newBranch: 'wtb' })
+    await service.worktreeAdd(scopeOf(repo), { path: wtPath, newBranch: 'wtb' })
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.worktreeRemove({ path: wtPath })
+    const result = await service.worktreeRemove(scopeOf(repo), { path: wtPath })
     expect(result.removed).toBe(wtPath)
     expectOkEntry(await addedEntry(service, before), 'worktreeRemove', `path=${result.removed} force=false`)
     expectSuccessOrder(probe, mark, 'worktreeRemove', true)
@@ -502,7 +503,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     const mainOid = worldHead(repo)
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.cherryPick({ oid: sideOid, acknowledged: true, baseRevision: mainOid })
+    const result = await service.cherryPick(scopeOf(repo), { oid: sideOid, acknowledged: true, baseRevision: mainOid })
     expect(result.newOid).not.toBeNull()
     expectOkEntry(await addedEntry(service, before), 'cherryPick', `oid=${sideOid.slice(0, 12)} newOid=${result.newOid!.slice(0, 12)}`)
     expectSuccessOrder(probe, mark, 'cherryPick', true)
@@ -520,7 +521,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     const pickOid = worldHead(repo)
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.revert({ oid: pickOid, acknowledged: true, baseRevision: pickOid })
+    const result = await service.revert(scopeOf(repo), { oid: pickOid, acknowledged: true, baseRevision: pickOid })
     expect(result.newOid).not.toBeNull()
     expectOkEntry(await addedEntry(service, before), 'revert', `oid=${pickOid.slice(0, 12)} newOid=${result.newOid!.slice(0, 12)}`)
     expectSuccessOrder(probe, mark, 'revert', true)
@@ -529,19 +530,19 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
   it('reset：summary=kind/target（null 目标落 (HEAD) 字面）', async () => {
     const { repo, service, probe } = await makeWorld('reset-ok')
     await writeFile(join(repo, 'a.txt'), 'changed\n', 'utf8')
-    await service.stage(['a.txt'])
+    await service.stage(scopeOf(repo), ['a.txt'])
     const before = await auditCount(service)
     const mark = probe.mark()
-    await service.reset({ kind: 'mixed', target: null, acknowledged: true, baseRevision: worldHead(repo) })
+    await service.reset(scopeOf(repo), { kind: 'mixed', target: null, acknowledged: true, baseRevision: worldHead(repo) })
     expectOkEntry(await addedEntry(service, before), 'reset', 'kind=mixed target=(HEAD)')
     expectSuccessOrder(probe, mark, 'reset', true)
   })
 
   it('abortOperation：summary=aborted（无中间态 → (none) 字面，幂等空成功）', async () => {
-    const { service, probe } = await makeWorld('abort-ok')
+    const { repo, service, probe } = await makeWorld('abort-ok')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.abortOperation()
+    const result = await service.abortOperation(scopeOf(repo))
     expect(result.aborted).toBeNull()
     expectOkEntry(await addedEntry(service, before), 'abortOperation', 'aborted=(none)')
     expectSuccessOrder(probe, mark, 'abortOperation', true)
@@ -552,7 +553,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     await craftUnmerged(repo, 'f.txt')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.conflictResolve({ choices: [{ path: 'f.txt', resolution: 'ours' }] })
+    const result = await service.conflictResolve(scopeOf(repo), { choices: [{ path: 'f.txt', resolution: 'ours' }] })
     expect(result.resolved).toEqual(['f.txt'])
     expectOkEntry(await addedEntry(service, before), 'conflictResolve', 'resolvedCount=1')
     expectSuccessOrder(probe, mark, 'conflictResolve', true)
@@ -564,7 +565,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     await writeFile(join(repo, 'g.txt'), 'manually merged\n', 'utf8')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.conflictMarkResolved({ paths: ['g.txt'] })
+    const result = await service.conflictMarkResolved(scopeOf(repo), { paths: ['g.txt'] })
     expect(result.resolved).toEqual(['g.txt'])
     expectOkEntry(await addedEntry(service, before), 'conflictMarkResolved', 'resolvedCount=1')
     expectSuccessOrder(probe, mark, 'conflictMarkResolved', true)
@@ -574,10 +575,10 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     const { repo, service, probe } = await makeCherryConflictWorld('cont-ok')
     // theirs 向解决（ours 向会使 pick 相对 main 变空提交——continue 以
     // "previous cherry-pick is now empty" exit 1；theirs 保留 side 改动，可收尾）。
-    await service.conflictResolve({ choices: [{ path: 'f.txt', resolution: 'theirs' }] })
+    await service.conflictResolve(scopeOf(repo), { choices: [{ path: 'f.txt', resolution: 'theirs' }] })
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.operationContinue()
+    const result = await service.operationContinue(scopeOf(repo))
     expect(result.done).toBe(true)
     expect(result.conflicted).toEqual([])
     expectOkEntry(await addedEntry(service, before), 'operationContinue', 'op=cherry-pick done=true conflicted=0')
@@ -594,7 +595,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     const mainOid = worldHead(repo)
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mainOid })
+    const result = await service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: mainOid })
     expect(result.fastForward).toBe(true)
     expect(result.newOid).toBe(sideTip)
     expectOkEntry(await addedEntry(service, before), 'branchMerge', `branch=side fastForward=auto merged=true newOid=${result.newOid!.slice(0, 12)}`)
@@ -610,7 +611,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     git(repo, 'checkout', '-q', 'side')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.rebase({ upstream: 'main', acknowledged: true, baseRevision: sideTip })
+    const result = await service.rebase(scopeOf(repo), { upstream: 'main', acknowledged: true, baseRevision: sideTip })
     expect(result.done).toBe(true)
     expect(result.newOid).not.toBeNull()
     expectOkEntry(await addedEntry(service, before), 'rebase', `upstream=main onto=(none) newOid=${result.newOid!.slice(0, 12)}`)
@@ -638,7 +639,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     const ckptProbe = installProbes(ckptService)
     const before = await auditCount(ckptService)
     const mark = ckptProbe.mark()
-    const result = await ckptService.checkpointRestore({ seq: SNAP_SEQ, paths: null, acknowledged: true, baseRevision: headOid })
+    const result = await ckptService.checkpointRestore(scopeOf(repo), { seq: SNAP_SEQ, paths: null, acknowledged: true, baseRevision: headOid })
     expect(result.applied).toEqual(['a.txt'])
     expect(result.failed).toEqual([])
     expectOkEntry(await addedEntry(ckptService, before), 'checkpointRestore', 'seq=5 applied=1 failed=0')
@@ -668,7 +669,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     ].join('\n')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.stagePatch({ path: 'big.txt', patch: hunk1 })
+    const result = await service.stagePatch(scopeOf(repo), { path: 'big.txt', patch: hunk1 })
     expect(result.staged).toBe(1)
     expectOkEntry(await addedEntry(service, before), 'stagePatch', 'path=big.txt direction=stage staged=1')
     expectSuccessOrder(probe, mark, 'stagePatch', true)
@@ -679,7 +680,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     await writeFile(join(repo, 'a.txt'), 'dirty\n', 'utf8')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.stashPush({ includeUntracked: true })
+    const result = await service.stashPush(scopeOf(repo), { includeUntracked: true })
     expect(result.index).toBe(0)
     expectOkEntry(await addedEntry(service, before), 'stashPush', 'includeUntracked=true hasMessage=false')
     expectSuccessOrder(probe, mark, 'stashPush', true)
@@ -688,10 +689,10 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
   it('stashPop：summary=index 单字段', async () => {
     const { repo, service, probe } = await makeWorld('stashpop-ok')
     await writeFile(join(repo, 'a.txt'), 'dirty\n', 'utf8')
-    await service.stashPush({ includeUntracked: true })
+    await service.stashPush(scopeOf(repo), { includeUntracked: true })
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.stashPop({ index: 0 })
+    const result = await service.stashPop(scopeOf(repo), { index: 0 })
     expect(result.index).toBe(0)
     expectOkEntry(await addedEntry(service, before), 'stashPop', 'index=0')
     expectSuccessOrder(probe, mark, 'stashPop', true)
@@ -700,20 +701,20 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
   it('stashDrop：summary=index 单字段（acknowledged danger 闸过闸）', async () => {
     const { repo, service, probe } = await makeWorld('stashdrop-ok')
     await writeFile(join(repo, 'a.txt'), 'dirty\n', 'utf8')
-    await service.stashPush({ includeUntracked: true })
+    await service.stashPush(scopeOf(repo), { includeUntracked: true })
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.stashDrop({ index: 0, acknowledged: true })
+    const result = await service.stashDrop(scopeOf(repo), { index: 0, acknowledged: true })
     expect(result.index).toBe(0)
     expectOkEntry(await addedEntry(service, before), 'stashDrop', 'index=0')
     expectSuccessOrder(probe, mark, 'stashDrop', true)
   })
 
   it('initRepository：summary=repoRoot/branch 二元（非仓库目录就地 init）', async () => {
-    const { service, probe } = await makePlainDirWorld('init-ok')
+    const { dir, service, probe } = await makePlainDirWorld('init-ok')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.initRepository()
+    const result = await service.initRepository(scopeOf(dir))
     expect(result.branch).not.toBe('')
     expectOkEntry(await addedEntry(service, before), 'initRepository', `repoRoot=${result.repoRoot} branch=${result.branch}`)
     expectSuccessOrder(probe, mark, 'initRepository', true)
@@ -726,7 +727,7 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
     const prProbe = installProbes(prService)
     const before = await auditCount(prService)
     const mark = prProbe.mark()
-    const result = await prService.createPr({ title: 'feat: demo', body: 'body text', acknowledged: true })
+    const result = await prService.createPr(scopeOf(repo), { title: 'feat: demo', body: 'body text', acknowledged: true })
     expect(result.url).toBe('https://github.com/acme/repo/pull/42')
     expect(result.number).toBe(42)
     expectOkEntry(await addedEntry(prService, before), 'createPr', 'base=(default) head=(current) draft=false titleChars=10')
@@ -741,10 +742,10 @@ describe('全 RPC 写方法成功出口 — auditOk 快照（summary/ok/code + l
 
 describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 空 summary + logFailure→audit 时序）', () => {
   it('stage：空数组 ⇒ git/no-paths（details.op）', async () => {
-    const { service, probe } = await makeWorld('stage-fail')
+    const { repo, service, probe } = await makeWorld('stage-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.stage([]))
+    const { code, details } = await rejectionOf(() => service.stage(scopeOf(repo), []))
     expect(code).toBe('git/no-paths')
     expect(details.op).toBe('stage')
     expectFailEntry(await addedEntry(service, before), 'stage', 'git/no-paths')
@@ -752,20 +753,20 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('unstage：空数组 ⇒ git/no-paths', async () => {
-    const { service, probe } = await makeWorld('unstage-fail')
+    const { repo, service, probe } = await makeWorld('unstage-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code } = await rejectionOf(() => service.unstage([]))
+    const { code } = await rejectionOf(() => service.unstage(scopeOf(repo), []))
     expect(code).toBe('git/no-paths')
     expectFailEntry(await addedEntry(service, before), 'unstage', 'git/no-paths')
     expectFailOrder(probe, mark, 'unstage', 'git/no-paths')
   })
 
   it('discard：无 acknowledged ⇒ git/bad-request unacknowledged（零命令）', async () => {
-    const { service, probe } = await makeWorld('discard-fail')
+    const { repo, service, probe } = await makeWorld('discard-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.discard({ paths: ['a.txt'], acknowledged: false, baseRevision: null }))
+    const { code, details } = await rejectionOf(() => service.discard(scopeOf(repo), { paths: ['a.txt'], acknowledged: false, baseRevision: null }))
     expect(code).toBe('git/bad-request')
     expect(details.reason).toBe('unacknowledged')
     expectFailEntry(await addedEntry(service, before), 'discard', 'git/bad-request')
@@ -773,10 +774,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('commit：干净仓库 ⇒ git/nothing-staged（details.branch）', async () => {
-    const { service, probe } = await makeWorld('commit-fail')
+    const { repo, service, probe } = await makeWorld('commit-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.commit({ message: 'x', amend: false, skipHooks: false }))
+    const { code, details } = await rejectionOf(() => service.commit(scopeOf(repo), { message: 'x', amend: false, skipHooks: false }))
     expect(code).toBe('git/nothing-staged')
     expect(details.branch).toBe('main')
     expectFailEntry(await addedEntry(service, before), 'commit', 'git/nothing-staged')
@@ -784,10 +785,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('push：无 upstream + setUpstream=false ⇒ git/no-upstream（details.branch/hint）', async () => {
-    const { service, probe } = await makeWorld('push-fail')
+    const { repo, service, probe } = await makeWorld('push-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.push({ setUpstream: false }))
+    const { code, details } = await rejectionOf(() => service.push(scopeOf(repo), { setUpstream: false }))
     expect(code).toBe('git/no-upstream')
     expect(details.branch).toBe('main')
     expect(details.hint).toBe('set-upstream')
@@ -796,10 +797,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('pull：无 upstream ⇒ git/no-upstream（details.branch/hint）', async () => {
-    const { service, probe } = await makeWorld('pull-fail')
+    const { repo, service, probe } = await makeWorld('pull-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.pull())
+    const { code, details } = await rejectionOf(() => service.pull(scopeOf(repo)))
     expect(code).toBe('git/no-upstream')
     expect(details.branch).toBe('main')
     expect(details.hint).toBe('set-upstream')
@@ -808,10 +809,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('fetch：零 remote ⇒ git/no-remote（details.remotes=[]）', async () => {
-    const { service, probe } = await makeWorld('fetch-fail')
+    const { repo, service, probe } = await makeWorld('fetch-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.fetch({ remote: null }))
+    const { code, details } = await rejectionOf(() => service.fetch(scopeOf(repo), { remote: null }))
     expect(code).toBe('git/no-remote')
     expect(details.remotes).toEqual([])
     expectFailEntry(await addedEntry(service, before), 'fetch', 'git/no-remote')
@@ -819,10 +820,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('branchCreate：空名 ⇒ git/bad-request invalid-options（零命令）', async () => {
-    const { service, probe } = await makeWorld('bc-fail')
+    const { repo, service, probe } = await makeWorld('bc-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.branchCreate({ name: '  ' }))
+    const { code, details } = await rejectionOf(() => service.branchCreate(scopeOf(repo), { name: '  ' }))
     expect(code).toBe('git/bad-request')
     expect(details.reason).toBe('invalid-options')
     expectFailEntry(await addedEntry(service, before), 'branchCreate', 'git/bad-request')
@@ -830,10 +831,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('branchSwitch：不存在 ⇒ git/branch-not-found（details.name）', async () => {
-    const { service, probe } = await makeWorld('bs-fail')
+    const { repo, service, probe } = await makeWorld('bs-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.branchSwitch('ghost'))
+    const { code, details } = await rejectionOf(() => service.branchSwitch(scopeOf(repo), 'ghost'))
     expect(code).toBe('git/branch-not-found')
     expect(details.name).toBe('ghost')
     expectFailEntry(await addedEntry(service, before), 'branchSwitch', 'git/branch-not-found')
@@ -841,10 +842,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('branchDelete：不存在 ⇒ git/branch-not-found（details.name）', async () => {
-    const { service, probe } = await makeWorld('bd-fail')
+    const { repo, service, probe } = await makeWorld('bd-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.branchDelete({ name: 'ghost' }))
+    const { code, details } = await rejectionOf(() => service.branchDelete(scopeOf(repo), { name: 'ghost' }))
     expect(code).toBe('git/branch-not-found')
     expect(details.name).toBe('ghost')
     expectFailEntry(await addedEntry(service, before), 'branchDelete', 'git/branch-not-found')
@@ -856,7 +857,7 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
     git(repo, 'tag', 'v1')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.tagCreate({ name: 'v1' }))
+    const { code, details } = await rejectionOf(() => service.tagCreate(scopeOf(repo), { name: 'v1' }))
     expect(code).toBe('git/tag-exists')
     expect(details.name).toBe('v1')
     expectFailEntry(await addedEntry(service, before), 'tagCreate', 'git/tag-exists')
@@ -864,10 +865,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('tagDelete：不存在 ⇒ git/tag-not-found（details.name）', async () => {
-    const { service, probe } = await makeWorld('td-fail')
+    const { repo, service, probe } = await makeWorld('td-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.tagDelete('ghost'))
+    const { code, details } = await rejectionOf(() => service.tagDelete(scopeOf(repo), 'ghost'))
     expect(code).toBe('git/tag-not-found')
     expect(details.name).toBe('ghost')
     expectFailEntry(await addedEntry(service, before), 'tagDelete', 'git/tag-not-found')
@@ -875,11 +876,11 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('worktreeAdd：branch/newBranch 双缺 ⇒ git/bad-request invalid-options（零命令）', async () => {
-    const { service, probe } = await makeWorld('wta-fail')
+    const { repo, service, probe } = await makeWorld('wta-fail')
     const wtPath = join(await scratchDir('dshgit-asnap-wta-fail-', cleanups), 'wt')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.worktreeAdd({ path: wtPath }))
+    const { code, details } = await rejectionOf(() => service.worktreeAdd(scopeOf(repo), { path: wtPath }))
     expect(code).toBe('git/bad-request')
     expect(details.reason).toBe('invalid-options')
     expectFailEntry(await addedEntry(service, before), 'worktreeAdd', 'git/bad-request')
@@ -890,7 +891,7 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
     const { repo, service, probe } = await makeWorld('wtr-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.worktreeRemove({ path: join(repo, 'ghost-wt') }))
+    const { code, details } = await rejectionOf(() => service.worktreeRemove(scopeOf(repo), { path: join(repo, 'ghost-wt') }))
     expect(code).toBe('git/worktree-failed')
     expect(details.path).toBe(join(repo, 'ghost-wt'))
     expectFailEntry(await addedEntry(service, before), 'worktreeRemove', 'git/worktree-failed')
@@ -902,7 +903,7 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
     const head = worldHead(repo)
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.cherryPick({ oid: 'no-such-rev', acknowledged: true, baseRevision: head }))
+    const { code, details } = await rejectionOf(() => service.cherryPick(scopeOf(repo), { oid: 'no-such-rev', acknowledged: true, baseRevision: head }))
     expect(code).toBe('git/unknown-revision')
     expect(details.op).toBe('cherryPick')
     expect(details.revision).toBe('no-such-rev')
@@ -915,7 +916,7 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
     const head = worldHead(repo)
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.revert({ oid: 'no-such-rev', acknowledged: true, baseRevision: head }))
+    const { code, details } = await rejectionOf(() => service.revert(scopeOf(repo), { oid: 'no-such-rev', acknowledged: true, baseRevision: head }))
     expect(code).toBe('git/unknown-revision')
     expect(details.op).toBe('revert')
     expectFailEntry(await addedEntry(service, before), 'revert', 'git/unknown-revision')
@@ -927,7 +928,7 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
     const head = worldHead(repo)
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.reset({ kind: 'hard', target: 'no-such-target', acknowledged: true, baseRevision: head }))
+    const { code, details } = await rejectionOf(() => service.reset(scopeOf(repo), { kind: 'hard', target: 'no-such-target', acknowledged: true, baseRevision: head }))
     expect(code).toBe('git/unknown-revision')
     expect(details.op).toBe('reset')
     expectFailEntry(await addedEntry(service, before), 'reset', 'git/unknown-revision')
@@ -938,7 +939,7 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
     const { dir, service, probe } = await makePlainDirWorld('abort-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.abortOperation())
+    const { code, details } = await rejectionOf(() => service.abortOperation(scopeOf(dir)))
     expect(code).toBe('git/no-repository')
     expect(details.probed).toBe(dir)
     expectFailEntry(await addedEntry(service, before), 'abortOperation', 'git/no-repository')
@@ -946,10 +947,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('conflictResolve：path 非 unmerged ⇒ git/bad-request path-not-conflicted（零命令）', async () => {
-    const { service, probe } = await makeWorld('cresolve-fail')
+    const { repo, service, probe } = await makeWorld('cresolve-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.conflictResolve({ choices: [{ path: 'clean.txt', resolution: 'ours' }] }))
+    const { code, details } = await rejectionOf(() => service.conflictResolve(scopeOf(repo), { choices: [{ path: 'clean.txt', resolution: 'ours' }] }))
     expect(code).toBe('git/bad-request')
     expect(details.reason).toBe('path-not-conflicted')
     expectFailEntry(await addedEntry(service, before), 'conflictResolve', 'git/bad-request')
@@ -957,10 +958,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('conflictMarkResolved：path 非 unmerged ⇒ git/bad-request path-not-conflicted（零命令）', async () => {
-    const { service, probe } = await makeWorld('cmark-fail')
+    const { repo, service, probe } = await makeWorld('cmark-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.conflictMarkResolved({ paths: ['clean.txt'] }))
+    const { code, details } = await rejectionOf(() => service.conflictMarkResolved(scopeOf(repo), { paths: ['clean.txt'] }))
     expect(code).toBe('git/bad-request')
     expect(details.reason).toBe('path-not-conflicted')
     expectFailEntry(await addedEntry(service, before), 'conflictMarkResolved', 'git/bad-request')
@@ -968,10 +969,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('operationContinue：无中间态无冲突 ⇒ git/bad-request invalid-options（零命令）', async () => {
-    const { service, probe } = await makeWorld('cont-fail')
+    const { repo, service, probe } = await makeWorld('cont-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.operationContinue())
+    const { code, details } = await rejectionOf(() => service.operationContinue(scopeOf(repo)))
     expect(code).toBe('git/bad-request')
     expect(details.reason).toBe('invalid-options')
     expectFailEntry(await addedEntry(service, before), 'operationContinue', 'git/bad-request')
@@ -983,7 +984,7 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
     const head = worldHead(repo)
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.branchMerge({ branch: 'side', fastForward: 'auto', acknowledged: false, baseRevision: head }))
+    const { code, details } = await rejectionOf(() => service.branchMerge(scopeOf(repo), { branch: 'side', fastForward: 'auto', acknowledged: false, baseRevision: head }))
     expect(code).toBe('git/bad-request')
     expect(details.reason).toBe('unacknowledged')
     expectFailEntry(await addedEntry(service, before), 'branchMerge', 'git/bad-request')
@@ -996,7 +997,7 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
     const sideTip = worldHead(repo)
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.rebase({ upstream: 'no-such-ref', acknowledged: true, baseRevision: sideTip }))
+    const { code, details } = await rejectionOf(() => service.rebase(scopeOf(repo), { upstream: 'no-such-ref', acknowledged: true, baseRevision: sideTip }))
     expect(code).toBe('git/unknown-revision')
     expect(details.op).toBe('rebase')
     expect(details.revision).toBe('no-such-ref')
@@ -1009,7 +1010,7 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
     const head = worldHead(repo)
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.checkpointRestore({ seq: 999, paths: null, acknowledged: true, baseRevision: head }))
+    const { code, details } = await rejectionOf(() => service.checkpointRestore(scopeOf(repo), { seq: 999, paths: null, acknowledged: true, baseRevision: head }))
     expect(code).toBe('git/checkpoint-unavailable')
     expect(details).toEqual({ seq: 999 })
     expectFailEntry(await addedEntry(service, before), 'checkpointRestore', 'git/checkpoint-unavailable')
@@ -1017,10 +1018,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('stagePatch：空 path ⇒ git/bad-request invalid-options（零命令）', async () => {
-    const { service, probe } = await makeWorld('sp-fail')
+    const { repo, service, probe } = await makeWorld('sp-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.stagePatch({ path: '', patch: 'diff --git a/e.txt b/e.txt\n' }))
+    const { code, details } = await rejectionOf(() => service.stagePatch(scopeOf(repo), { path: '', patch: 'diff --git a/e.txt b/e.txt\n' }))
     expect(code).toBe('git/bad-request')
     expect(details.reason).toBe('invalid-options')
     expectFailEntry(await addedEntry(service, before), 'stagePatch', 'git/bad-request')
@@ -1028,10 +1029,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('stashPush：净仓库 ⇒ git/no-paths（details.op=stash）', async () => {
-    const { service, probe } = await makeWorld('stashpush-fail')
+    const { repo, service, probe } = await makeWorld('stashpush-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.stashPush({ includeUntracked: true }))
+    const { code, details } = await rejectionOf(() => service.stashPush(scopeOf(repo), { includeUntracked: true }))
     expect(code).toBe('git/no-paths')
     expect(details.op).toBe('stash')
     expectFailEntry(await addedEntry(service, before), 'stashPush', 'git/no-paths')
@@ -1039,10 +1040,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('stashPop：空 stash ⇒ git/stash-not-found（details={index}）', async () => {
-    const { service, probe } = await makeWorld('stashpop-fail')
+    const { repo, service, probe } = await makeWorld('stashpop-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.stashPop({ index: 0 }))
+    const { code, details } = await rejectionOf(() => service.stashPop(scopeOf(repo), { index: 0 }))
     expect(code).toBe('git/stash-not-found')
     expect(details).toEqual({ index: 0 })
     expectFailEntry(await addedEntry(service, before), 'stashPop', 'git/stash-not-found')
@@ -1050,10 +1051,10 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
   })
 
   it('stashDrop：无 acknowledged ⇒ git/bad-request unacknowledged（零命令）', async () => {
-    const { service, probe } = await makeWorld('stashdrop-fail')
+    const { repo, service, probe } = await makeWorld('stashdrop-fail')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.stashDrop({ index: 0, acknowledged: false }))
+    const { code, details } = await rejectionOf(() => service.stashDrop(scopeOf(repo), { index: 0, acknowledged: false }))
     expect(code).toBe('git/bad-request')
     expect(details.reason).toBe('unacknowledged')
     expectFailEntry(await addedEntry(service, before), 'stashDrop', 'git/bad-request')
@@ -1065,7 +1066,7 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
     const headBefore = worldHead(repo)
     const before = await auditCount(service)
     const mark = probe.mark()
-    const { code, details } = await rejectionOf(() => service.initRepository())
+    const { code, details } = await rejectionOf(() => service.initRepository(scopeOf(repo)))
     expect(code).toBe('git/init-failed')
     expect(details.path).toBe(repo)
     expect(details.reason).toBe('already-a-repository')
@@ -1082,7 +1083,7 @@ describe('全 RPC 写方法失败出口 — auditFail 快照（域码/details + 
     const prProbe = installProbes(prService)
     const before = await auditCount(prService)
     const mark = prProbe.mark()
-    const { code, details } = await rejectionOf(() => prService.createPr({ title: 't', body: 'b', acknowledged: false }))
+    const { code, details } = await rejectionOf(() => prService.createPr(scopeOf(repo), { title: 't', body: 'b', acknowledged: false }))
     expect(code).toBe('git/bad-request')
     expect(details.reason).toBe('unacknowledged')
     // gh 零调用（danger 闸最先判）。
@@ -1120,6 +1121,24 @@ describe('特例形态 — autoFetchOnce（[清单 58]：后台任务永不向 U
     expectFailEntry(await addedEntry(service, before), 'autoFetch', 'git/no-remote')
     expectFailOrder(probe, mark, 'autoFetch', 'git/no-remote')
   })
+
+  it('失败出口【后台 scope 解析失败】：override 运行期失效 ⇒ git/session-workspace-unresolved 入环、promise 照常 resolve（c5 回归缝隙——解析在 withWrite 吞错面之外）', async () => {
+    // override 指向已删除/不存在的目录：ScopeResolver 规则 1 realpath 失败 ⇒ 解析
+    // 域错误。本路径在 withWrite 的 swallow 面之外（c5 把后台 scope 解析提到
+    // withWrite 之前——评审指出的回归缝隙），由 autoFetchOnce 自身的失败出口接住
+    // （withWrite swallow 分支同款时序：logFailure warn → auditFail 入环 → 吞掉）
+    // ——绝不 reject：定时器回调 `void this.autoFetchOnce()` 形态下，
+    // unhandledRejection 会触发 dsh CLI fail-loud 守卫（proc.on('unhandledRejection')
+    // → report + exit(1)）的整个 `dsh web` 进程致命退出。
+    const ghost = join(tmpdir(), `dshgit-asnap-af-ghost-${String(Date.now())}`)
+    const service = makeService(ghost)
+    const probe = installProbes(service)
+    const before = await auditCount(service)
+    const mark = probe.mark()
+    await expect(service.autoFetchOnce()).resolves.toBeUndefined()
+    expectFailEntry(await addedEntry(service, before), 'autoFetch', 'git/session-workspace-unresolved')
+    expectFailOrder(probe, mark, 'autoFetch', 'git/session-workspace-unresolved')
+  })
 })
 
 // =====================================================================
@@ -1130,19 +1149,19 @@ describe('summary 白名单字段变体 — 条件字段随输入形态（§6.10
   it('commit 带 trailers ⇒ trailerCount=1', async () => {
     const { repo, service, probe } = await makeWorld('v-commit')
     await writeFile(join(repo, 'b.txt'), 'content\n', 'utf8')
-    await service.stage(['b.txt'])
+    await service.stage(scopeOf(repo), ['b.txt'])
     const before = await auditCount(service)
     const mark = probe.mark()
-    await service.commit({ message: 'feat: trailer', amend: false, skipHooks: false, trailers: ['Reviewed-by: r'] })
+    await service.commit(scopeOf(repo), { message: 'feat: trailer', amend: false, skipHooks: false, trailers: ['Reviewed-by: r'] })
     expectOkEntry(await addedEntry(service, before), 'commit', 'amend=false skipHooks=false trailerCount=1')
     expectSuccessOrder(probe, mark, 'commit', true)
   })
 
   it('tagCreate 带 message ⇒ annotated=true', async () => {
-    const { service, probe } = await makeWorld('v-tag')
+    const { repo, service, probe } = await makeWorld('v-tag')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.tagCreate({ name: 'v1', message: 'release v1' })
+    const result = await service.tagCreate(scopeOf(repo), { name: 'v1', message: 'release v1' })
     expect(result.annotated).toBe(true)
     expectOkEntry(await addedEntry(service, before), 'tagCreate', 'name=v1 annotated=true force=false')
     expectSuccessOrder(probe, mark, 'tagCreate', true)
@@ -1153,7 +1172,7 @@ describe('summary 白名单字段变体 — 条件字段随输入形态（§6.10
     git(repo, 'branch', 'topic')
     const before = await auditCount(service)
     const mark = probe.mark()
-    await service.branchDelete({ name: 'topic', force: true, acknowledged: true })
+    await service.branchDelete(scopeOf(repo), { name: 'topic', force: true, acknowledged: true })
     expectOkEntry(await addedEntry(service, before), 'branchDelete', 'name=topic force=true wasMerged=true')
     expectSuccessOrder(probe, mark, 'branchDelete', true)
   })
@@ -1163,7 +1182,7 @@ describe('summary 白名单字段变体 — 条件字段随输入形态（§6.10
     await writeFile(join(repo, 'a.txt'), 'dirty\n', 'utf8')
     const before = await auditCount(service)
     const mark = probe.mark()
-    await service.stashPush({ includeUntracked: true, message: 'wip note' })
+    await service.stashPush(scopeOf(repo), { includeUntracked: true, message: 'wip note' })
     expectOkEntry(await addedEntry(service, before), 'stashPush', 'includeUntracked=true hasMessage=true')
     expectSuccessOrder(probe, mark, 'stashPush', true)
   })
@@ -1172,7 +1191,7 @@ describe('summary 白名单字段变体 — 条件字段随输入形态（§6.10
     const { repo, service, probe } = await makeWorld('v-sp')
     await commitFile(repo, 'u.txt', 'u1\nu2\nu3\nu4\n', 'seed u')
     await writeFile(join(repo, 'u.txt'), 'u1\nV2\nu3\nu4\n', 'utf8')
-    await service.stage(['u.txt'])
+    await service.stage(scopeOf(repo), ['u.txt'])
     const stagedPatch = [
       'diff --git a/u.txt b/u.txt',
       '--- a/u.txt',
@@ -1187,17 +1206,17 @@ describe('summary 白名单字段变体 — 条件字段随输入形态（§6.10
     ].join('\n')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.stagePatch({ path: 'u.txt', patch: stagedPatch, direction: 'unstage' })
+    const result = await service.stagePatch(scopeOf(repo), { path: 'u.txt', patch: stagedPatch, direction: 'unstage' })
     expect(result.staged).toBe(1)
     expectOkEntry(await addedEntry(service, before), 'stagePatch', 'path=u.txt direction=unstage staged=1')
     expectSuccessOrder(probe, mark, 'stagePatch', true)
   })
 
   it('branchCreate checkout=true ⇒ checkedOut=true', async () => {
-    const { service, probe } = await makeWorld('v-bc')
+    const { repo, service, probe } = await makeWorld('v-bc')
     const before = await auditCount(service)
     const mark = probe.mark()
-    const result = await service.branchCreate({ name: 'feat2', checkout: true })
+    const result = await service.branchCreate(scopeOf(repo), { name: 'feat2', checkout: true })
     expect(result.checkedOut).toBe(true)
     expectOkEntry(await addedEntry(service, before), 'branchCreate', 'name=feat2 checkedOut=true')
     expectSuccessOrder(probe, mark, 'branchCreate', true)

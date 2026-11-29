@@ -320,10 +320,10 @@ describe('createPr/prForBranch — 服务级 Config 通道（真宿主无 face �
     const record: SpawnRecord[] = []
     const service = makeService(repo, { ghCommand: 'dshgit-fixture-no-such-gh' }, record)
     // createPr：auth 预检的 spawn 失败（exitCode null）⇒ pr-tool-missing（serviceKey 级可复现）。
-    const createOutcome = await rejectionOf(() => service.createPr({ title: 't', body: 'b', acknowledged: true }))
+    const createOutcome = await rejectionOf(() => service.createPr(scopeOf(repo), { title: 't', body: 'b', acknowledged: true }))
     expect(createOutcome.code).toBe('git/pr-tool-missing')
     // prForBranch：查询失败态（spawn 失败）⇒ null 降级（[69]）。
-    const viewOutcome = await service.prForBranch('main')
+    const viewOutcome = await service.prForBranch(scopeOf(repo), 'main')
     expect(viewOutcome).toBeNull()
     expect(record.length).toBeGreaterThanOrEqual(2)
   })
@@ -333,7 +333,7 @@ describe('createPr/prForBranch — 服务级 Config 通道（真宿主无 face �
     git(repo, 'commit', '--allow-empty', '-m', 'seed')
     const record: SpawnRecord[] = []
     const service = makeService(repo, {}, record)
-    const outcome = await rejectionOf(() => service.createPr({ title: 't', body: 'b', acknowledged: false }))
+    const outcome = await rejectionOf(() => service.createPr(scopeOf(repo), { title: 't', body: 'b', acknowledged: false }))
     expect(outcome.code).toBe('git/bad-request')
     expect(outcome.details.reason).toBe('unacknowledged')
     expect(record).toHaveLength(0)

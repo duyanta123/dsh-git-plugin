@@ -95,7 +95,7 @@ describe('status 场景矩阵（spec §⑥ 集成行）', () => {
     await writeFile(join(repo, 'untracked.txt'), 'free\n', 'utf8')
 
     const { service } = makeService(repo)
-    const snapshot = await service.status()
+    const snapshot = await service.status(scopeOf(repo))
 
     // world 重读对照（独立 git 进程，v1 porcelain 全量行；重命名是 'old -> new' 显示形态）。
     const world = execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' })
@@ -148,7 +148,7 @@ describe('status 场景矩阵（spec §⑥ 集成行）', () => {
     // 内容冲突的 git merge 退出码恒为 1；0 表示没冲突，128 等表示环境问题。
     expect(mergeStatus).toBe(1)
     const { service } = makeService(repo)
-    const snapshot = await service.status()
+    const snapshot = await service.status(scopeOf(repo))
     const conflicted = snapshot.conflicted.find(change => change.path === 'tracked.txt')
     expect(conflicted).toBeDefined()
     expect(conflicted?.conflicted).toBe(true)
@@ -168,7 +168,7 @@ describe('status 场景矩阵（spec §⑥ 集成行）', () => {
     await writeFile(join(repo, 'twin.txt'), 'one\ntwo\n', 'utf8')
     git(repo, 'add', 'twin.txt')
     const { service } = makeService(repo)
-    const snapshot = await service.status()
+    const snapshot = await service.status(scopeOf(repo))
     const twin = snapshot.staged.find(change => change.path === 'twin.txt')
     expect(twin?.kind).toBe('added')
     expect(twin?.origPath).toBeNull()
@@ -180,7 +180,7 @@ describe('status 场景矩阵（spec §⑥ 集成行）', () => {
     await writeFile(join(repo, 'keep.txt'), 'kept\n', 'utf8')
     await writeFile(join(repo, 'noise.log'), 'ignored\n', 'utf8')
     const { service } = makeService(repo)
-    const snapshot = await service.status()
+    const snapshot = await service.status(scopeOf(repo))
     expect(snapshot.untracked.map(change => change.path).sort()).toEqual(['.gitignore', 'keep.txt'])
     expect(snapshot.untracked.some(change => change.path === 'noise.log')).toBe(false)
     // world 对照：check-ignore 确认 noise.log 被忽略。
@@ -213,7 +213,7 @@ describe('status 场景矩阵（spec §⑥ 集成行）', () => {
     git(repo, 'fetch', '-q', 'origin')
 
     const { service } = makeService(repo)
-    const snapshot = await service.status()
+    const snapshot = await service.status(scopeOf(repo))
     expect(snapshot.branch.upstream).toBe('origin/main')
     expect(snapshot.branch.ahead).toBe(2)
     expect(snapshot.branch.behind).toBe(1)
@@ -228,7 +228,7 @@ describe('status 场景矩阵（spec §⑥ 集成行）', () => {
     const repo = await baseRepo('dshgit-st-detach-')
     git(repo, 'checkout', '-q', '--detach', 'HEAD')
     const { service } = makeService(repo)
-    const snapshot = await service.status()
+    const snapshot = await service.status(scopeOf(repo))
     expect(snapshot.branch.detached).toBe(true)
     expect(snapshot.branch.name).toBeNull()
     expect(snapshot.branch.oid).not.toBeNull()
@@ -252,7 +252,7 @@ describe('status 场景矩阵（spec §⑥ 集成行）', () => {
     await writeFile(join(repo, 'first.txt'), 'first\ncontent\n', 'utf8')
     git(repo, 'add', 'first.txt')
     const { service } = makeService(repo)
-    const snapshot = await service.status()
+    const snapshot = await service.status(scopeOf(repo))
     expect(snapshot.branch.unborn).toBe(true)
     expect(snapshot.branch.oid).toBeNull()
     expect(snapshot.branch.name).toBe('main')
@@ -276,7 +276,7 @@ describe('status 场景矩阵（spec §⑥ 集成行）', () => {
     git(sub, 'commit', '-qm', 'sub1')
     git(repo, 'add', 'sub')
     const { service } = makeService(repo)
-    const snapshot = await service.status()
+    const snapshot = await service.status(scopeOf(repo))
     const link = snapshot.staged.find(change => change.path === 'sub')
     expect(link).toBeDefined()
     expect(link?.submodule).toBe(true)
@@ -291,7 +291,7 @@ describe('三态（workflow 任务口径）', () => {
   it('not-repository：普通目录 → git/no-repository，details.probed = 工作区', async () => {
     const plain = await scratchDir('dshgit-st-plain-', cleanups)
     const { service } = makeService(plain)
-    const error = await service.status().then(
+    const error = await service.status(scopeOf(plain)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -307,7 +307,7 @@ describe('三态（workflow 任务口径）', () => {
       spawn: () => { throw new Error('should not spawn') },
     }
     const { service } = makeService(plain, failing)
-    const error = await service.status().then(
+    const error = await service.status(scopeOf(plain)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -319,7 +319,7 @@ describe('三态（workflow 任务口径）', () => {
   it('ready：干净仓库 → clean true、四组全空（world 对照 status --porcelain 为空）', async () => {
     const repo = await baseRepo('dshgit-st-clean-')
     const { service } = makeService(repo)
-    const snapshot = await service.status()
+    const snapshot = await service.status(scopeOf(repo))
     expect(snapshot.clean).toBe(true)
     expect(snapshot.staged).toEqual([])
     expect(snapshot.unstaged).toEqual([])

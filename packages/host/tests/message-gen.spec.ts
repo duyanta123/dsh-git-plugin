@@ -363,7 +363,7 @@ describe('git.generateCommitMessage — nothing-staged 前置（spec §1.7）', 
   it('born 仓库无 staged ⇒ git/nothing-staged { branch }', async () => {
     const repo = await bornRepo('dshgit-msg-empty-born-', cleanups)
     const harness = makeService(repo)
-    const remote = asRemote(await harness.service.generateCommitMessage().then(
+    const remote = asRemote(await harness.service.generateCommitMessage(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
@@ -374,7 +374,7 @@ describe('git.generateCommitMessage — nothing-staged 前置（spec §1.7）', 
   it('unborn 仓库（空 index）⇒ 同码；unborn 无 HEAD ⇒ branch null（rev-parse 失败语义）', async () => {
     const repo = await scratchRepo('dshgit-msg-empty-unborn-', cleanups, { name: 't', email: 't@example.com' })
     const harness = makeService(repo)
-    const remote = asRemote(await harness.service.generateCommitMessage().then(
+    const remote = asRemote(await harness.service.generateCommitMessage(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
@@ -399,7 +399,7 @@ describe('git.generateCommitMessage — 请求组装与裁剪（prepareCall stub
       llmProvider: 'prov-a',
       llmModel: 'model-a',
     })
-    const result = await harness.service.generateCommitMessage()
+    const result = await harness.service.generateCommitMessage(scopeOf(repo))
 
     // 出参（[清单 16/17]）。
     expect(result.message).toBe('feat: summarize staged changes')
@@ -444,7 +444,7 @@ describe('git.generateCommitMessage — 请求组装与裁剪（prepareCall stub
       llmProvider: 'prov-a',
       llmModel: 'model-a',
     })
-    const result = await harness.service.generateCommitMessage()
+    const result = await harness.service.generateCommitMessage(scopeOf(repo))
     expect(result.message).toBe('随手写的提交说明')
     expect(result.conventional).toBe(false)
   })
@@ -457,7 +457,7 @@ describe('git.generateCommitMessage — 请求组装与裁剪（prepareCall stub
       llmProvider: 'prov-a',
       llmModel: 'model-a',
     })
-    const result = await harness.service.generateCommitMessage()
+    const result = await harness.service.generateCommitMessage(scopeOf(repo))
     expect(result.message).toBe('fix: 使用围栏包装的修复')
     expect(result.conventional).toBe(true)
   })
@@ -472,7 +472,7 @@ describe('git.generateCommitMessage — 请求组装与裁剪（prepareCall stub
       llmModel: 'model-a',
       llmMaxInputBytes: 1_024,
     })
-    const remote = asRemote(await harness.service.generateCommitMessage().then(
+    const remote = asRemote(await harness.service.generateCommitMessage(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
@@ -489,7 +489,7 @@ describe('git.generateCommitMessage — 请求组装与裁剪（prepareCall stub
       llmProvider: 'prov-a',
       llmModel: 'model-a',
     })
-    const remote = asRemote(await harness.service.generateCommitMessage().then(
+    const remote = asRemote(await harness.service.generateCommitMessage(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
@@ -505,7 +505,7 @@ describe('git.generateCommitMessage — 请求组装与裁剪（prepareCall stub
       llmProvider: 'prov-a',
       llmModel: 'model-a',
     })
-    const remote = asRemote(await harness.service.generateCommitMessage().then(
+    const remote = asRemote(await harness.service.generateCommitMessage(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
@@ -536,7 +536,7 @@ describe('git.generateCommitMessage — 路由解析（Config 显式 → request
     await stageFiles(repo, 1, () => 'content')
     const records: RecordedRequest[] = []
     const harness = makeService(repo, { llm: stubLlmFace('text', 'feat: unreachable', records) })
-    const remote = asRemote(await harness.service.generateCommitMessage().then(
+    const remote = asRemote(await harness.service.generateCommitMessage(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
@@ -550,7 +550,7 @@ describe('git.generateCommitMessage — 路由解析（Config 显式 → request
     const records: RecordedRequest[] = []
     const harness = makeService(repo, { llm: stubLlmFace('text', 'fix: captured route works', records) })
     emitRequestHeader(harness.ctx, 'captured-prov', 'captured-model')
-    const result = await harness.service.generateCommitMessage()
+    const result = await harness.service.generateCommitMessage(scopeOf(repo))
     expect(result.message).toBe('fix: captured route works')
     expect(records.length).toBe(1)
     expect(records[0]!.config.provider).toBe('captured-prov')
@@ -564,7 +564,7 @@ describe('git.generateCommitMessage — 路由解析（Config 显式 → request
     const harness = makeService(repo, { llm: stubLlmFace('text', 'fix: latest', records) })
     emitRequestHeader(harness.ctx, 'prov-old', 'model-old')
     emitRequestHeader(harness.ctx, 'prov-new', 'model-new')
-    await harness.service.generateCommitMessage()
+    await harness.service.generateCommitMessage(scopeOf(repo))
     expect(records[0]!.config.provider).toBe('prov-new')
     expect(records[0]!.config.model).toBe('model-new')
   })
@@ -579,7 +579,7 @@ describe('git.generateCommitMessage — 路由解析（Config 显式 → request
       llmModel: 'cfg-model',
     })
     emitRequestHeader(harness.ctx, 'captured-prov', 'captured-model')
-    await harness.service.generateCommitMessage()
+    await harness.service.generateCommitMessage(scopeOf(repo))
     expect(records[0]!.config.provider).toBe('cfg-prov')
     expect(records[0]!.config.model).toBe('cfg-model')
   })
@@ -594,7 +594,7 @@ describe('git.generateCommitMessage — 路由解析（Config 显式 → request
       { header: {} },
       { type: 'request/header', data: { header: { config: { provider: 'only-provider' } } } },
     )
-    const remote = asRemote(await harness.service.generateCommitMessage().then(
+    const remote = asRemote(await harness.service.generateCommitMessage(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
@@ -765,7 +765,7 @@ describe('generatePrDescription — 输出 shape / [70] 约定段 / 守卫（stu
     git(repo, 'config', 'merge.ff', 'only')
     const records: RecordedRequest[] = []
     const { service } = makeService(repo, { llm: stubLlmFace('text', 'feat: add pair of files\n\n## What\n\nTwo files.', records), llmProvider: 'prov-a', llmModel: 'model-a' })
-    const description = await service.generatePrDescription()
+    const description = await service.generatePrDescription(scopeOf(repo))
     expect(description).toEqual({ title: 'feat: add pair of files', body: '## What\n\nTwo files.', conventional: true })
     // 请求组装面（验证 stub 实际收到，而非引擎自述）：system 是 PR prompt；purpose
     // 字段省略（封闭联合口径）；[70] 约定段进了 user input。
@@ -784,7 +784,7 @@ describe('generatePrDescription — 输出 shape / [70] 约定段 / 守卫（stu
     await stageFiles(repo, 1, () => 'content')
     const records: RecordedRequest[] = []
     const { service } = makeService(repo, { llm: stubLlmFace('text', 'feat: single file\n\nBody.', records), llmProvider: 'prov-a', llmModel: 'model-a' })
-    const description = await service.generatePrDescription()
+    const description = await service.generatePrDescription(scopeOf(repo))
     expect(description.title).toBe('feat: single file')
     const request = records[0]!
     const userText = (request.options.messages?.[0] as { content?: Array<{ type?: string; text?: string }> } | undefined)?.content?.find((c) => c.type === 'text')?.text ?? ''
@@ -795,7 +795,7 @@ describe('generatePrDescription — 输出 shape / [70] 约定段 / 守卫（stu
     const unborn = await scratchRepo('dshgit-msg-pr-unborn-', cleanups, { name: 't', email: 't@example.com' })
     const unbornRecords: RecordedRequest[] = []
     const unbornService = makeService(unborn, { llm: stubLlmFace('text', 'feat: x', unbornRecords), llmProvider: 'p', llmModel: 'm' }).service
-    const unbornRejection = asRemote(await unbornService.generatePrDescription().then(
+    const unbornRejection = asRemote(await unbornService.generatePrDescription(scopeOf(unborn)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))
@@ -805,7 +805,7 @@ describe('generatePrDescription — 输出 shape / [70] 约定段 / 守卫（stu
     const clean = await bornRepo('dshgit-msg-pr-clean-', cleanups)
     const cleanRecords: RecordedRequest[] = []
     const cleanService = makeService(clean, { llm: stubLlmFace('text', 'feat: from commits\n\nFrom the seed commit.', cleanRecords), llmProvider: 'p', llmModel: 'm' }).service
-    const description = await cleanService.generatePrDescription()
+    const description = await cleanService.generatePrDescription(scopeOf(clean))
     expect(description.title).toBe('feat: from commits')
     const request = cleanRecords[0]!
     const userText = (request.options.messages?.[0] as { content?: Array<{ type?: string; text?: string }> } | undefined)?.content?.find((c) => c.type === 'text')?.text ?? ''
@@ -818,7 +818,7 @@ describe('generatePrDescription — 输出 shape / [70] 约定段 / 守卫（stu
     await stageFiles(repo, 1, () => 'content')
     // 无路由（llmProvider/llmModel 空 + 无捕获）。
     const noRoute = makeService(repo, { llm: stubLlmFace('text', 'feat: x', []) })
-    const routeRejection = asRemote(await noRoute.service.generatePrDescription().then(
+    const routeRejection = asRemote(await noRoute.service.generatePrDescription(scopeOf(repo)).then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     ))

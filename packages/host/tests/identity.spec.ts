@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { GitService } from '../src/index.ts'
-import { makeGitService, scratchDir, scratchGlobalConfig, scratchRepo } from './support.ts'
+import { makeGitService, scopeOf, scratchDir, scratchGlobalConfig, scratchRepo } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 const globalCleanups: Array<() => Promise<unknown>> = []
@@ -48,17 +48,13 @@ function makeService(workspaceOverride: string): Harness {
   return { service: makeGitService(workspaceOverride, { outputMaxBytes: 1_048_576 }).service }
 }
 
-/** 顶层会话 turn/start 注入（构造期 ctx.on('session/event') 的记忆路径）。 */
-function emitTurnStart(harness: Harness, cwd: string): void {
-  const ctx = (harness.service as unknown as { ctx: { emit(event: string, ...args: unknown[]): void } }).ctx
-  ctx.emit('session/event', { header: { cwd, origin: 'user' } }, { type: 'turn/start' })
-}
-
 describe('git/identity（带参 @Remote 方法；spec §1.4 前置校验 1 的查询面）', () => {
-  it('本地身份齐全：返回生效值，且与 world 重读一致（workspaceOverride 解析）', async () => {
+  it('本地身份齐全：返回生效值，且与 world 重读一致（override 来源 scope）', async () => {
     const repo = await scratchRepo('dshgit-id-ok-', cleanups, { name: 'repo-name', email: 'repo@example.com' })
     const { service } = makeService(repo)
-    const result = await service.identity()
+    // c5 直连吃 scope：override 部署在真实 wire 上由 ScopeResolver 规则 1 解析出
+    // source='workspace-override' 的 scope——夹具按该形态给（source 覆盖参数）。
+    const result = await service.identity(scopeOf(repo, 'workspace-override'))
     expect(result.complete).toBe(true)
     expect(result.missing).toEqual([])
     expect(result.name).toBe('repo-name')
@@ -74,7 +70,7 @@ describe('git/identity（带参 @Remote 方法；spec §1.4 前置校验 1 的�
     const repo = await scratchRepo('dshgit-id-partial-', cleanups, { name: 'only-name' })
     const { service } = makeService(repo)
     // local 视角才有"键未设置"（合并视图会从全局配置按键回填，另案断言）。
-    const result = await service.identity('local')
+    const result = await service.identity(scopeOf(repo), 'local')
     expect(result.name).toBe('only-name')
     expect(result.email).toBeNull()
     expect(result.missing).toEqual(['user.email'])
@@ -84,7 +80,7 @@ describe('git/identity（带参 @Remote 方法；spec §1.4 前置校验 1 的�
   it('合并视图按键回填：本地只有 name 时 email 从全局回填', async () => {
     const repo = await scratchRepo('dshgit-id-fill-', cleanups, { name: 'only-name' })
     const { service } = makeService(repo)
-    const result = await service.identity()
+    const result = await service.identity(scopeOf(repo))
     expect(result.name).toBe('only-name')
     expect(result.email).toBe('global@example.com')
     expect(result.complete).toBe(true)
@@ -94,7 +90,7 @@ describe('git/identity（带参 @Remote 方法；spec §1.4 前置校验 1 的�
     const repo = await scratchRepo('dshgit-id-empty-', cleanups, { name: 'named' })
     execFileSync('git', ['config', 'user.email', ''], { cwd: repo, encoding: 'utf8' })
     const { service } = makeService(repo)
-    const result = await service.identity()
+    const result = await service.identity(scopeOf(repo))
     expect(result.email).toBeNull()
     expect(result.missing).toEqual(['user.email'])
   })
@@ -102,7 +98,7 @@ describe('git/identity（带参 @Remote 方法；spec §1.4 前置校验 1 的�
   it('scope=local 只读仓库本地配置（机器全局被受控文件隔离后仍互不干扰）', async () => {
     const repo = await scratchRepo('dshgit-id-local-', cleanups) // 无本地身份
     const { service } = makeService(repo)
-    const result = await service.identity('local')
+    const result = await service.identity(scopeOf(repo), 'local')
     expect(result.name).toBeNull()
     expect(result.email).toBeNull()
     expect(result.missing).toEqual(['user.name', 'user.email'])
@@ -111,7 +107,7 @@ describe('git/identity（带参 @Remote 方法；spec §1.4 前置校验 1 的�
   it('scope=global 读受控全局文件', async () => {
     const repo = await scratchRepo('dshgit-id-glob-', cleanups)
     const { service } = makeService(repo)
-    const result = await service.identity('global')
+    const result = await service.identity(scopeOf(repo), 'global')
     expect(result.name).toBe('global-name')
     expect(result.email).toBe('global@example.com')
   })
@@ -119,14 +115,14 @@ describe('git/identity（带参 @Remote 方法；spec §1.4 前置校验 1 的�
   it('合并视图本地覆盖全局', async () => {
     const repo = await scratchRepo('dshgit-id-merge-', cleanups, { name: 'local-wins' })
     const { service } = makeService(repo)
-    const result = await service.identity('merged')
+    const result = await service.identity(scopeOf(repo), 'merged')
     expect(result.name).toBe('local-wins')
   })
 
   it('--local 出仓（无 .git 目录）→ git/git-error，stderr 脱敏后进 details', async () => {
     const plain = await scratchDir('dshgit-id-plain-', cleanups)
     const { service } = makeService(plain)
-    const error = await service.identity('local').then(
+    const error = await service.identity(scopeOf(plain), 'local').then(
       (value) => { throw new Error(`expected rejection, got ${JSON.stringify(value)}`) },
       (cause: unknown) => cause,
     )
@@ -139,36 +135,28 @@ describe('git/identity（带参 @Remote 方法；spec §1.4 前置校验 1 的�
     expect(details.truncated).toBe(false)
   })
 
-  it('会话解析路径：无 override 时用最近顶层会话 cwd（source=session）', async () => {
+  it('workspaceSource 投影：scope.source 非 override ⇒ wire 两态的 session（c5 直连吃 scope）', async () => {
     const repo = await scratchRepo('dshgit-id-sess-', cleanups, { name: 'session-name', email: 'session@example.com' })
     const { service } = makeService('')
-    emitTurnStart({ service }, repo)
-    const result = await service.identity()
+    // scopeOf 的 source = 'header-cwd'（会话解析三态的代表值）；wire 结果把
+    // working-directory/header-cwd/projection-cache 三态收窄投影为 'session'。
+    const result = await service.identity(scopeOf(repo))
     expect(result.workspaceSource).toBe('session')
+    expect(result.workspace).toBe(repo)
     expect(result.name).toBe('session-name')
     expect(result.complete).toBe(true)
   })
 
-  it('既无 override 也无会话：git/session-workspace-unresolved', async () => {
+  it('既无 override 也无会话：resolver 拒绝 git/scope-unavailable（不回落任何其他会话）', async () => {
     const { service } = makeService('')
-    const error = await service.resolveWorkspace().then(
+    // c5 起 wire 方法的 scope 由 gateway lookup（resolveForWire）解析——本直连入口
+    // 与 provider.resolve 同一失败语义；原来「无记忆时引擎报 unresolved」的路径已
+    // 不存在（引擎只可能吃到已解析 scope）。
+    const error = await service.resolveScopeOf('no-such-session').then(
       () => { throw new Error('expected rejection') },
       (cause: unknown) => cause,
     )
-    expect(remoteErrorOf(error)?.code).toBe('git/session-workspace-unresolved')
-    // identity 同样拒绝（不做 git 调用）
-    await expect(service.identity()).rejects.toMatchObject({ code: 'git/session-workspace-unresolved' })
-  })
-
-  it('子代理会话不提供工作区（eligibility 语义贯通到服务）', async () => {
-    const repo = await scratchRepo('dshgit-id-subagent-', cleanups, { name: 'agent-name' })
-    const { service } = makeService('')
-    emitTurnStart({ service }, repo) // 顶层会话先落位
-    const ctx = (service as unknown as { ctx: { emit(event: string, ...args: unknown[]): void } }).ctx
-    ctx.emit('session/event', { header: { cwd: 'D:/nowhere', origin: 'subagent' } }, { type: 'turn/start' })
-    const result = await service.identity()
-    expect(result.workspaceSource).toBe('session')
-    // 最近合法会话仍是本 repo（子代理 cwd 被资格判定拒绝）
-    expect(result.name).toBe('agent-name')
+    expect(remoteErrorOf(error)?.code).toBe('git/scope-unavailable')
+    expect(remoteErrorOf(error)?.details).toEqual({ sessionId: 'no-such-session' })
   })
 })

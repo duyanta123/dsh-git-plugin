@@ -394,7 +394,7 @@ describe('blame — ref 模式与错误形状', () => {
     git(repo, 'add', 'f.txt')
     git(repo, 'commit', '-qm', 'two lines')
     const service = makeService(repo)
-    const viaService = await service.blame({ path: 'f.txt' })
+    const viaService = await service.blame(scopeOf(repo), { path: 'f.txt' })
     const viaEngine = await makeEngine(repo).blame(scopeOf(repo), { path: 'f.txt' })
     expect(viaService).toEqual(viaEngine)
   })

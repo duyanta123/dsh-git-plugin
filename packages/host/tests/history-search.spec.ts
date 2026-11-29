@@ -233,7 +233,7 @@ describe('history-search — 守卫', () => {
     git(repo, 'commit', '--allow-empty', '-qm', 'fix: alpha')
     git(repo, 'commit', '--allow-empty', '-qm', 'chore: other')
     const service = makeService(repo)
-    const viaService = await service.log({ limit: 5, skip: 0, query: 'fix:' })
+    const viaService = await service.log(scopeOf(repo), { limit: 5, skip: 0, query: 'fix:' })
     expect(viaService.commits.map((commit) => commit.subject)).toEqual(['fix: alpha'])
   })
 

@@ -254,7 +254,7 @@ describe('stderr 脱敏分类器（remote-ops.ts 夹具单测）', () => {
 describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
   it('无 upstream + setUpstream=false → git/no-upstream（details.branch/hint），零副作用', async () => {
     const world = await makeWorld('no-up')
-    const { code, details } = await rejectionOf(() => world.harness.service.push({ setUpstream: false }))
+    const { code, details } = await rejectionOf(() => world.harness.service.push(scopeOf(world.repo), { setUpstream: false }))
     expect(code).toBe('git/no-upstream')
     expect((details as { branch: string }).branch).toBe('main')
     expect((details as { hint: string }).hint).toBe('set-upstream')
@@ -265,7 +265,7 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
 
   it('首推 set-upstream [清单 26]：成功 + world 重读 upstream 配置与 bare ref；argv 为显式 refspec（B3）', async () => {
     const world = await makeWorld('first-push')
-    const result = await world.harness.service.push({ setUpstream: true })
+    const result = await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     expect(result).toEqual({ remote: 'origin', branch: 'main', upstream: 'origin/main', setUpstreamUsed: true })
     // world 重读：bare 的 main == 本地 HEAD；branch.main.remote/merge 落盘。
     expect(refOid(world.bare, 'refs/heads/main')).toBe(headOid(world.repo))
@@ -280,10 +280,10 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
 
   it('normal 路径：显式 remote + 全量 refspec argv（无 --set-upstream）；setUpstreamUsed=false', async () => {
     const world = await makeWorld('normal-push')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     world.harness.record.length = 0
     const local = await commitFile(world.repo, 'b.txt', 'second\n', 'feat: second')
-    const result = await world.harness.service.push({ setUpstream: false })
+    const result = await world.harness.service.push(scopeOf(world.repo), { setUpstream: false })
     expect(result).toEqual({ remote: 'origin', branch: 'main', upstream: 'origin/main', setUpstreamUsed: false })
     // world 重读：bare main 前进到本地 HEAD。
     expect(refOid(world.bare, 'refs/heads/main')).toBe(local)
@@ -297,7 +297,7 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
 
   it('normal 路径·本地名 ≠ 上游名：refspec src 用本地分支名、dst 用远端分支名（评审修复——src 沿用远端名会 src-refspec 不匹配，push 必败）', async () => {
     const world = await makeWorld('normal-push-mismatched')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     // 构造异名上游（插件自身建的上游恒同名；branch -m 重命名已推分支 / checkout -b X
     // origin/Y / push -u HEAD:Y 等标准工作流产生）：裸 git 推 feature → bare 的
     // feature-work，再落 branch.feature.merge = refs/heads/feature-work；fetch 建
@@ -310,7 +310,7 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
     git(world.repo, 'fetch', '-q', 'origin')
     world.harness.record.length = 0
 
-    const result = await world.harness.service.push({ setUpstream: false })
+    const result = await world.harness.service.push(scopeOf(world.repo), { setUpstream: false })
     expect(result).toEqual({ remote: 'origin', branch: 'feature', upstream: 'origin/feature-work', setUpstreamUsed: false })
     // argv 断言：src = 本地分支名（feature），dst = 远端分支名（feature-work）——B3 仍是显式 remote + 全量 refspec。
     const pushSpawn = findArgv(world.harness.record, 'refs/heads/feature:refs/heads/feature-work')
@@ -323,7 +323,7 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
 
   it('diverged 拦截 [清单 67]：git/diverged 带 ahead/behind，bare 不变（零副作用）', async () => {
     const world = await makeWorld('diverged')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     // 第二 clone 推进 bare，本地推进自身并 fetch 刷新跟踪引用 → ahead 1 behind 1。
     const clone2 = join(await scratchDir('dshgit-sync-diverged-clone-', cleanups), 'clone')
     git(world.repo, 'clone', world.bare, clone2)
@@ -335,7 +335,7 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
     const localOid = await commitFile(world.repo, 'c.txt', 'local\n', 'feat: local side')
     git(world.repo, 'fetch', '-q', 'origin')
 
-    const { code, details } = await rejectionOf(() => world.harness.service.push({ setUpstream: false }))
+    const { code, details } = await rejectionOf(() => world.harness.service.push(scopeOf(world.repo), { setUpstream: false }))
     expect(code).toBe('git/diverged')
     expect((details as { branch: string }).branch).toBe('main')
     expect((details as { upstream: string }).upstream).toBe('origin/main')
@@ -356,7 +356,7 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
     git(repo, 'remote', 'add', 'origin', bare)
     const harness = makeService(repo)
 
-    const { code, details } = await rejectionOf(() => harness.service.push({ setUpstream: true }))
+    const { code, details } = await rejectionOf(() => harness.service.push(scopeOf(repo), { setUpstream: true }))
     expect(code).toBe('git/push-rejected')
     expect((details as { remote: string }).remote).toBe('origin')
     expect((details as { branch: string }).branch).toBe('main')
@@ -368,20 +368,20 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
 
   it('gone 态：重推走 set-upstream 路径成功；**日志断言无 rev-list / 无 @{u}（无 exit-128 来源）**；fetch 自愈跟踪引用', async () => {
     const world = await makeWorld('gone')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     // 造 gone：删 bare 的 main + 删本地跟踪引用（porcelain v2：branch.upstream 在、branch.ab 缺）。
     git(world.bare, 'update-ref', '-d', 'refs/heads/main')
     git(world.repo, 'update-ref', '-d', 'refs/remotes/origin/main')
     expect(refOid(world.repo, 'refs/remotes/origin/main')).toBeNull()
 
     // gone + 未确认 ⇒ no-upstream 引导（gone 复用同码同 hint——client 动作即治愈路径）。
-    const guided = await rejectionOf(() => world.harness.service.push({ setUpstream: false }))
+    const guided = await rejectionOf(() => world.harness.service.push(scopeOf(world.repo), { setUpstream: false }))
     expect(guided.code).toBe('git/no-upstream')
     expect((guided.details as { branch: string }).branch).toBe('main')
 
     // gone 重推（setUpstream=true）→ set-upstream 路径成功。
     world.harness.record.length = 0
-    const result = await world.harness.service.push({ setUpstream: true })
+    const result = await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     expect(result.setUpstreamUsed).toBe(true)
     expect(result.upstream).toBe('origin/main')
     // world 重读：bare main 重建 == 本地 HEAD。
@@ -394,7 +394,7 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
     expect(pushSpawn).toBeDefined()
 
     // gone 自愈路径：fetch 重建跟踪引用（world 重读 remote-tracking ref 恢复）。
-    const fetched = await world.harness.service.fetch({ remote: null })
+    const fetched = await world.harness.service.fetch(scopeOf(world.repo), { remote: null })
     expect(fetched.remote).toBe('origin')
     expect(refOid(world.repo, 'refs/remotes/origin/main')).toBe(headOid(world.repo))
   })
@@ -402,13 +402,13 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
   it('detached/unborn 拒绝 → git/no-branch（details.state）', async () => {
     const unborn = await scratchRepo('dshgit-sync-unborn-', cleanups)
     const unbornHarness = makeService(unborn)
-    const unbornError = await rejectionOf(() => unbornHarness.service.push({ setUpstream: true }))
+    const unbornError = await rejectionOf(() => unbornHarness.service.push(scopeOf(unborn), { setUpstream: true }))
     expect(unbornError.code).toBe('git/no-branch')
     expect((unbornError.details as { state: string }).state).toBe('unborn')
 
     const world = await makeWorld('detached')
     git(world.repo, 'checkout', '-q', '--detach')
-    const detachedError = await rejectionOf(() => world.harness.service.push({ setUpstream: false }))
+    const detachedError = await rejectionOf(() => world.harness.service.push(scopeOf(world.repo), { setUpstream: false }))
     expect(detachedError.code).toBe('git/no-branch')
     expect((detachedError.details as { state: string }).state).toBe('detached')
   })
@@ -420,7 +420,7 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
     git(repo, 'commit', '-qm', 'base')
     git(repo, 'remote', 'add', 'origin', 'http://127.0.0.1:9/nonexistent.git')
     const harness = makeService(repo)
-    const { code, message, details } = await rejectionOf(() => harness.service.push({ setUpstream: true }))
+    const { code, message, details } = await rejectionOf(() => harness.service.push(scopeOf(repo), { setUpstream: true }))
     // 真实凭证失败不可离线自动化（需要 401 响应的 HTTP 远端）——此处以 loopback 拒连
     // 落 network 类（offline 确定），认证映射由上方分类器夹具覆盖。
     expect(code).toBe('git/git-error')
@@ -435,10 +435,10 @@ describe('git.push — 上游三态与 set-upstream（spec §1.5）', () => {
 describe('git.push force 与显式 remote — [清单 27/57]（v2 批次一）', () => {
   it('force 无 acknowledged → git/bad-request force-unacknowledged，零命令、bare 不变', async () => {
     const world = await makeWorld('force-noack')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     const bareBefore = refOid(world.bare, 'refs/heads/main')
     world.harness.record.length = 0
-    const { code, details } = await rejectionOf(() => world.harness.service.push({ setUpstream: false, force: true }))
+    const { code, details } = await rejectionOf(() => world.harness.service.push(scopeOf(world.repo), { setUpstream: false, force: true }))
     expect(code).toBe('git/bad-request')
     expect((details as { reason: string }).reason).toBe('force-unacknowledged')
     // 守卫在最前：零命令执行（B3/discard acknowledged 同款纪律）。
@@ -449,7 +449,7 @@ describe('git.push force 与显式 remote — [清单 27/57]（v2 批次一）',
 
   it('amend 改写历史：非 force ⇒ git/diverged（预检在场）；force+acknowledged 推平 bare 远端（world 重读 + argv 含 --force）', async () => {
     const world = await makeWorld('force-amend')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     const originalHead = headOid(world.repo)
     await writeFile(join(world.repo, 'a.txt'), 'amended\n', 'utf8')
     git(world.repo, 'add', 'a.txt')
@@ -458,12 +458,12 @@ describe('git.push force 与显式 remote — [清单 27/57]（v2 批次一）',
     expect(amendedHead).not.toBe(originalHead)
 
     // 非 force：diverged 预检拦截（证明 force 跳过的是真实存在的预检）。
-    const diverged = await rejectionOf(() => world.harness.service.push({ setUpstream: false }))
+    const diverged = await rejectionOf(() => world.harness.service.push(scopeOf(world.repo), { setUpstream: false }))
     expect(diverged.code).toBe('git/diverged')
     expect(refOid(world.bare, 'refs/heads/main')).toBe(originalHead)
 
     // force + acknowledged：成功推平；world 重读 bare main == amend 后 HEAD。
-    const result = await world.harness.service.push({ setUpstream: false, force: true, acknowledged: true })
+    const result = await world.harness.service.push(scopeOf(world.repo), { setUpstream: false, force: true, acknowledged: true })
     expect(result.remote).toBe('origin')
     expect(result.setUpstreamUsed).toBe(false)
     expect(refOid(world.bare, 'refs/heads/main')).toBe(amendedHead)
@@ -477,13 +477,13 @@ describe('git.push force 与显式 remote — [清单 27/57]（v2 批次一）',
 
   it('显式 remote 直查（[清单 57]）：存在即推该远端（world 重读）；不存在 ⇒ git/no-remote（details.remotes 全量）', async () => {
     const world = await makeWorld('push-explicit')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     const second = await makeBare('push-explicit-second')
     git(world.repo, 'remote', 'add', 'upstream', second)
     world.harness.record.length = 0
     const local = await commitFile(world.repo, 'b.txt', 'second\n', 'feat: second')
 
-    const result = await world.harness.service.push({ setUpstream: false, remote: 'upstream' })
+    const result = await world.harness.service.push(scopeOf(world.repo), { setUpstream: false, remote: 'upstream' })
     expect(result.remote).toBe('upstream')
     // world 重读：second bare 的 main == 本地 HEAD（origin bare 未动）。
     expect(refOid(second, 'refs/heads/main')).toBe(local)
@@ -493,7 +493,7 @@ describe('git.push force 与显式 remote — [清单 27/57]（v2 批次一）',
     expect(pushSpawn!.argv).toContain('upstream')
 
     // 不存在的 remote：直查拒绝（不走 choose-remote 分叉，§3.10 预检顺序写死）。
-    const missing = await rejectionOf(() => world.harness.service.push({ setUpstream: false, remote: 'ghost' }))
+    const missing = await rejectionOf(() => world.harness.service.push(scopeOf(world.repo), { setUpstream: false, remote: 'ghost' }))
     expect(missing.code).toBe('git/no-remote')
     expect((missing.details as { branch: string }).branch).toBe('main')
     expect((missing.details as { remotes: string[] }).remotes.sort()).toEqual(['origin', 'upstream'])
@@ -501,7 +501,7 @@ describe('git.push force 与显式 remote — [清单 27/57]（v2 批次一）',
 
   it('评审修复：与旧 upstream 分叉不伪拒显式非 upstream 远端的非 force 推送（预检基线 = 实际目标），无 tracking 引用 = 不预检', async () => {
     const world = await makeWorld('explicit-keep-diverged')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     // 造「与旧 upstream（origin/main）分叉」：第二 clone 推进 origin bare，本地推进自身，
     // fetch 刷新跟踪引用 → ahead 1 behind 1。
     const clone2 = join(await scratchDir('dshgit-sync-expldiv-clone-', cleanups), 'clone')
@@ -514,7 +514,7 @@ describe('git.push force 与显式 remote — [清单 27/57]（v2 批次一）',
     git(world.repo, 'fetch', '-q', 'origin')
 
     // 钉住默认路径的预检仍在：无显式 remote ⇒ git/diverged（基线 = 配置的 origin/main）。
-    const diverged = await rejectionOf(() => world.harness.service.push({ setUpstream: false }))
+    const diverged = await rejectionOf(() => world.harness.service.push(scopeOf(world.repo), { setUpstream: false }))
     expect(diverged.code).toBe('git/diverged')
     expect((diverged.details as { upstream: string }).upstream).toBe('origin/main')
 
@@ -522,7 +522,7 @@ describe('git.push force 与显式 remote — [清单 27/57]（v2 批次一）',
     // 非 force 推送不被旧 upstream 的分叉伪拒，推平选定远端（world 重读）。
     const second = await makeBare('explicit-keep-diverged-second')
     git(world.repo, 'remote', 'add', 'upstream', second)
-    const result = await world.harness.service.push({ setUpstream: false, remote: 'upstream' })
+    const result = await world.harness.service.push(scopeOf(world.repo), { setUpstream: false, remote: 'upstream' })
     expect(result.remote).toBe('upstream')
     expect(result.setUpstreamUsed).toBe(false)
     expect(refOid(second, 'refs/heads/main')).toBe(localOid)
@@ -538,11 +538,11 @@ describe('git.push force 与显式 remote — [清单 27/57]（v2 批次一）',
   it('评审修复对照：与**选定**远端的跟踪引用分叉 ⇒ git/diverged（details.upstream 指向选定远端的目标分支），拦截零副作用', async () => {
     const world = await makeWorld('explicit-diverged-selected')
     // 先把分支置于 normal 态（upstream 配置在——diverged 预检只在 normal 路径存在）。
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     const second = await makeBare('explicit-selected-second')
     git(world.repo, 'remote', 'add', 'upstream', second)
     // 首推到 upstream：成功且本地建立 refs/remotes/upstream/main 跟踪引用（world 重读）。
-    const first = await world.harness.service.push({ setUpstream: false, remote: 'upstream' })
+    const first = await world.harness.service.push(scopeOf(world.repo), { setUpstream: false, remote: 'upstream' })
     expect(first.remote).toBe('upstream')
     expect(refOid(second, 'refs/heads/main')).toBe(headOid(world.repo))
     expect(refOid(world.repo, 'refs/remotes/upstream/main')).toBe(headOid(world.repo))
@@ -558,7 +558,7 @@ describe('git.push force 与显式 remote — [清单 27/57]（v2 批次一）',
     const remoteOid = refOid(second, 'refs/heads/main') as string
     git(world.repo, 'fetch', '-q', 'upstream')
 
-    const { code, details } = await rejectionOf(() => world.harness.service.push({ setUpstream: false, remote: 'upstream' }))
+    const { code, details } = await rejectionOf(() => world.harness.service.push(scopeOf(world.repo), { setUpstream: false, remote: 'upstream' }))
     expect(code).toBe('git/diverged')
     expect((details as { upstream: string }).upstream).toBe('upstream/main')
     expect((details as { branch: string }).branch).toBe('main')
@@ -575,7 +575,7 @@ describe('git.push force 与显式 remote — [清单 27/57]（v2 批次一）',
 describe('git.pull — ff-only 与拒绝路径（spec §1.6）', () => {
   it('快进：pull --ff-only 成功（oldOid/newOid world 重读一致；argv = ff-only + --no-rebase）', async () => {
     const world = await makeWorld('pull-ff')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     const baseOid = headOid(world.repo)
     const clone2 = join(await scratchDir('dshgit-sync-pullff-clone-', cleanups), 'clone')
     git(world.repo, 'clone', world.bare, clone2)
@@ -585,7 +585,7 @@ describe('git.pull — ff-only 与拒绝路径（spec §1.6）', () => {
     git(clone2, 'push', '-q', 'origin', 'main')
     const secondOid = refOid(clone2, 'HEAD') as string
 
-    const result = await world.harness.service.pull()
+    const result = await world.harness.service.pull(scopeOf(world.repo))
     expect(result.fastForwarded).toBe(true)
     expect(result.remote).toBe('origin')
     expect(result.oldOid).toBe(baseOid)
@@ -601,7 +601,7 @@ describe('git.pull — ff-only 与拒绝路径（spec §1.6）', () => {
 
   it('分叉 → git/pull-diverged（预检 ahead/behind 进 details），HEAD 不变', async () => {
     const world = await makeWorld('pull-diverged')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     const clone2 = join(await scratchDir('dshgit-sync-pulldiv-clone-', cleanups), 'clone')
     git(world.repo, 'clone', world.bare, clone2)
     await writeFile(join(clone2, 'remote.txt'), 'remote\n', 'utf8')
@@ -612,7 +612,7 @@ describe('git.pull — ff-only 与拒绝路径（spec §1.6）', () => {
     await commitFile(world.repo, 'c.txt', 'local\n', 'feat: local side')
     git(world.repo, 'fetch', '-q', 'origin')
 
-    const { code, details } = await rejectionOf(() => world.harness.service.pull())
+    const { code, details } = await rejectionOf(() => world.harness.service.pull(scopeOf(world.repo)))
     expect(code).toBe('git/pull-diverged')
     expect((details as { branch: string }).branch).toBe('main')
     expect((details as { upstream: string }).upstream).toBe('origin/main')
@@ -625,11 +625,11 @@ describe('git.pull — ff-only 与拒绝路径（spec §1.6）', () => {
 
   it('脏区拒绝 → git/dirty-worktree（pathCount 去重合计），零命令副作用', async () => {
     const world = await makeWorld('pull-dirty')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     await writeFile(join(world.repo, 'a.txt'), 'modified\n', 'utf8') // unstaged
     await writeFile(join(world.repo, 'untracked.txt'), 'new\n', 'utf8') // untracked
 
-    const { code, details } = await rejectionOf(() => world.harness.service.pull())
+    const { code, details } = await rejectionOf(() => world.harness.service.pull(scopeOf(world.repo)))
     expect(code).toBe('git/dirty-worktree')
     expect((details as { branch: string }).branch).toBe('main')
     expect((details as { pathCount: number }).pathCount).toBe(2)
@@ -639,9 +639,9 @@ describe('git.pull — ff-only 与拒绝路径（spec §1.6）', () => {
 
   it('pull detached → git/no-branch（push/pull 同守卫）', async () => {
     const world = await makeWorld('pull-detached')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     git(world.repo, 'checkout', '-q', '--detach')
-    const error = await rejectionOf(() => world.harness.service.pull())
+    const error = await rejectionOf(() => world.harness.service.pull(scopeOf(world.repo)))
     expect(error.code).toBe('git/no-branch')
     expect((error.details as { state: string }).state).toBe('detached')
   })
@@ -652,7 +652,7 @@ describe('git.pull — ff-only 与拒绝路径（spec §1.6）', () => {
 describe('git.fetch — prune、behind 刷新与 remote 解析链（spec §1.6）', () => {
   it('fetch 后 behind 刷新：status world 重读 behind=1（写后失效生效）', async () => {
     const world = await makeWorld('fetch-behind')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     const clone2 = join(await scratchDir('dshgit-sync-fetchbehind-clone-', cleanups), 'clone')
     git(world.repo, 'clone', world.bare, clone2)
     await writeFile(join(clone2, 'remote.txt'), 'remote\n', 'utf8')
@@ -660,11 +660,11 @@ describe('git.fetch — prune、behind 刷新与 remote 解析链（spec §1.6�
     git(clone2, 'commit', '-qm', 'feat: remote side')
     git(clone2, 'push', '-q', 'origin', 'main')
 
-    const result = await world.harness.service.fetch({ remote: null })
+    const result = await world.harness.service.fetch(scopeOf(world.repo), { remote: null })
     expect(result.remote).toBe('origin')
     expect(result.pruned).toBe(false)
     // world 重读（经服务 status）：跟踪引用已前进 → behind=1。
-    const snapshot = await world.harness.service.status()
+    const snapshot = await world.harness.service.status(scopeOf(world.repo))
     expect(snapshot.branch.upstream).toBe('origin/main')
     expect(snapshot.branch.ahead).toBe(0)
     expect(snapshot.branch.behind).toBe(1)
@@ -672,13 +672,13 @@ describe('git.fetch — prune、behind 刷新与 remote 解析链（spec §1.6�
 
   it('prune：远端分支被删后 fetch 报 pruned=true，tracking ref 消失（world 重读）', async () => {
     const world = await makeWorld('fetch-prune')
-    await world.harness.service.push({ setUpstream: true })
+    await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
     // 建远端分支再删（fixture 面）。
     git(world.repo, 'push', '-q', 'origin', 'main:refs/heads/feature')
     git(world.bare, 'update-ref', '-d', 'refs/heads/feature')
     expect(refOid(world.repo, 'refs/remotes/origin/feature')).not.toBeNull()
 
-    const result = await world.harness.service.fetch({ remote: null })
+    const result = await world.harness.service.fetch(scopeOf(world.repo), { remote: null })
     expect(result.pruned).toBe(true)
     // world 重读：tracking ref 被 prune 清除；main 跟踪引用不受影响。
     expect(refOid(world.repo, 'refs/remotes/origin/feature')).toBeNull()
@@ -691,7 +691,7 @@ describe('git.fetch — prune、behind 刷新与 remote 解析链（spec §1.6�
     git(repo, 'add', 'a.txt')
     git(repo, 'commit', '-qm', 'base')
     const harness = makeService(repo)
-    const { code, details } = await rejectionOf(() => harness.service.fetch({ remote: null }))
+    const { code, details } = await rejectionOf(() => harness.service.fetch(scopeOf(repo), { remote: null }))
     expect(code).toBe('git/no-remote')
     expect((details as { branch: string | null }).branch).toBe('main')
     expect((details as { remotes: string[] }).remotes).toEqual([])
@@ -705,7 +705,7 @@ describe('git.fetch — prune、behind 刷新与 remote 解析链（spec §1.6�
     git(repo, 'remote', 'add', 'alpha', join(repo, '..', 'nowhere-alpha'))
     git(repo, 'remote', 'add', 'beta', join(repo, '..', 'nowhere-beta'))
     const harness = makeService(repo)
-    const { code, details } = await rejectionOf(() => harness.service.fetch({ remote: null }))
+    const { code, details } = await rejectionOf(() => harness.service.fetch(scopeOf(repo), { remote: null }))
     expect(code).toBe('git/choose-remote')
     expect((details as { remotes: string[] }).remotes.sort()).toEqual(['alpha', 'beta'])
     // world 重读：零命令执行（解析在 git remote 列表后即拒）。
@@ -716,7 +716,7 @@ describe('git.fetch — prune、behind 刷新与 remote 解析链（spec §1.6�
     // 多 remote 含 origin：fetch(null) 落 origin（argv 断言）。
     const world = await makeWorld('fetch-origin-default')
     git(world.repo, 'remote', 'add', 'alpha', join(world.repo, '..', 'nowhere-alpha'))
-    const viaOrigin = await world.harness.service.fetch({ remote: null })
+    const viaOrigin = await world.harness.service.fetch(scopeOf(world.repo), { remote: null })
     expect(viaOrigin.remote).toBe('origin')
     expect(lastArgv(world.harness.record, 'fetch')!.argv.at(-1)).toBe('origin')
 
@@ -728,7 +728,7 @@ describe('git.fetch — prune、behind 刷新与 remote 解析链（spec §1.6�
     git(repo2, 'commit', '-qm', 'base')
     git(repo2, 'remote', 'add', 'upstream', single)
     const harness2 = makeService(repo2)
-    const viaUpstream = await harness2.service.fetch({ remote: null })
+    const viaUpstream = await harness2.service.fetch(scopeOf(repo2), { remote: null })
     expect(viaUpstream.remote).toBe('upstream')
     expect(lastArgv(harness2.record, 'fetch')!.argv.at(-1)).toBe('upstream')
 
@@ -736,12 +736,12 @@ describe('git.fetch — prune、behind 刷新与 remote 解析链（spec §1.6�
     const beta = await makeBare('fetch-beta')
     git(world.repo, 'remote', 'add', 'beta', beta)
     git(world.repo, 'push', '-q', 'beta', 'main:refs/heads/main')
-    const explicit = await world.harness.service.fetch({ remote: 'beta' })
+    const explicit = await world.harness.service.fetch(scopeOf(world.repo), { remote: 'beta' })
     expect(explicit.remote).toBe('beta')
     expect(lastArgv(world.harness.record, 'fetch')!.argv.at(-1)).toBe('beta')
     // alpha 指向不存在的目录：git 失败 → git-error 兜底（显式入参不做存在性预检，
     // 错误如实映射，不伪造成功）。
-    const failed = await rejectionOf(() => world.harness.service.fetch({ remote: 'alpha' }))
+    const failed = await rejectionOf(() => world.harness.service.fetch(scopeOf(world.repo), { remote: 'alpha' }))
     expect(['git/git-error', 'git/auth-failed', 'git/timeout']).toContain(failed.code)
   })
 })
@@ -752,7 +752,7 @@ describe('定时 fetch — autoFetchIntervalMs（[清单 58]；失败仅 warn �
   it('短 interval 触发后台 fetch：bare 前进后 status world 重读 behind=1（afterWrite 刷新生效），成功路径零 warn', async () => {
     const world = await makeWorld('auto-fetch', { autoFetchIntervalMs: 60 })
     try {
-      await world.harness.service.push({ setUpstream: true })
+      await world.harness.service.push(scopeOf(world.repo), { setUpstream: true })
       // 第二 clone 推进 bare（后台 fetch 的目标增量）。
       const clone2 = join(await scratchDir('dshgit-sync-autofetch-clone-', cleanups), 'clone')
       git(world.repo, 'clone', world.bare, clone2)
@@ -778,7 +778,7 @@ describe('定时 fetch — autoFetchIntervalMs（[清单 58]；失败仅 warn �
       // world 重读（经服务 status）：跟踪引用已前进 → behind=1。invalidate 掉引擎
       // fresh 扫描可能回填的推进前快照（TTL 1.5s 内），强制重扫。
       world.harness.service.invalidateStatusCache()
-      const snapshot = await world.harness.service.status()
+      const snapshot = await world.harness.service.status(scopeOf(world.repo))
       expect(snapshot.branch.upstream).toBe('origin/main')
       expect(snapshot.branch.ahead).toBe(0)
       expect(snapshot.branch.behind).toBe(1)
