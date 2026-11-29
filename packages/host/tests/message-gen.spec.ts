@@ -522,13 +522,22 @@ describe('git.generateCommitMessage — 请求组装与裁剪（prepareCall stub
 describe('git.generateCommitMessage — 路由解析（Config 显式 → request/header 捕获 → 无路由）', () => {
   const cleanups: Array<() => Promise<unknown>> = []
 
-  /** 向服务 ctx 发一个 request/header session 事件（cordis emit 同步派发）。 */
-  function emitRequestHeader(ctx: Context, provider: string, model: string): void {
+  /**
+   * 向服务 ctx 发一个 request/header session 事件（cordis emit 同步派发）。
+   * 0.5.0 提交序列 6：路由捕获按 sessionId 分片——session 形状带 id（缺省 'test'
+   * = scopeOf 的会话 id，捕获与 generate 的 scope 会话对齐）。
+   */
+  function emitRequestHeader(ctx: Context, provider: string, model: string, sessionId = 'test'): void {
     ;(ctx as unknown as { emit(name: string, ...args: unknown[]): void }).emit(
       'session/event',
-      { header: {} },
+      { id: sessionId, header: {} },
       { type: 'request/header', data: { header: { config: { provider, model } } } },
     )
+  }
+
+  /** 带自定义会话 id 的 scope（会话路由分片用例——A/B 两会话）。 */
+  function scopeOfSession(repo: string, sessionId: string): ReturnType<typeof scopeOf> {
+    return { sessionId, workspaceRoot: repo, source: 'header-cwd', delegated: false }
   }
 
   it('无 Config 路由且无捕获 ⇒ git/llm-route-unresolved（spec §6 M7；prepareCall 未触达）', async () => {
@@ -582,6 +591,51 @@ describe('git.generateCommitMessage — 路由解析（Config 显式 → request
     await harness.service.generateCommitMessage(scopeOf(repo))
     expect(records[0]!.config.provider).toBe('cfg-prov')
     expect(records[0]!.config.model).toBe('cfg-model')
+  })
+
+  it('A/B 两会话路由不串（0.5.0 提交序列 6，计划 §3.6/§7.1）：各自 request/header → 各自 scope 的 generate 用各自路由', async () => {
+    const repo = await bornRepo('dshgit-msg-twosess-', cleanups)
+    await stageFiles(repo, 1, () => 'content')
+    const records: RecordedRequest[] = []
+    const harness = makeService(repo, { llm: stubLlmFace('text', 'fix: session scoped', records) })
+    // A/B 两个会话各自捕获不同路由（同仓——路由分片与仓库目录正交）。
+    emitRequestHeader(harness.ctx, 'prov-a', 'model-a', 'sess-a')
+    emitRequestHeader(harness.ctx, 'prov-b', 'model-b', 'sess-b')
+    const resultA = await harness.service.generateCommitMessage(scopeOfSession(repo, 'sess-a'))
+    expect(resultA.message).toBe('fix: session scoped')
+    expect(records[0]!.config.provider).toBe('prov-a')
+    expect(records[0]!.config.model).toBe('model-a')
+    const resultB = await harness.service.generateCommitMessage(scopeOfSession(repo, 'sess-b'))
+    expect(resultB.message).toBe('fix: session scoped')
+    expect(records[1]!.config.provider).toBe('prov-b')
+    expect(records[1]!.config.model).toBe('model-b')
+    // 反向不串：B 捕获后 A 再生成仍用 A 的路由（分片持久，非「最近单值」）。
+    const resultA2 = await harness.service.generateCommitMessage(scopeOfSession(repo, 'sess-a'))
+    expect(resultA2.message).toBe('fix: session scoped')
+    expect(records[2]!.config.provider).toBe('prov-a')
+    expect(records[2]!.config.model).toBe('model-a')
+  })
+
+  it('缺路由回落 Config（计划 §3.6「缺则回落 Config」）：会话无捕获但 Config 显式 ⇒ 用 Config 成功；另一会话有捕获同样回落 Config（显式优先）', async () => {
+    const repo = await bornRepo('dshgit-msg-fallback-', cleanups)
+    await stageFiles(repo, 1, () => 'content')
+    const records: RecordedRequest[] = []
+    const harness = makeService(repo, {
+      llm: stubLlmFace('text', 'feat: config fallback', records),
+      llmProvider: 'cfg-prov',
+      llmModel: 'cfg-model',
+    })
+    // sess-b 有捕获、sess-a 无捕获——无捕获的会话不落 git/llm-route-unresolved，
+    // 回落 Config 显式路由；有捕获的会话同样被 Config 覆盖（spec §1.7 D10 口径）。
+    emitRequestHeader(harness.ctx, 'prov-b', 'model-b', 'sess-b')
+    const noCapture = await harness.service.generateCommitMessage(scopeOfSession(repo, 'sess-a'))
+    expect(noCapture.message).toBe('feat: config fallback')
+    expect(records[0]!.config.provider).toBe('cfg-prov')
+    expect(records[0]!.config.model).toBe('cfg-model')
+    const withCapture = await harness.service.generateCommitMessage(scopeOfSession(repo, 'sess-b'))
+    expect(withCapture.message).toBe('feat: config fallback')
+    expect(records[1]!.config.provider).toBe('cfg-prov')
+    expect(records[1]!.config.model).toBe('cfg-model')
   })
 
   it('畸形 request/header（缺 model）被形状闸跳过：捕获面不产出半截路由', async () => {
@@ -667,14 +721,22 @@ describe('MessageGenEngine — 超时/取消/llm 缺席（engine 级直构，200
     expect(remote?.details.reason).toBe('llm-service-unavailable')
   })
 
-  it('observeRoute 形状闸：非 request/header 事件不产出路由（engine 级直证）', () => {
+  it('observeRoute 形状闸：非 request/header 事件 / 会话 id 缺席不产出路由（engine 级直证）', () => {
     const engine = makeEngine(undefined)
-    engine.observeRoute({ type: 'user/message' })
-    engine.observeRoute({ type: 'request/header' })
-    engine.observeRoute({ type: 'request/header', data: { header: { config: { provider: 42, model: 'm' } } } })
-    expect(engine.observedRoute).toBeNull()
-    engine.observeRoute({ type: 'request/header', data: { header: { config: { provider: 'p', model: 'm' } } } })
-    expect(engine.observedRoute).toEqual({ provider: 'p', model: 'm' })
+    const route = { type: 'request/header', data: { header: { config: { provider: 'p', model: 'm' } } } }
+    engine.observeRoute({ id: 'test' }, { type: 'user/message' })
+    engine.observeRoute({ id: 'test' }, { type: 'request/header' })
+    engine.observeRoute({ id: 'test' }, { type: 'request/header', data: { header: { config: { provider: 42, model: 'm' } } } })
+    expect(engine.observedRouteFor('test')).toBeNull()
+    // 0.5.0 提交序列 6：路由按 sessionId 分片——无分片键（session.id 缺席/病形）不落记忆。
+    engine.observeRoute(undefined, route)
+    engine.observeRoute({ id: '' }, route)
+    engine.observeRoute({ id: 42 }, route)
+    expect(engine.observedRouteFor('test')).toBeNull()
+    engine.observeRoute({ id: 'test' }, route)
+    expect(engine.observedRouteFor('test')).toEqual({ provider: 'p', model: 'm' })
+    // 其他会话不受影响（分片隔离）。
+    expect(engine.observedRouteFor('other')).toBeNull()
   })
 
   afterAll(async () => {

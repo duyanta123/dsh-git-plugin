@@ -23,6 +23,16 @@
  * （scope 是参数）。各方法 @throws 清单中的 git/session-workspace-unresolved /
  * git/scope-unavailable 现出自 gateway lookup 解析层（ScopeResolver.resolveForWire
  * 透传），域码语义不变；identity/diff 次参改名 identityScope/diffScope。
+ *
+ * 0.5.0 提交序列 6（会话级改造 c6，计划 v3 §3.6/§3.8）后台写者总注：automation
+ * 与 agent-tools 的作用域来源切到 ScopeResolver（automation = 触发事件 sessionId
+ * 直接 resolveForWire、agent-tools = exec.agent?.id 经 resolve({allowParent:true})；
+ * 0.4.1 的「与全局解析比对」临时核对删除，WorkspaceResolver 残余消费面只剩
+ * writeGuard 的 activeWorkspaces 与 autoFetch 的 override 门——均归 Phase 3 收口）；
+ * AuditEntry 增条目级 sessionId（record 第六参——withWrite 传 scope.sessionId、
+ * autoFetch 传 null、automation/工具传各自会话 id；不进 summary 串，§3.8/D7）；
+ * message-gen 路由捕获按 sessionId 分片（Map<sessionId, LlmRoute>——Config 显式
+ * 优先口径不变）。方法数 56 不变（本序列不动 wire 面）。
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -617,8 +627,10 @@ export class GitService extends TypertRemoteService {
           mode,
           blockShellGit,
           engines,
-          // 0.4.1 Phase 0:写工具的会话作用域守卫面(WorkspaceResolver 兼容 AgentToolsWorkspaceFace)。
-          workspace: this.workspace,
+          // 0.5.0 提交序列 6（计划 §3.6）：工具作用域面 = ScopeResolver——全部工具的
+          // 作用域来源 exec.agent?.id，存在 ⇒ resolve({allowParent:true})、缺失 ⇒
+          // 零命令 git/scope-required（0.4.1 的临时比对面随 WorkspaceResolver 退役）。
+          scopes: this.scopes,
           audit: this.audit,
           host: ctx as unknown as GitAgentToolsEventHost,
           readFace: () => GitService.readAgentToolsFace(ctx),
@@ -661,7 +673,10 @@ export class GitService extends TypertRemoteService {
       gitWrite: this.runners.write,
       gitRead: this.runners.readonly,
       status: this.statusEngine,
-      workspace: this.workspace,
+      // 0.5.0 提交序列 6（计划 §3.6）：自动化作用域 = ScopeResolver——触发事件
+      // sessionId 直接 resolveForWire（解析失败 ⇒ 跳过 + audit scope-unavailable；
+      // 0.4.1 的「与全局解析比对」临时核对删除）。
+      scopes: this.scopes,
       commit: this.commitEngine,
       refsAdmin: this.refsAdmin,
       messageGen: this.messageGen,
@@ -1050,18 +1065,20 @@ export class GitService extends TypertRemoteService {
 
   /**
    * 审计**成功出口**入环（ok:true + code=null + op 参数摘要白名单字段——调用点逐 op
-   * 传固定标量，不落 message 正文/文件内容/密钥，§6.10）。
+   * 传固定标量，不落 message 正文/文件内容/密钥，§6.10）。0.5.0 提交序列 6（计划
+   * §3.8/D7）：第六参 = 写归属会话 id（条目级字段，不进 summary 串）——wire 面全部
+   * 经 withWrite 传 scope.sessionId；autoFetch 后台面传 null（无调用会话可指）。
    */
-  private auditOk(op: string, startedAt: number, summary: Readonly<Record<string, unknown>>): void {
-    this.audit.record(op, true, null, Date.now() - startedAt, summary)
+  private auditOk(op: string, startedAt: number, summary: Readonly<Record<string, unknown>>, sessionId: string | null): void {
+    this.audit.record(op, true, null, Date.now() - startedAt, summary, sessionId)
   }
 
   /**
    * 审计**catch 出口**入环（ok:false + 域错误码 + 空摘要——logFailure 处同步挂钩；
    * 只挂 afterWrite 会漏全部失败审计，§6.5）。
    */
-  private auditFail(op: string, startedAt: number, code: string): void {
-    this.audit.record(op, false, code, Date.now() - startedAt, {})
+  private auditFail(op: string, startedAt: number, code: string, sessionId: string | null): void {
+    this.audit.record(op, false, code, Date.now() - startedAt, {}, sessionId)
   }
 
   // ── 写方法遥测样板统一包装器（Phase 2 收敛：30 个 @Remote 写方法 + autoFetchOnce 共用） ──
@@ -1099,37 +1116,40 @@ export class GitService extends TypertRemoteService {
    *
    * 成功出口时序（31 op 钉死，tests/audit-snapshot.spec 全 op 快照）：引擎执行 →
    * fieldsOf 组装逐 op 白名单字段（**只在引擎成功后调用**——失败出口零字段组装）→
-   * logWrite（info 级）→ auditOk →（notify ≠ false 时）afterWrite（statusEngine.
-   * invalidate → statusWatcher.notifyMutation）→ 返回引擎结果。失败出口时序（31 op
-   * 钉死）：errorCodeOf → logFailure（warn 级附 code）→ auditFail → 原样抛出。
+   * logWrite（info 级）→ auditOk（0.5.0 提交序列 6：第六参 = scope.sessionId，计划
+   * §3.8）→（notify ≠ false 时）afterWrite（statusEngine.invalidate →
+   * statusWatcher.notifyMutation）→ 返回引擎结果。失败出口时序（31 op 钉死）：
+   * errorCodeOf → logFailure（warn 级附 code）→ auditFail（sessionId 同左）→ 原样抛出。
    *
    * 保真纪律：log/audit 两张字段表由调用点逐 op 内联字面量组装（§6.10 白名单组装
    * 纪律——本包装器不做任何拼接/改序；键序即消息/summary 串序）；logWrite/logFailure
    * 消息文本、审计摘要串、reject 的 cause 对象恒等（不包装）。特例用选项位表达：
    * createPr notify:false（无 afterWrite——外部可见写动作但不改本仓 status 世界，
    * [清单 46]）；autoFetchOnce logRead:true（成功日志走 debug 级 logRead）+
-   * swallow:true（吞错 resolve(undefined)——后台任务永不向 UI 报错，§7.4 fetch 版）。
+   * swallow:true（吞错 resolve(undefined)——后台任务永不向 UI 报错，§7.4 fetch 版）+
+   * sessionId:null（audit 归属覆盖——autoFetch 的占位会话身份不落环，计划 §3.8；
+   * 缺省 undefined = audit 条目取 scope.sessionId）。
    */
   private async withWrite<T>(
     gitRepoScope: GitRepoScope,
     op: string,
     run: (scope: GitRepoScope) => Promise<T>,
     fieldsOf: (result: T, durationMs: number) => WriteTelemetry,
-    options: { notify?: boolean; logRead?: boolean; swallow: true },
+    options: { notify?: boolean; logRead?: boolean; swallow: true; sessionId?: string | null },
   ): Promise<T | undefined>
   private async withWrite<T>(
     gitRepoScope: GitRepoScope,
     op: string,
     run: (scope: GitRepoScope) => Promise<T>,
     fieldsOf: (result: T, durationMs: number) => WriteTelemetry,
-    options?: { notify?: boolean; logRead?: boolean; swallow?: boolean },
+    options?: { notify?: boolean; logRead?: boolean; swallow?: boolean; sessionId?: string | null },
   ): Promise<T>
   private async withWrite<T>(
     gitRepoScope: GitRepoScope,
     op: string,
     run: (scope: GitRepoScope) => Promise<T>,
     fieldsOf: (result: T, durationMs: number) => WriteTelemetry,
-    options: { notify?: boolean; logRead?: boolean; swallow?: boolean } = {},
+    options: { notify?: boolean; logRead?: boolean; swallow?: boolean; sessionId?: string | null } = {},
   ): Promise<T | undefined> {
     const startedAt = Date.now()
     try {
@@ -1142,13 +1162,18 @@ export class GitService extends TypertRemoteService {
       const telemetry = fieldsOf(result, Date.now() - startedAt)
       if (options.logRead === true) logRead(this.logger, op, telemetry.log)
       else logWrite(this.logger, op, telemetry.log)
-      this.auditOk(op, startedAt, telemetry.audit)
+      // 0.5.0 提交序列 6（计划 §3.8/D7）：audit 条目带 sessionId = scope.sessionId
+      // （写归属会话——A9 可追溯「哪次写落到哪个会话」；条目级字段不进 summary 串）。
+      // options.sessionId 覆盖位：undefined（缺省）= 取 scope.sessionId；显式 null =
+      // 无会话后台面（autoFetch——占位身份不落环）。
+      const auditSessionId = options.sessionId !== undefined ? options.sessionId : gitRepoScope.sessionId
+      this.auditOk(op, startedAt, telemetry.audit, auditSessionId)
       if (options.notify !== false) this.afterWrite(gitRepoScope)
       return result
     } catch (cause) {
       const code = errorCodeOf(cause)
       logFailure(this.logger, op, code)
-      this.auditFail(op, startedAt, code)
+      this.auditFail(op, startedAt, code, options.sessionId !== undefined ? options.sessionId : gitRepoScope.sessionId)
       if (options.swallow === true) return undefined
       throw cause
     }
@@ -1952,17 +1977,22 @@ export class GitService extends TypertRemoteService {
       } catch (cause) {
         const code = errorCodeOf(cause)
         logFailure(this.logger, 'autoFetch', code)
-        this.auditFail('autoFetch', startedAt, code)
+        // 0.5.0 提交序列 6（计划 §3.8）：autoFetch 条目 sessionId 恒 null——解析失败
+        // 出口同样不落占位身份（AUTO_FETCH_SCOPE_SESSION_ID 仅 wire 身份）。
+        this.auditFail('autoFetch', startedAt, code, null)
         return
       }
       // 后台 fetch 也是写操作（remote-tracking 引用面变更）——双出口同入审计环；op 名
       // 'autoFetch' 与显式 fetch 在环内可辨。logRead:true = 成功日志走 debug 级
       // （读操作纪律，无 logWrite info 行）；swallow:true = 后台任务失败面仅 warn
       // （code 附带），绝不向上抛、不进错误帧/错误面板（§7.4 的 fetch 版）。
+      // audit sessionId（计划 §3.8）：AUTO_FETCH_SCOPE_SESSION_ID 是 wire 身份占位，
+      // **不落环**——sessionId:null 覆盖位（withWrite 的 audit 出口缺省取
+      // scope.sessionId，autoFetch 显式置 null——无调用会话可指，A9 追溯面不收占位串）。
       await this.withWrite(scope, 'autoFetch', (s) => this.remoteOps.fetch(s, { remote: null }), (result) => ({
         log: { remote: result.remote, pruned: result.pruned },
         audit: { remote: result.remote, pruned: result.pruned },
-      }), { logRead: true, swallow: true })
+      }), { logRead: true, swallow: true, sessionId: null })
     } finally {
       this.autoFetchInFlight = false
     }

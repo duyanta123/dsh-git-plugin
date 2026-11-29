@@ -1177,6 +1177,13 @@ export interface AuditEntry {
   durationMs: number
   /** op 参数摘要（白名单字段串，见接口注）。 */
   summary: string
+  /**
+   * 写操作归属会话 id（0.5.0 提交序列 6，计划 v3 §3.8/D7——可追溯「哪次写落到哪个
+   * 会话」）。**条目级字段，不进 summary 串**（summary 纪律 §6.10 不动——字段白名单
+   * 组装面零变化，audit.spec 负断言面不变）；null = 无会话上下文的写（autoFetch 后
+   * 台面——AUTO_FETCH_SCOPE_SESSION_ID 仅 wire 身份占位，不落环）。
+   */
+  sessionId: string | null
 }
 
 /** `git.auditLog` 入参（[清单 66]；limit/since 过滤——缺省 = 最近 100 条）。 */

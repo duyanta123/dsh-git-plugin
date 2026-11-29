@@ -129,9 +129,11 @@ function installProbes(service: InstanceType<typeof GitService>): AuditProbe {
   }
   const audit = (service as unknown as { audit: AuditEngine }).audit
   const realRecord = audit.record.bind(audit)
-  vi.spyOn(audit, 'record').mockImplementation((op, ok, code, durationMs, summary) => {
+  // 0.5.0 提交序列 6（计划 §3.8）：record 第六参 = 写归属会话 id——探针透传并随事件
+  // 流记录（新用例断言 sessionId 落环；时序事件串不变）。
+  vi.spyOn(audit, 'record').mockImplementation((op, ok, code, durationMs, summary, sessionId) => {
     events.push(`audit ${op} ok=${ok} code=${code ?? 'null'}`)
-    realRecord(op, ok, code, durationMs, summary)
+    realRecord(op, ok, code, durationMs, summary, sessionId)
   })
   // 0.5.0 提交序列 3（计划 §3.4 写后按键失效）：invalidate 改签 (scope)——探针透传
   // scope（原无参转发会让真实引擎读到 undefined.workspaceRoot）。
@@ -1138,6 +1140,51 @@ describe('特例形态 — autoFetchOnce（[清单 58]：后台任务永不向 U
     await expect(service.autoFetchOnce()).resolves.toBeUndefined()
     expectFailEntry(await addedEntry(service, before), 'autoFetch', 'git/session-workspace-unresolved')
     expectFailOrder(probe, mark, 'autoFetch', 'git/session-workspace-unresolved')
+  })
+})
+
+// =====================================================================
+// audit sessionId 归属字段（0.5.0 提交序列 6，计划 §3.8/D7 — 条目级，不进 summary）
+// =====================================================================
+
+describe('audit sessionId 归属字段 — 条目级 sessionId（A9「哪次写落到哪个会话」）', () => {
+  it('成功条目 sessionId = scope.sessionId（expectOkEntry 字段子集断言不破——R14）', async () => {
+    const { repo, service, probe } = await makeWorld('sess-ok')
+    await writeFile(join(repo, 'b.txt'), 'content\n', 'utf8')
+    const before = await auditCount(service)
+    const mark = probe.mark()
+    await service.stage(scopeOf(repo), ['b.txt'])
+    const entry = await addedEntry(service, before)
+    // 既有字段子集断言面不变（op/ok/code/summary + durationMs/at 形状）——新增
+    // sessionId 字段不破快照（R14「audit 条目新增字段影响快照——字段子集断言不破」）。
+    expectOkEntry(entry, 'stage', 'pathCount=1')
+    // 归属 = 请求 scope 的会话 id（wire 面 lookup 解析产物——withWrite 传 scope.sessionId）。
+    expect(entry.sessionId).toBe(scopeOf(repo).sessionId)
+    expect(probe.events.slice(mark)).toEqual([
+      expect.stringContaining(`log-write git stage `),
+      'audit stage ok=true code=null',
+      'invalidate',
+      'notify-mutation',
+    ])
+  })
+
+  it('失败条目 sessionId 同样落环；summary 仍空串（归属不入摘要串——§6.10 白名单面零变化）', async () => {
+    const { repo, service } = await makeWorld('sess-fail')
+    const before = await auditCount(service)
+    await rejectionOf(() => service.stage(scopeOf(repo), []))
+    const entry = await addedEntry(service, before)
+    expectFailEntry(entry, 'stage', 'git/no-paths')
+    expect(entry.sessionId).toBe(scopeOf(repo).sessionId)
+    expect(entry.summary).toBe('')
+  })
+
+  it('autoFetch 后台条目 sessionId = null（AUTO_FETCH_SCOPE_SESSION_ID 占位身份不落环——计划 §3.8）', async () => {
+    const { service } = await makeRemoteWorld('sess-af')
+    const before = await auditCount(service)
+    await expect(service.autoFetchOnce()).resolves.toBeUndefined()
+    const entry = await addedEntry(service, before)
+    expectOkEntry(entry, 'autoFetch', 'remote=origin pruned=false')
+    expect(entry.sessionId).toBeNull()
   })
 })
 

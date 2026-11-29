@@ -34,11 +34,16 @@
  *   输入 = staged+未提交 diff（双 scope 归并去重）+ 最近提交（10 条）+ [清单 70]
  *   合并策略约定段（只读检测：PR 模板 / CONTRIBUTING / `git config` merge·pull 相
  *   关项——缺失即省略，零方法零码）。purpose 省略口径不变。
- * 2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
+ *   2026-11-28（0.5.0 提交序列 2，docs/dsh-gitkit-会话级改造计划-v3.md §3.3）——
  * generate/generatePrDescription 首参改 `scope: GitRepoScope`（signal 保持最后）：
  * 工作区由请求 scope 携带（内部 WorkspaceResolver 依赖删除，构造项同删）；staged/
  * worktree diff 与本引擎读同一 scope（不变量 4）。路由捕获（capturedRoute）的单值
  * 形态不变——按 sessionId 分片在提交序列 6（automation/后台写者批次）落地。
+ *   2026-11-29（0.5.0 提交序列 6，计划 §3.6/§0.1 差异表「路由按 sessionId 捕获」）——
+ * 路由捕获单值 capturedRoute → Map<sessionId, LlmRoute>（构造期挂 session/event 不变
+ * ——listener 收 (session, event)，会话 id 即分片键）；dispatch/resolveRoute 带
+ * sessionId，generate/generatePrDescription 传 scope.sessionId 的捕获路由；链序不变
+ * （Config 显式优先——capability-spec §1.7 D10 口径），缺会话捕获即 unresolved。
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -59,8 +64,9 @@
  * session-title-llm :247-250 同语义，不做静默二次裁剪）。
  *
  * 路由解析（spec §1.7，host-capability-map.md:303 D10 纠正口径——路由解析不在
- * prepareCall）：Config.llmProvider/llmModel 显式优先；否则 host 侧缓存的最近
- * `request/header` 路由（session/event 流，payload 形状 dsh core/session
+ * prepareCall）：Config.llmProvider/llmModel 显式优先；否则 host 侧缓存的**本会话**
+ * 最近 `request/header` 路由（0.5.0 提交序列 6 会话分片化——计划 §3.6「路由按
+ * sessionId 捕获」；session/event 流，payload 形状 dsh core/session
  * index.ts:252-255 实读 = `event.data.header.config.provider/model`，捕获时机与
  * workspace.ts 的 turn/start 监听同机制）；都没有 ⇒ `git/llm-route-unresolved`。
  *
@@ -577,8 +583,13 @@ export interface MessageGenEngineOptions {
   llmTimeoutMs?: number
   /** Config.llmMaxInputBytes（输入字节硬顶，六步范式第 1 步）。 */
   llmMaxInputBytes?: number
+  /** 路由捕获记忆容量（防长寿宿主下的无界 Map；超出逐出最旧——FIFO，automation 判重同款纪律）。 */
+  routeMemoryMax?: number
   logger?: GitLoggerFace
 }
+
+/** 路由捕获记忆容量缺省（每会话一条路由记忆——多窗口部署的会话数量级足够）。 */
+export const DEFAULT_ROUTE_MEMORY_MAX = 256
 
 // 引擎内 logFailure 的空实现（logger 可选注入的兜底面）已收口至 error-codes.ts
 // nullLogger（commit.ts 同款私有副本一并不留）。
@@ -586,6 +597,15 @@ export interface MessageGenEngineOptions {
 /**
  * AI 提交信息引擎（spec §1.7）。只读 git 实例 + DiffEngine（staged 路）+
  * 宿主 llm 面；session/event 监听由构造期自挂（workspace.ts 先例）。
+ *
+ * 0.5.0 提交序列 6（计划 §3.6/§0.1 差异表「路由按 sessionId 捕获——与 cwd 同一类
+ * 跨会话泄漏」）：路由捕获从单值 `capturedRoute` 改为 **`Map<sessionId, LlmRoute>`**
+ * （构造期挂 session/event 不变——listener 收 `(session, event)`，会话 id 即分片键）；
+ * `generate(scope, …)`/`generatePrDescription(scope, …)` 用 `scope.sessionId` 的捕获
+ * 路由。路由链（spec §1.7 D10 口径不变）：**Config 显式配置优先**（两者都非空才成对
+ * 生效——部署级权威，capability-spec §1.7 既有口径与既有 spec 断言不撤销）；否则
+ * 本会话的捕获路由（缺 = 未在该会话观察到任何 request/header——不回落其他会话的
+ * 路由，泄漏面关闭）；仍无 ⇒ `git/llm-route-unresolved`。
  */
 export class MessageGenEngine {
   private readonly llmProvider: string
@@ -593,8 +613,10 @@ export class MessageGenEngine {
   private readonly llmTimeoutMs: number
   private readonly llmMaxInputBytes: number
   private readonly logger: GitLoggerFace | undefined
-  /** 最近一次 request/header 捕获的路由（null = 尚未观察到）。 */
-  private capturedRoute: LlmRoute | null = null
+  /** 路由捕获记忆容量（超出逐出最旧）。 */
+  private readonly routeMemoryMax: number
+  /** sessionId → 最近捕获路由（0.5.0 提交序列 6——原单值 capturedRoute 分片化）。 */
+  private readonly capturedRoutes = new Map<string, LlmRoute>()
 
   constructor(
     /** 只读实例（nothing-staged 守卫 / 分支查询——fastTimeoutMs）。 */
@@ -610,26 +632,43 @@ export class MessageGenEngine {
     this.llmModel = options.llmModel ?? ''
     this.llmTimeoutMs = options.llmTimeoutMs ?? 60_000
     this.llmMaxInputBytes = options.llmMaxInputBytes ?? DEFAULT_LLM_MAX_INPUT_BYTES
+    this.routeMemoryMax = Math.max(1, options.routeMemoryMax ?? DEFAULT_ROUTE_MEMORY_MAX)
     this.logger = options.logger
-    host?.on('session/event', (_session, event) => { this.observeRoute(event) })
+    host?.on('session/event', (session, event) => { this.observeRoute(session, event) })
   }
 
   /**
-   * session/event 处理：`request/header` 事件缓存最近路由（spec §1.7「host 侧
-   * 缓存的最近 request/header 路由」；形状不符的事件静默跳过——形状闸，前向兼容）。
+   * session/event 处理：`request/header` 事件缓存**该会话**的最近路由（spec §1.7
+   * 「host 侧缓存的最近 request/header 路由」的会话分片化——0.5.0 提交序列 6）；
+   * 形状不符的事件静默跳过（形状闸，前向兼容）。会话 id 缺席/病形（非字符串/空串）
+   * 同样跳过——无分片键不落记忆（防御；宿主 session/event 恒带 id）。
    */
-  observeRoute(event: GitRequestHeaderEventFace): void {
+  observeRoute(session: unknown, event: GitRequestHeaderEventFace): void {
     if (event.type !== 'request/header') return
     const config = event.data?.header?.config
     const provider = config?.provider
     const model = config?.model
     if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') return
-    this.capturedRoute = { provider, model }
+    const id = (session as { id?: unknown } | undefined)?.id
+    if (typeof id !== 'string' || id === '') return
+    // 最近写入 = Map 插入序最末（容量逐出读 keys().next() = 最旧）。
+    this.capturedRoutes.delete(id)
+    this.capturedRoutes.set(id, { provider, model })
+    this.trimRoutes()
   }
 
-  /** 测试/调试视图：当前捕获的路由。 */
-  get observedRoute(): LlmRoute | null {
-    return this.capturedRoute
+  /** 路由记忆容量钳制（超出逐出最旧——FIFO，Map 插入序）。 */
+  private trimRoutes(): void {
+    while (this.capturedRoutes.size > this.routeMemoryMax) {
+      const oldest = this.capturedRoutes.keys().next()
+      if (oldest.done === true) break
+      this.capturedRoutes.delete(oldest.value)
+    }
+  }
+
+  /** 测试/调试视图：指定会话的捕获路由（null = 尚未观察到）。 */
+  observedRouteFor(sessionId: string): LlmRoute | null {
+    return this.capturedRoutes.get(sessionId) ?? null
   }
 
   /**
@@ -667,7 +706,9 @@ export class MessageGenEngine {
     const branch = await this.currentBranch(root, active)
     const diff = await this.diffEngine.diff(scope, 'staged', null, active)
     const prompt = buildCommitMessagePrompt(branch, diff.files)
-    const raw = await this.dispatch(prompt.system, prompt.input, 'generateCommitMessage', active)
+    // 0.5.0 提交序列 6：路由按 scope.sessionId 取本会话捕获（§3.6——A/B 两会话路由
+    // 不串；automation 的 scope 同为触发事件 sessionId，路由消费与会话一致）。
+    const raw = await this.dispatch(prompt.system, prompt.input, 'generateCommitMessage', scope.sessionId, active)
     const validation = validateCommitMessage(raw)
     if (validation.empty) {
       logFailure(this.logger ?? nullLogger, 'generateCommitMessage', 'git/llm-failed', { stage: 'parse' })
@@ -725,7 +766,7 @@ export class MessageGenEngine {
 
     const conventions = await detectMergeConventions(root, this.gitRead, active)
     const prompt = buildPrDescriptionPrompt(branch, recent, files, conventions)
-    const raw = await this.dispatch(prompt.system, prompt.input, 'generatePrDescription', active)
+    const raw = await this.dispatch(prompt.system, prompt.input, 'generatePrDescription', scope.sessionId, active)
     const validation = validatePrDescription(raw)
     if (validation.empty) {
       logFailure(this.logger ?? nullLogger, 'generatePrDescription', 'git/llm-failed', { stage: 'parse' })
@@ -751,12 +792,13 @@ export class MessageGenEngine {
 
   /**
    * 六步管线共用派发段（v2 批次四提取——generate/generatePrDescription 全复用）：
-   * 路由解析 → 输入字节硬顶自检 → llm 面缺席判定 → deadline → prepareCall →
+   * 路由解析（0.5.0 提交序列 6 起按会话分片——sessionId 传本请求 scope 的会话 id）
+   * → 输入字节硬顶自检 → llm 面缺席判定 → deadline → prepareCall →
    * GenerateOptions 组装（purpose 省略口径不变）→ 派发前可观测记录 →
    * BlockAssembler 流式组装 + finish 解释 → 返回原始文本（校验归调用方规则表）。
    */
-  private async dispatch(system: string, input: string, op: string, signal: AbortSignal): Promise<string> {
-    const route = this.resolveRoute(op)
+  private async dispatch(system: string, input: string, op: string, sessionId: string, signal: AbortSignal): Promise<string> {
+    const route = this.resolveRoute(op, sessionId)
 
     // 六步范式第 1 步：输入字节上限调用方自检（超限 ⇒ git/llm-failed trim，不静默二次裁剪）。
     const inputBytes = Buffer.byteLength(input, 'utf8')
@@ -867,18 +909,22 @@ export class MessageGenEngine {
   }
 
   /**
-   * 路由解析（spec §1.7）：Config.llmProvider/llmModel 显式优先（两者都非空才
-   * 成对生效）；否则最近捕获路由；都没有 ⇒ git/llm-route-unresolved。
+   * 路由解析（spec §1.7 的会话分片化——0.5.0 提交序列 6，计划 §3.6）：链序与既有
+   * 口径一致——**Config.llmProvider/llmModel 显式优先**（两者都非空才成对生效；
+   * capability-spec §1.7 D10 口径不撤销），否则**本会话**的捕获路由（`scope.sessionId`
+   * 的分片——绝不回落其他会话的路由，跨会话泄漏面关闭），仍无 ⇒
+   * git/llm-route-unresolved（错误消息给会话短码辅助定位）。
    */
-  private resolveRoute(op: string): LlmRoute {
+  private resolveRoute(op: string, sessionId: string): LlmRoute {
     if (this.llmProvider !== '' && this.llmModel !== '') {
       return { provider: this.llmProvider, model: this.llmModel }
     }
-    if (this.capturedRoute !== null) return this.capturedRoute
+    const captured = this.capturedRoutes.get(sessionId)
+    if (captured !== undefined) return captured
     logFailure(this.logger ?? nullLogger, op, 'git/llm-route-unresolved')
     throw gitError(
       'git/llm-route-unresolved',
-      `git ${op}: no llm route (configure llmProvider/llmModel, or run a model request to capture the request/header route)`,
+      `git ${op}: no llm route for session "${sessionId.slice(0, 8)}" (configure llmProvider/llmModel, or run a model request in this session to capture the request/header route)`,
       {},
     )
   }

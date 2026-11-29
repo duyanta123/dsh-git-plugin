@@ -442,20 +442,20 @@ describe('auto-branch [43] — turn/start（per-session 判重）', () => {
   })
 })
 
-// ---------- 0.4.1 Phase 0：scope-mismatch 临时核对（计划 v3 §4 条目 5；§7.1） ----------
-// override=''（自动档）：resolve() 回退「最近顶层会话 cwd」；比对 = 触发会话目录。
-// 多工作区下另一会话抢走近期记忆 ⇒ 全局解析 ≠ 触发会话目录 ⇒ fail-closed 跳过。
-// 事件驱动 = 真 ctx.emit（identity.spec.ts:53 先例）：WorkspaceResolver 的 cwd 记忆
-// 与 AutomationEngine.observe 同总线——feed helper 的直喂只到 automation，override=''
-// 时记忆半必须走事件总线。
+// ---------- 0.5.0 提交序列 6：automation 会话作用域（计划 §3.6/§7.1；0.4.1 临时比对删除） ----------
+// 触发事件 sessionId 直接 resolveForWire——会话自己的目录即权威答案（0.4.1 的
+// 「与全局解析比对」随 WorkspaceResolver 的 automation 消费面退役删除）。
+// override=''（自动档——作用域由会话解析决定，不被 override 钉死任何 sessionId）。
+// 事件驱动 = 真 ctx.emit（identity.spec.ts:53 先例）：automation observe 挂构造期
+// session/event，feed helper 的直喂绕开总线时序，本组用例走真 emit 面。
 
-describe('0.4.1 scope-mismatch — auto-commit 的会话目录比对（0.5.0 随 ScopeResolver 删除）', () => {
-  /** 精确 sessions face：id → 会话夹具（live 表仿真——workspaceOfSession 的比对半）。 */
+describe('0.5.0 automation 会话作用域 — A 的 turn/end 只提交 A（G4/A3；解析失败 fail-closed）', () => {
+  /** 精确 sessions face：id → 会话夹具（live 表仿真——ScopeResolver 的 live 半）。 */
   function faceOf(sessions: ReadonlyMap<string, GitSessionFace>): unknown {
     return { get: (id: string) => sessions.get(id) }
   }
 
-  /** 双半事件驱动：ctx.emit（记忆 + automation observe）→ settleOf（fire-and-forget 等待）。 */
+  /** 双半事件驱动：ctx.emit（automation observe）→ settleOf（fire-and-forget 等待）。 */
   async function feedBus(
     harness: { ctx: Context; service: InstanceType<typeof GitService> },
     who: GitSessionFace,
@@ -465,9 +465,9 @@ describe('0.4.1 scope-mismatch — auto-commit 的会话目录比对（0.5.0 随
     await harness.service.automationOf().settleOf()
   }
 
-  it('A turn/end + B（不同目录，更近 turn/start）在活跃集 ⇒ 全局解析 ≠ A 目录 ⇒ 跳过 + audit scope-mismatch（零提交）', async () => {
-    const repoA = await seededRepo('dshgit-auto-sm-a-')
-    const repoB = await seededRepo('dshgit-auto-sm-b-')
+  it('A turn/end + B（不同目录）在场 ⇒ resolveForWire(sess-a) 解析到 A 自己的目录 ⇒ 只提交 A、B 零动作（0.4.1 下此场景被 scope-mismatch 拒绝）', async () => {
+    const repoA = await seededRepo('dshgit-auto-sc-a-')
+    const repoB = await seededRepo('dshgit-auto-sc-b-')
     const sessions = new Map<string, GitSessionFace>([
       ['sess-a', session('sess-a', repoA)],
       ['sess-b', session('sess-b', repoB)],
@@ -479,44 +479,75 @@ describe('0.4.1 scope-mismatch — auto-commit 的会话目录比对（0.5.0 随
       provides: [['sessions', faceOf(sessions)]],
     })
     await writeFile(join(repoA, 'mine.txt'), 'mine' + String.fromCharCode(92) + 'n', 'utf8')
-    // B 比 A 更近 turn/start ⇒ resolve() 的「最近会话」回退 = repoB。
     await feedBus(harness, session('sess-a', repoA), startEvent(1))
     await feedBus(harness, session('sess-b', repoB), startEvent(1))
     await feedBus(harness, session('sess-a', repoA), endEvent(1))
 
-    // world 重读：A 零提交（HEAD = seed——add -A 没跑）；lastActions/audit 双路如实。
-    expect(commitCount(repoA)).toBe(1)
+    // world 重读：A 提交落地（HEAD 前进 + 模板消息）；B 仓库零动作。
+    expect(commitCount(repoA)).toBe(2)
+    expect(headMessage(repoA)).toContain('chore: auto-commit session changes (turn 1)')
+    expect(porcelain(repoA)).toBe('')
+    expect(commitCount(repoB)).toBe(1)
+    // lastActions + audit 双路如实；audit 条目 sessionId = 触发会话 id（§3.8/D7）。
     const action = lastAction(harness.service)
-    expect(action?.ok).toBe(false)
-    expect(action?.detail).toContain('scope-mismatch')
+    expect(action?.ok).toBe(true)
+    expect(action?.detail).toContain('(turn 1)')
     const log = await harness.service.auditLog({})
     expect(log.entries[0]?.op).toBe('auto-commit')
-    expect(log.entries[0]?.ok).toBe(false)
-    expect(log.entries[0]?.code).toBe('git/scope-required')
-    // B 仓库零动作（比对拒绝的是「写别家」——B 自己的 turn/end 不在本次事件面）。
-    expect(commitCount(repoB)).toBe(1)
+    expect(log.entries[0]?.ok).toBe(true)
+    expect(log.entries[0]?.sessionId).toBe('sess-a')
   })
 
-  it('只有 A（唯一活跃会话）⇒ 全局解析 = A 目录 ⇒ 比对一致 ⇒ 提交 A（override 空、自动档）', async () => {
-    const repoA = await seededRepo('dshgit-auto-sm-only-')
-    const sessions = new Map<string, GitSessionFace>([['sess-a', session('sess-a', repoA)]])
+  it('会话不在 live 表（裸 Context 无持久化切片）⇒ 跳过 + audit git/scope-unavailable（零提交——fail-closed）', async () => {
+    const repoA = await seededRepo('dshgit-auto-sc-gone-')
     const harness = makeGitService('', {
       autoCommitMode: 'turn-end',
       commitTimeoutMs: 15_000,
       autoFetchIntervalMs: 0,
-      provides: [['sessions', faceOf(sessions)]],
+      provides: [['sessions', faceOf(new Map())]],
     })
-    await writeFile(join(repoA, 'only.txt'), 'only' + String.fromCharCode(92) + 'n', 'utf8')
-    await feedBus(harness, session('sess-a', repoA), startEvent(1))
+    await writeFile(join(repoA, 'gone.txt'), 'gone' + String.fromCharCode(92) + 'n', 'utf8')
     await feedBus(harness, session('sess-a', repoA), endEvent(1))
 
-    // world 重读：A HEAD 前进一笔（seed + 自动提交），消息模板插值 + 署名。
-    expect(commitCount(repoA)).toBe(2)
-    expect(headMessage(repoA)).toContain('chore: auto-commit session changes (turn 1)')
-    expect(porcelain(repoA)).toBe('')
+    // world 重读：零提交；lastActions/audit 双路登记 skip + 域码。
+    expect(commitCount(repoA)).toBe(1)
+    const action = lastAction(harness.service)
+    expect(action?.ok).toBe(false)
+    expect(action?.detail).toContain('scope-unavailable')
+    const log = await harness.service.auditLog({})
+    expect(log.entries[0]?.op).toBe('auto-commit')
+    expect(log.entries[0]?.ok).toBe(false)
+    expect(log.entries[0]?.code).toBe('git/scope-unavailable')
+    expect(log.entries[0]?.sessionId).toBe('sess-a')
+  })
+
+  it('auto-branch 解析失败 = 瞬时性（判重撤销——sessions face 修复后下回合重试建切）', async () => {
+    const repoA = await seededRepo('dshgit-auto-sc-br-')
+    const sessions = new Map<string, GitSessionFace>()
+    const harness = makeGitService('', {
+      autoBranchMode: 'session-start',
+      commitTimeoutMs: 15_000,
+      autoFetchIntervalMs: 0,
+      provides: [['sessions', faceOf(sessions)]],
+    })
+    // 第一回合：会话不在 live 表 ⇒ scope-unavailable 跳过 + 判重撤销（瞬时）。
+    await feedBus(harness, session('worker-a1b2c3d4', repoA), startEvent(1))
+    expect(headBranch(repoA)).toBe('main')
+    expect(harness.service.automationOf().seenSessions()).toEqual([])
+    const log = await harness.service.auditLog({})
+    expect(log.entries[0]?.op).toBe('auto-branch')
+    expect(log.entries[0]?.code).toBe('git/scope-unavailable')
+    // sessions face 修复（会话 live + cwd = 仓）后第二回合：建切成功。
+    sessions.set('worker-a1b2c3d4', session('worker-a1b2c3d4', repoA))
+    await feedBus(harness, session('worker-a1b2c3d4', repoA), startEvent(2))
+    expect(headBranch(repoA)).toBe('dsh/task-worker-a')
     const action = lastAction(harness.service)
     expect(action?.ok).toBe(true)
-    expect(action?.detail).toContain('(turn 1)')
+    expect(action?.detail).toContain('created dsh/task-worker-a')
+    const log2 = await harness.service.auditLog({})
+    expect(log2.entries[0]?.op).toBe('auto-branch')
+    expect(log2.entries[0]?.ok).toBe(true)
+    expect(log2.entries[0]?.sessionId).toBe('worker-a1b2c3d4')
   })
 })
 

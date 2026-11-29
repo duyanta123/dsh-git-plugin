@@ -13,6 +13,10 @@
  * 传固定标量字段，非自由拼接），不落 commit message 正文 / 文件内容 / 密钥；
  * audit.spec 负断言兜底。失败出口的 summary 为空串（意外内容零落环）。
  *
+ * 归属字段（0.5.0 提交序列 6，计划 §3.8/D7）：条目级 `sessionId`（写归属会话）——
+ * **不进 summary 串**（summary 白名单组装面零变化）；withWrite 传 scope.sessionId、
+ * autoFetch 后台面传 null。
+ *
  * 环缓冲：定长（auditMaxEntries Config 默认 500，超限从头逐出）；内存占用有界；
  * 单线程 node 无锁面。查询序 = newest-first（最近一条在前）。
  */
@@ -58,8 +62,10 @@ export class AuditEngine {
 
   /**
    * 双出口挂钩的单一入口：服务面成功出口传 ok=true + code=null + 参数摘要白名单
-   * 字段；catch 出口传 ok=false + 域错误码 + 空摘要。零抛错（审计不得反噬业务路径
-   * ——内部异常面收敛为吞没，ring 崩溃不应让写操作失败）。
+   * 字段；catch 出口传 ok=false + 域错误码 + 空摘要。第六参 sessionId = 写归属会话
+   * id（0.5.0 提交序列 6，计划 §3.8/D7 条目级字段——withWrite 传 scope.sessionId、
+   * autoFetch 后台面传 null、automation 传触发事件 sessionId、agent 工具传 agent.id）。
+   * 零抛错（审计不得反噬业务路径——内部异常面收敛为吞没，ring 崩溃不应让写操作失败）。
    */
   record(
     op: string,
@@ -67,6 +73,7 @@ export class AuditEngine {
     code: string | null,
     durationMs: number,
     summary: Readonly<Record<string, unknown>>,
+    sessionId: string | null,
   ): void {
     try {
       const entry: AuditEntry = {
@@ -76,6 +83,7 @@ export class AuditEngine {
         code,
         durationMs,
         summary: ok ? summarizeAuditFields(summary) : '',
+        sessionId,
       }
       this.buffer.push(entry)
       if (this.buffer.length > this.maxEntries) {

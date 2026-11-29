@@ -50,11 +50,17 @@ export interface GitWorkspaceResolution {
   source: GitWorkspaceSource
 }
 
-/** 本插件感知的最小会话头（dsh `Session['header']` 的 cwd/origin/delegationDepth 投影）。 */
+/**
+ * 本插件感知的最小会话头（dsh `Session['header']` 的 cwd/origin/delegationDepth
+ * 投影；0.5.0 提交序列 6 += parentSession——agent 工具的 allowParent 上溯链消费，
+ * scope.ts GitScopeSessionHeader 同源，core/session/src/types.ts:116 实读）。
+ */
 export interface GitSessionHeaderFace {
   cwd?: string
   origin?: string
   delegationDepth?: number
+  /** 父会话 id（子会话工具路径上溯——scope.ts 规则 2.3/3 的 allowParent 链）。 */
+  parentSession?: string
 }
 
 /** 本插件感知的最小会话对象（只读头 + 身份形状；v3 批次四 += id——session-watch 索引键，批次五 auto-branch 亦消费）。 */

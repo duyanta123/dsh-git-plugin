@@ -139,7 +139,7 @@ describe('auditLog — 写操作审计双出口（[清单 66]，§6.5/§6.7）',
     // 引擎级：maxEntries=3 记 5 条 → 保留最新 3 条（newest-first）。
     const engine = new AuditEngine({ maxEntries: 3 })
     for (let index = 0; index < 5; index++) {
-      engine.record(`op${String(index)}`, true, null, index, { seq: index })
+      engine.record(`op${String(index)}`, true, null, index, { seq: index }, `sess-${String(index)}`)
     }
     const page = engine.query({})
     expect(page.entries.map((entry) => entry.op)).toEqual(['op4', 'op3', 'op2'])
@@ -214,9 +214,10 @@ describe('AuditEngine — 纯函数面（summarizeAuditFields）', () => {
 
   it('record 零抛错（审计不反噬业务路径）', () => {
     const engine = new AuditEngine({ maxEntries: 1 })
-    engine.record('op', true, null, 1, {})
-    engine.record('op', false, 'git/x', 2, {})
+    engine.record('op', true, null, 1, {}, 'sess-a')
+    engine.record('op', false, 'git/x', 2, {}, null)
     expect(engine.query({}).entries).toHaveLength(1)
     expect(engine.query({}).entries[0]!.ok).toBe(false)
+    expect(engine.query({}).entries[0]!.sessionId).toBeNull()
   })
 })

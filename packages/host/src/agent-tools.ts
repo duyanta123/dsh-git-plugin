@@ -105,10 +105,10 @@ export interface GitToolRunContext {
   readonly name?: string
   readonly arguments?: unknown
   /**
-   * 调用方 Agent 上下文（0.4.1 Phase 0——`ToolExecutionInput.agent?: Agent` 的最小
-   * 投影，core/tools contracts.ts:187-188；`Agent.id: SessionId`）。写工具的会话
-   * 作用域唯一可信来源（计划 v3 §0.2-6：**绝不接受模型参数里的 sessionId**——
-   * agent 身份由宿主注入，缺省即零命令拒绝）。
+   * 调用方 Agent 上下文（`ToolExecutionInput.agent?: Agent` 的最小投影，core/tools
+   * contracts.ts:187-188；`Agent.id: SessionId`）。全部工具的会话作用域唯一可信来源
+   * （0.5.0 提交序列 6，计划 v3 §3.6/§0.2-6：**绝不接受模型参数里的 sessionId**——
+   * agent 身份由宿主注入，缺省即零命令 git/scope-required no-session-context）。
    */
   readonly agent?: { readonly id: string }
 }
@@ -204,14 +204,14 @@ export interface AgentToolEngines {
 }
 
 /**
- * 写工具作用域面的最小结构面（真实现 = WorkspaceResolver；测试可注入窄替身）。
- * `resolve()` = 服务级全局解析（Config.workspaceOverride → 最近会话 cwd）；
- * `workspaceOfSession()` = 会话目录解析（0.4.1 只认 live，失败抛 git/scope-unavailable
- * ——workspace.ts Phase 0 扩面）。两者的 realpath 同形，可直接比对。
+ * 工具作用域解析的最小结构面（0.5.0 提交序列 6，计划 §3.6；真实现 = ScopeResolver，
+ * 测试可注入窄替身）：`exec.agent?.id` 存在 ⇒ `resolve(sessionId, { allowParent: true })`
+ * ——工具本来就代表 Agent 执行（本级无目录沿 parentSession 上溯）；解析失败抛域错误
+ * （git/scope-unavailable / git/session-workspace-unresolved——0.4.1 的「与全局解析
+ * 比对」临时核对随 WorkspaceResolver 退役删除）。
  */
-export interface AgentToolsWorkspaceFace {
-  resolve(): Promise<{ root: string; source: string }>
-  workspaceOfSession(sessionId: string): Promise<string>
+export interface AgentToolsScopeFace {
+  resolve(sessionId: string, options?: { readonly allowParent?: boolean }): Promise<GitRepoScope>
 }
 
 /** registerAgentTools 构造项。 */
@@ -222,8 +222,8 @@ export interface RegisterAgentToolsOptions {
   blockShellGit: boolean
   /** 引擎束（直调）。 */
   engines: AgentToolEngines
-  /** 写工具作用域面（0.4.1 Phase 0——无 agent/目录不一致的零命令拒绝的比对半）。 */
-  workspace: AgentToolsWorkspaceFace
+  /** 工具作用域解析面（0.5.0 提交序列 6——全部工具的 exec.agent?.id 作用域来源）。 */
+  scopes: AgentToolsScopeFace
   /** 审计环（写工具双出口 record）。 */
   audit: AuditEngine
   /** 宿主上下文事件面（'internal/service' 跟随）。 */
@@ -250,12 +250,12 @@ export interface AgentToolsRegistration {
  * plan §5.10）；同层重名同理（事件跟随的重注册先撤销旧面，重名不可能，防御性兜底）。
  */
 export function registerAgentTools(options: RegisterAgentToolsOptions): AgentToolsRegistration {
-  const { mode, blockShellGit, engines, audit, host, logger, state, onWrite, workspace } = options
+  const { mode, blockShellGit, engines, audit, host, logger, state, onWrite, scopes } = options
   const graceMs = options.graceMs ?? AGENT_TOOLS_GRACE_MS
   const definitions = mode === 'readwrite'
-    ? buildAgentToolDefinitions(engines, audit, workspace, onWrite)
+    ? buildAgentToolDefinitions(engines, audit, scopes, onWrite)
     : mode === 'readonly'
-      ? buildAgentToolDefinitions(engines, audit, workspace, onWrite).filter((definition) => (READONLY_TOOL_NAMES as readonly string[]).includes(definition.name))
+      ? buildAgentToolDefinitions(engines, audit, scopes, onWrite).filter((definition) => (READONLY_TOOL_NAMES as readonly string[]).includes(definition.name))
       : []
   let boundFace: GitToolsFace | undefined
   let disposers: Array<() => void> = []
@@ -497,71 +497,57 @@ function makeTool(
 
 // ── 定义表（plan §5.4 权威表） ──
 
-// ── 0.4.1 Phase 0：写工具会话作用域守卫（计划 v3 §3.6/§4 条目 4） ──
+// ── 0.5.0 提交序列 6：工具会话作用域（计划 v3 §3.6；0.4.1 临时比对删除） ──
 
 /**
- * 写工具执行前的会话作用域断言（fail-closed，**零命令**——两处拒绝都发生在任何
- * git 子进程之前）：
+ * 工具执行的作用域解析（fail-closed，**零命令**——拒绝发生在任何 git 子进程之前）：
  *   1. 运行上下文无 `agent.id`（宿主未注入——模型侧裸调/旧代宿主）⇒
- *      `git/scope-required`（reason 'no-session-context'）；
- *   2. `workspaceOfSession(agent.id)` 与服务全局解析 `workspace.resolve().root`
- *      不一致（会话目录 ≠ 服务钉的目录——多工作区歧义下写可能落别家仓库）⇒
- *      `git/scope-required`（reason 'ambiguous-session-workspace'）。
- * 会话目录解析失败（live 缺席/无目录/目录消失）⇒ 透传 `git/scope-unavailable`；
- * 全局解析失败（override 失效/无会话记忆）⇒ 透传原码。0.5.0 随 ScopeResolver
- * 重写为 `resolve(agent.id, { allowParent: true })`（计划 §3.6——临时核对删除）。
+ *      `git/scope-required`（reason 'no-session-context'）——**绝不接受模型参数里的
+ *      sessionId**（§0.2-6），agent 身份由宿主注入，缺省即拒绝；
+ *   2. 存在 ⇒ `resolve(agent.id, { allowParent: true })`（计划 §3.6——工具本来就
+ *      代表 Agent 执行；本级无目录沿 parentSession 上溯到最近的、有目录的祖先）；
+ *      解析失败（无目录/目录消失）⇒ 透传 `git/scope-unavailable`。
+ *
+ * 0.4.1 的「workspaceOfSession(agent.id) ≠ 全局 resolve().root ⇒ ambiguous-session-
+ * workspace」临时核对**删除**：多会话歧义的根源（进程级「最近会话」单值）已随
+ * WorkspaceResolver 退役——会话自己的目录就是权威答案（计划 §3.6 表 D4 口径）。
+ *
+ * 全部 11 个工具统一走本函数（§3.6 表的作用域来源 = `exec.agent?.id`）：写工具缺失
+ * agent 是「零命令拒绝」（审计失败出口同挂）；读工具缺失 agent 同样拒绝（无隐式
+ * 回退面——全局解析已退役，读不到可信作用域即 fail-closed，不猜）。
  */
-async function assertAgentWorkspace(
-  workspace: AgentToolsWorkspaceFace,
+async function toolScope(
+  scopes: AgentToolsScopeFace,
   toolName: string,
   exec: GitToolRunContext,
-): Promise<void> {
+): Promise<GitRepoScope> {
   const agentId = exec.agent?.id
   if (typeof agentId !== 'string' || agentId === '') {
     throw gitError('git/scope-required', `${toolName}: no agent session context on the tool run context; refusing to touch any repository (fail-closed, zero commands)`, { reason: 'no-session-context' })
   }
-  const [sessionWorkspace, resolved] = await Promise.all([
-    workspace.workspaceOfSession(agentId),
-    workspace.resolve(),
-  ])
-  if (sessionWorkspace !== resolved.root) {
-    throw gitError('git/scope-required', `${toolName}: agent session ${agentId.slice(0, 8)} resolves to ${sessionWorkspace} but the service workspace resolves to ${resolved.root}; refusing the write (multi-workspace ambiguity, zero commands)`, { reason: 'ambiguous-session-workspace' })
-  }
+  return scopes.resolve(agentId, { allowParent: true })
 }
 
-/**
- * c2 过渡 scope 构造（0.5.0 提交序列 2 中间态；提交序列 6 agent scope 化时删除）：
- * 工具执行的引擎调用面 scope 化（计划 §3.3）——以服务级全局解析包壳（行为与 0.4.1
- * 等价）；sessionId = exec.agent?.id（写工具守卫已保证存在；读工具可无 agent ⇒
- * 'legacy' 占位）。c6 改为 `resolve(agent.id, { allowParent: true })`（§3.6——写
- * 工具代表 Agent 执行）。
- */
-async function toolScope(
-  workspace: AgentToolsWorkspaceFace,
-  exec: GitToolRunContext,
-): Promise<GitRepoScope> {
-  const resolution = await workspace.resolve()
+/** 工具运行的 audit 归属会话（agent.id 在场即归属；缺失 = 无会话上下文 ⇒ null）。 */
+function auditSessionOf(exec: GitToolRunContext): string | null {
   const agentId = exec.agent?.id
-  return {
-    sessionId: typeof agentId === 'string' && agentId !== '' ? agentId : 'legacy',
-    workspaceRoot: resolution.root,
-    source: resolution.source === 'workspace-override' ? 'workspace-override' : 'header-cwd',
-    delegated: false,
-  }
+  return typeof agentId === 'string' && agentId !== '' ? agentId : null
 }
 
 /**
  * 11 工具定义表（声明序 = 注册序 = READONLY_TOOL_NAMES/READWRITE_TOOL_NAMES 断言序）。
  * 每工具：parameters raw JSON Schema（requiredness 落 properties 旁的 required 数组）、
- * execute 直调引擎、失败收敛 `{ok:false,error,message}`。三个写工具**先过会话作用域
- * 守卫**（0.4.1 Phase 0——无 agent/目录不一致 ⇒ 零命令拒绝 + 审计失败出口），成功
+ * execute 直调引擎、失败收敛 `{ok:false,error,message}`。**全部工具的引擎调用面前置
+ * 会话作用域解析**（0.5.0 提交序列 6，计划 §3.6——作用域来源 = exec.agent?.id；
+ * 缺失 ⇒ 零命令 git/scope-required no-session-context）。三个写工具解析失败时
+ * 审计失败出口同挂（§6.5 双出口——audit 条目 sessionId = agent id 或 null），成功
  * 路径尾部触发 `onWrite`（index.ts afterWrite——status 失效 + R3 帧，automation.ts
  * onWrite 同口径；失败路径不触发——world 未变，watcher 无需惊动）。
  */
 export function buildAgentToolDefinitions(
   engines: AgentToolEngines,
   audit: AuditEngine,
-  workspace: AgentToolsWorkspaceFace,
+  scopes: AgentToolsScopeFace,
   onWrite?: (scope: GitRepoScope) => void,
 ): GitToolDefinition[] {
   return [
@@ -577,7 +563,7 @@ export function buildAgentToolDefinitions(
         },
       },
       async (args, signal, exec) => {
-        const state = await engines.status.current(await toolScope(workspace, exec), signal, { fresh: args.fresh === true })
+        const state = await engines.status.current(await toolScope(scopes, 'git_status', exec), signal, { fresh: args.fresh === true })
         if (state.error !== null) return toolError(state.error)
         const snapshot = state.snapshot
         const filter = typeof args.path === 'string' && args.path !== '' ? args.path : null
@@ -634,7 +620,7 @@ export function buildAgentToolDefinitions(
       async (args, signal, exec) => {
         const scope = args.scope === 'staged' ? 'staged' : 'worktree'
         const path = typeof args.path === 'string' && args.path !== '' ? args.path : null
-        const result = await engines.diff.diff(await toolScope(workspace, exec), scope, path, signal)
+        const result = await engines.diff.diff(await toolScope(scopes, 'git_diff', exec), scope, path, signal)
         let truncated = result.totalTruncated
         const files = result.files.map((file) => {
           const projected = projectDiffFile(file)
@@ -664,7 +650,7 @@ export function buildAgentToolDefinitions(
         const requested = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 50
         const limit = Math.min(Math.max(requested, 1), TOOL_LOG_MAX_LIMIT)
         const skip = typeof args.skip === 'number' && Number.isFinite(args.skip) && args.skip > 0 ? Math.trunc(args.skip) : 0
-        const page = await engines.graph.log(await toolScope(workspace, exec), {
+        const page = await engines.graph.log(await toolScope(scopes, 'git_log', exec), {
           limit,
           skip,
           ...(typeof args.query === 'string' && args.query !== '' ? { query: args.query } : {}),
@@ -702,7 +688,7 @@ export function buildAgentToolDefinitions(
       'List branches, remote branches and tags with their peeled commit oids, plus the current HEAD state (branch/detached/unborn).',
       { type: 'object', properties: {} },
       async (_args, signal, exec) => {
-        const snapshot = await engines.graph.refs(await toolScope(workspace, exec), signal)
+        const snapshot = await engines.graph.refs(await toolScope(scopes, 'git_refs', exec), signal)
         return {
           ok: true,
           head: { kind: snapshot.head.kind, name: snapshot.head.name, oid: snapshot.head.oid },
@@ -744,7 +730,7 @@ export function buildAgentToolDefinitions(
         if (range !== null && (range.start < 1 || range.end < range.start)) {
           return { ok: false, error: 'git/bad-request', message: 'git_blame: range must satisfy 1 <= startLine <= endLine.' }
         }
-        const result = await engines.blame.blame(await toolScope(workspace, exec), {
+        const result = await engines.blame.blame(await toolScope(scopes, 'git_blame', exec), {
           path: args.path,
           ref: typeof args.ref === 'string' && args.ref !== '' ? args.ref : null,
           range,
@@ -775,7 +761,7 @@ export function buildAgentToolDefinitions(
         if (typeof args.oid !== 'string' || args.oid === '') {
           return { ok: false, error: 'git/bad-request', message: "git_commit_detail: 'oid' must be a non-empty revision." }
         }
-        const detail = await engines.graph.getCommitDetail(await toolScope(workspace, exec), {
+        const detail = await engines.graph.getCommitDetail(await toolScope(scopes, 'git_commit_detail', exec), {
           oid: args.oid,
           path: typeof args.path === 'string' && args.path !== '' ? args.path : null,
         }, signal)
@@ -813,7 +799,7 @@ export function buildAgentToolDefinitions(
         if (typeof args.base !== 'string' || args.base === '' || typeof args.compare !== 'string' || args.compare === '') {
           return { ok: false, error: 'git/bad-request', message: "git_compare_branches: 'base' and 'compare' must be non-empty revisions." }
         }
-        const result = await engines.graph.compareBranches(await toolScope(workspace, exec), { base: args.base, compare: args.compare }, signal)
+        const result = await engines.graph.compareBranches(await toolScope(scopes, 'git_compare_branches', exec), { base: args.base, compare: args.compare }, signal)
         const summarize = (commits: Array<{ oid: string; subject: string; authorName: string; committedAt: string }>): { entries: Record<string, unknown>[]; truncated: boolean } => ({
           entries: commits.slice(0, TOOL_COMPARE_LIST_MAX).map((commit) => ({
             oid: commit.oid,
@@ -848,7 +834,7 @@ export function buildAgentToolDefinitions(
       'Show repository line-ending diagnostics: core.autocrlf/core.eol config values, a CRLF sample count over top-level text files, and the capped list of files with mixed EOLs.',
       { type: 'object', properties: {} },
       async (_args, signal, exec) => {
-        const result = await engines.diagnostics.repoDiagnostics(await toolScope(workspace, exec), signal)
+        const result = await engines.diagnostics.repoDiagnostics(await toolScope(scopes, 'git_repo_diagnostics', exec), signal)
         return { ok: true, ...result }
       },
     ),
@@ -865,31 +851,31 @@ export function buildAgentToolDefinitions(
       },
       async (args, signal, exec) => {
         const startedAt = Date.now()
-        // 0.4.1 Phase 0 会话作用域守卫（fail-closed 零命令拒绝——审计失败出口同挂，
-        // 与 RPC 面 auditFail 覆盖全部失败出口同纪律——§6.5）。
+        // 0.5.0 提交序列 6 会话作用域解析（计划 §3.6——fail-closed 零命令拒绝；审计
+        // 失败出口同挂且带 sessionId，与 RPC 面 auditFail 覆盖全部失败出口同纪律——§6.5）。
+        let scope: GitRepoScope
         try {
-          await assertAgentWorkspace(workspace, 'git_stage', exec)
+          scope = await toolScope(scopes, 'git_stage', exec)
         } catch (cause) {
           const failure = toolError(cause)
-          audit.record('git_stage', false, failure.error, Date.now() - startedAt, {})
+          audit.record('git_stage', false, failure.error, Date.now() - startedAt, {}, auditSessionOf(exec))
           return failure
         }
         // 形状拒绝也入审计失败出口（与 RPC 面 auditFail 覆盖全部失败出口同纪律——§6.5）。
         if (!isNonEmptyStringArray(args.paths)) {
-          audit.record('git_stage', false, 'git/bad-request', Date.now() - startedAt, {})
+          audit.record('git_stage', false, 'git/bad-request', Date.now() - startedAt, {}, auditSessionOf(exec))
           return { ok: false, error: 'git/bad-request', message: "git_stage: 'paths' must be a non-empty array of non-empty repo-relative strings." }
         }
         try {
-          // 0.5.0 提交序列 3（计划 §3.4 写后按键失效）：scope 提升为局部值——引擎
-          // 调用与 onWrite 回流共用同一份解析（本仓写只失效本仓 status 缓存条目）。
-          const scope = await toolScope(workspace, exec)
+          // scope 提升为局部值（计划 §3.4 写后按键失效——引擎调用与 onWrite 回流
+          // 共用同一份解析，本仓写只失效本仓 status 缓存条目）。
           const result = await engines.mutations.stage(scope, args.paths as string[], signal)
-          audit.record('git_stage', true, null, Date.now() - startedAt, { pathCount: result.staged })
+          audit.record('git_stage', true, null, Date.now() - startedAt, { pathCount: result.staged }, scope.sessionId)
           onWrite?.(scope)
           return { ok: true, staged: result.staged }
         } catch (cause) {
           const failure = toolError(cause)
-          audit.record('git_stage', false, failure.error, Date.now() - startedAt, {})
+          audit.record('git_stage', false, failure.error, Date.now() - startedAt, {}, scope.sessionId)
           return failure
         }
       },
@@ -906,28 +892,29 @@ export function buildAgentToolDefinitions(
       },
       async (args, signal, exec) => {
         const startedAt = Date.now()
-        // 0.4.1 Phase 0 会话作用域守卫（git_stage 同款——fail-closed 零命令 + 审计失败出口）。
+        // 0.5.0 提交序列 6 会话作用域解析（git_stage 同款——fail-closed 零命令 +
+        // 审计失败出口带 sessionId）。
+        let scope: GitRepoScope
         try {
-          await assertAgentWorkspace(workspace, 'git_unstage', exec)
+          scope = await toolScope(scopes, 'git_unstage', exec)
         } catch (cause) {
           const failure = toolError(cause)
-          audit.record('git_unstage', false, failure.error, Date.now() - startedAt, {})
+          audit.record('git_unstage', false, failure.error, Date.now() - startedAt, {}, auditSessionOf(exec))
           return failure
         }
         if (!isNonEmptyStringArray(args.paths)) {
-          audit.record('git_unstage', false, 'git/bad-request', Date.now() - startedAt, {})
+          audit.record('git_unstage', false, 'git/bad-request', Date.now() - startedAt, {}, auditSessionOf(exec))
           return { ok: false, error: 'git/bad-request', message: "git_unstage: 'paths' must be a non-empty array of non-empty repo-relative strings." }
         }
         try {
-          // scope 提升为局部值（0.5.0 提交序列 3——onWrite 回流同一份解析，按键失效）。
-          const scope = await toolScope(workspace, exec)
+          // scope 提升为局部值（计划 §3.4 写后按键失效——onWrite 回流同一份解析）。
           const result = await engines.mutations.unstage(scope, args.paths as string[], signal)
-          audit.record('git_unstage', true, null, Date.now() - startedAt, { pathCount: result.unstaged })
+          audit.record('git_unstage', true, null, Date.now() - startedAt, { pathCount: result.unstaged }, scope.sessionId)
           onWrite?.(scope)
           return { ok: true, unstaged: result.unstaged }
         } catch (cause) {
           const failure = toolError(cause)
-          audit.record('git_unstage', false, failure.error, Date.now() - startedAt, {})
+          audit.record('git_unstage', false, failure.error, Date.now() - startedAt, {}, scope.sessionId)
           return failure
         }
       },
@@ -945,19 +932,20 @@ export function buildAgentToolDefinitions(
       },
       async (args, signal, exec) => {
         const startedAt = Date.now()
-        // 0.4.1 Phase 0 会话作用域守卫（git_stage 同款——fail-closed 零命令 + 审计
-        // 失败出口；在形状校验之前——无 agent 时连 message 形状都不必看）。
+        // 0.5.0 提交序列 6 会话作用域解析（git_stage 同款——fail-closed 零命令 +
+        // 审计失败出口带 sessionId；在形状校验之前——无 agent 时连 message 形状都不必看）。
+        let scope: GitRepoScope
         try {
-          await assertAgentWorkspace(workspace, 'git_commit', exec)
+          scope = await toolScope(scopes, 'git_commit', exec)
         } catch (cause) {
           const failure = toolError(cause)
-          audit.record('git_commit', false, failure.error, Date.now() - startedAt, {})
+          audit.record('git_commit', false, failure.error, Date.now() - startedAt, {}, auditSessionOf(exec))
           return failure
         }
         // 形状拒绝/前检拒绝也入审计失败出口（与 RPC 面 auditFail 覆盖全部失败出口
         // 同纪律——§6.5；summary 恒空串，AuditEngine.record ok=false 路径）。
         const refuse = (error: string, message: string, extra?: Record<string, unknown>): Record<string, unknown> => {
-          audit.record('git_commit', false, error, Date.now() - startedAt, {})
+          audit.record('git_commit', false, error, Date.now() - startedAt, {}, scope.sessionId)
           return { ok: false, error, message, ...extra }
         }
         if (typeof args.message !== 'string' || args.message.trim() === '') {
@@ -970,7 +958,7 @@ export function buildAgentToolDefinitions(
         // 不可豁免——commit 引擎守卫 3.6 是纵深半，本前检拒绝在进管线之前）。前检
         // 自身失败 ⇒ 放行（引擎守卫兜底——护栏降级纪律同源）。
         try {
-          const scan = await engines.guardScan.scanStaged(await toolScope(workspace, exec), signal)
+          const scan = await engines.guardScan.scanStaged(scope, signal)
           if (scan.blocked) {
             const secrets = scan.violations.filter((violation) => violation.kind === 'secret')
             if (secrets.length > 0) {
@@ -986,15 +974,13 @@ export function buildAgentToolDefinitions(
         }
         try {
           const trailers = isStringArray(args.trailers) ? args.trailers as string[] : undefined
-          // scope 提升为局部值（0.5.0 提交序列 3——onWrite 回流同一份解析，按键失效）。
-          const scope = await toolScope(workspace, exec)
           const result = await engines.commit.commit(scope, {
             message: args.message,
             amend: false,
             skipHooks: false,
             ...(trailers !== undefined && trailers.length > 0 ? { trailers } : {}),
           }, signal)
-          audit.record('git_commit', true, null, Date.now() - startedAt, { trailerCount: trailers?.length ?? 0 })
+          audit.record('git_commit', true, null, Date.now() - startedAt, { trailerCount: trailers?.length ?? 0 }, scope.sessionId)
           onWrite?.(scope)
           return {
             ok: true,
@@ -1005,7 +991,7 @@ export function buildAgentToolDefinitions(
           }
         } catch (cause) {
           const failure = toolError(cause)
-          audit.record('git_commit', false, failure.error, Date.now() - startedAt, {})
+          audit.record('git_commit', false, failure.error, Date.now() - startedAt, {}, scope.sessionId)
           return failure
         }
       },

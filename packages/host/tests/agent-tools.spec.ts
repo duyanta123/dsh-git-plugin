@@ -32,7 +32,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AuditEngine } from '../src/audit.ts'
 import { buildAgentToolDefinitions, registerAgentTools, shellGitGuard, READONLY_TOOL_NAMES, READWRITE_TOOL_NAMES } from '../src/agent-tools.ts'
-import type { AgentToolEngines, AgentToolsWorkspaceFace, GitToolDefinition, GitToolsFace } from '../src/agent-tools.ts'
+import type { AgentToolEngines, AgentToolsScopeFace, GitToolDefinition, GitToolsFace } from '../src/agent-tools.ts'
 import { GitService } from '../src/index.ts'
 import type { GitLoggerFace } from '../src/error-codes.ts'
 import type { GitSessionFace } from '../src/workspace.ts'
@@ -61,13 +61,17 @@ function stubEngines(): AgentToolEngines {
 }
 
 /**
- * 写工具作用域面替身（0.4.1 Phase 0——定义表/注册面测试不执行写工具，恒一致即可）。
- * 真仓全链用例的比对语义由 GitService 真 WorkspaceResolver 承担（见 makeToolWorld）。
+ * 工具作用域面替身（0.5.0 提交序列 6——定义表/注册面测试不执行工具，恒成功即可）。
+ * 真仓全链用例的作用域语义由 GitService 真 ScopeResolver 承担（见 makeToolWorld）。
  */
-function stubWorkspace(): AgentToolsWorkspaceFace {
+function stubScopes(): AgentToolsScopeFace {
   return {
-    resolve: async () => ({ root: 'R:/', source: 'workspace-override' }),
-    workspaceOfSession: async () => 'R:/',
+    resolve: async (sessionId: string) => ({
+      sessionId,
+      workspaceRoot: 'R:/',
+      source: 'workspace-override',
+      delegated: false,
+    }),
   }
 }
 
@@ -167,7 +171,7 @@ function makeRegistration(holder: { face: GitToolsFace | undefined }, overrides?
     mode: overrides?.mode ?? 'readwrite',
     blockShellGit: overrides?.blockShellGit ?? false,
     engines: stubEngines(),
-    workspace: stubWorkspace(),
+    scopes: stubScopes(),
     audit: new AuditEngine({ maxEntries: 10 }),
     host: overrides?.host ?? manualEventHost(),
     readFace: readFaceOf(holder),
@@ -182,7 +186,7 @@ function makeRegistration(holder: { face: GitToolsFace | undefined }, overrides?
 
 describe('定义表三档白名单（[45] §5.4）', () => {
   it('定义名集 = readonly 8 + readwrite 3（声明序 = 注册序 = 权威表序）', () => {
-    const definitions = buildAgentToolDefinitions(stubEngines(), new AuditEngine({ maxEntries: 10 }), stubWorkspace())
+    const definitions = buildAgentToolDefinitions(stubEngines(), new AuditEngine({ maxEntries: 10 }), stubScopes())
     expect(definitions.map((definition) => definition.name)).toEqual([...READONLY_TOOL_NAMES, ...READWRITE_TOOL_NAMES])
     expect(READONLY_TOOL_NAMES).toEqual([
       'git_status', 'git_diff', 'git_log', 'git_refs', 'git_blame',
@@ -192,7 +196,7 @@ describe('定义表三档白名单（[45] §5.4）', () => {
   })
 
   it('parameters schema 可 JSON 化 + raw 形状（type object / required 数组 / 属性 spec 带 type）', () => {
-    const definitions = buildAgentToolDefinitions(stubEngines(), new AuditEngine({ maxEntries: 10 }), stubWorkspace())
+    const definitions = buildAgentToolDefinitions(stubEngines(), new AuditEngine({ maxEntries: 10 }), stubScopes())
     for (const definition of definitions) {
       const roundTripped = JSON.parse(JSON.stringify(definition.parameters)) as unknown
       expect(roundTripped, `${definition.name} parameters must survive a JSON round-trip`).toEqual(definition.parameters)
@@ -220,7 +224,7 @@ describe('定义表三档白名单（[45] §5.4）', () => {
   })
 
   it('output.schema 显式 additionalProperties + render 单 text 块（canonical 值原样回读）', () => {
-    const definitions = buildAgentToolDefinitions(stubEngines(), new AuditEngine({ maxEntries: 10 }), stubWorkspace())
+    const definitions = buildAgentToolDefinitions(stubEngines(), new AuditEngine({ maxEntries: 10 }), stubScopes())
     for (const definition of definitions) {
       const schema = definition.output.schema as Record<string, unknown>
       expect(schema.type).toBe('object')
@@ -508,7 +512,7 @@ function worldCommitCount(repo: string): number {
 describe('readwrite 真仓全链 — git_commit 工具（[45] §5.8）', () => {
   it('git_status 工具投影：branch/counts/clean + path 过滤（真仓 world 对照）', async () => {
     const world = await makeToolWorld('status', { agentTools: 'readwrite' })
-    const value = await runTool(world.tools.get('git_status')!, { fresh: true }) as Record<string, unknown>
+    const value = await runTool(world.tools.get('git_status')!, { fresh: true }, TOOL_AGENT_ID) as Record<string, unknown>
     expect(value.ok).toBe(true)
     expect((value.branch as Record<string, unknown>).name).toBe('main')
     expect((value.branch as Record<string, unknown>).unborn).toBe(true)
@@ -516,10 +520,10 @@ describe('readwrite 真仓全链 — git_commit 工具（[45] §5.8）', () => {
     expect(value.counts).toEqual({ staged: 0, unstaged: 0, untracked: 0, conflicted: 0 })
     // path 过滤：计数保持全量，列表按前缀过滤。
     await writeFile(join(world.repo, 'src.txt'), 'hello\n', 'utf8')
-    const filtered = await runTool(world.tools.get('git_status')!, { fresh: true, path: 'no-such-prefix/' }) as Record<string, unknown>
+    const filtered = await runTool(world.tools.get('git_status')!, { fresh: true, path: 'no-such-prefix/' }, TOOL_AGENT_ID) as Record<string, unknown>
     expect(filtered.counts).toEqual({ staged: 0, unstaged: 0, untracked: 1, conflicted: 0 })
     expect(filtered.untracked).toEqual([])
-    const listed = await runTool(world.tools.get('git_status')!, { fresh: true }) as Record<string, unknown>
+    const listed = await runTool(world.tools.get('git_status')!, { fresh: true }, TOOL_AGENT_ID) as Record<string, unknown>
     expect((listed.untracked as Array<Record<string, unknown>>)[0]?.path).toBe('src.txt')
   })
 
@@ -613,9 +617,14 @@ describe('readwrite 真仓全链 — git_commit 工具（[45] §5.8）', () => {
   })
 })
 
-// ---------- 0.4.1 Phase 0：写工具会话作用域守卫（计划 v3 §3.6/§4 条目 4；§7.1） ----------
+// ---------- 0.5.0 提交序列 6：工具会话作用域（计划 v3 §3.6/§7.1；0.4.1 临时比对删除） ----------
 
-/** 守卫专用的最小世界：readwrite + sessions face 可编程（agentId → cwd 映射）+ spawn 记录。 */
+/**
+ * 守卫专用的最小世界：readwrite + override=''（自动档——作用域由会话解析决定，
+ * 不被 override 钉死任何 sessionId）+ sessions face 可编程（agentId → 会话夹具）+
+ * spawn 记录。裸 Context 无 persistence/projectionCache 切片——不在 live 表的会话
+ * 无解析源（scope-unavailable；归档回退面归 workspace.spec 的 ScopeResolver 表驱动）。
+ */
 async function makeGuardWorld(name: string, sessions: ReadonlyMap<string, GitSessionFace>): Promise<{
   repo: string
   service: InstanceType<typeof GitService>
@@ -628,7 +637,7 @@ async function makeGuardWorld(name: string, sessions: ReadonlyMap<string, GitSes
   git(repo, 'config', 'user.email', 't@example.com')
   const fake = fakeToolsFace()
   const record: SpawnRecord[] = []
-  const { service } = makeGitService(repo, {
+  const { service } = makeGitService('', {
     agentTools: 'readwrite',
     autoFetchIntervalMs: 0,
     record,
@@ -640,8 +649,8 @@ async function makeGuardWorld(name: string, sessions: ReadonlyMap<string, GitSes
   return { repo, service, record, tools: new Map(fake.registered.map((definition) => [definition.name, definition])) }
 }
 
-describe('0.4.1 写工具会话作用域守卫 — 零命令拒绝（fail-closed）', () => {
-  it('三个写工具无 agent 上下文 ⇒ git/scope-required（no-session-context）+ 零 git 命令 + 审计失败出口', async () => {
+describe('0.5.0 工具会话作用域 — 零命令拒绝与 allowParent 上溯（计划 §3.6）', () => {
+  it('三个写工具无 agent 上下文 ⇒ git/scope-required（no-session-context）+ 零 git 命令 + 审计失败出口（sessionId=null）', async () => {
     const world = await makeGuardWorld('no-agent', new Map())
     for (const [toolName, args] of [
       ['git_stage', { paths: ['a.txt'] }],
@@ -655,29 +664,53 @@ describe('0.4.1 写工具会话作用域守卫 — 零命令拒绝（fail-closed
     }
     // 零命令：三个拒绝都发生在任何 git 子进程之前。
     expect(world.record).toEqual([])
-    // 审计失败出口入环（ok:false + code）。
+    // 审计失败出口入环（ok:false + code + sessionId=null——无会话上下文不落占位 id）。
     const audit = await world.service.auditLog({ limit: 50 })
     const failures = audit.entries.filter((entry) => entry.ok === false && entry.code === 'git/scope-required')
     expect(failures.map((entry) => entry.op).sort()).toEqual(['git_commit', 'git_stage', 'git_unstage'])
+    expect(failures.every((entry) => entry.sessionId === null)).toBe(true)
   })
 
-  it('agent 会话目录与服务工作区不一致 ⇒ git/scope-required（ambiguous-session-workspace）+ 零命令', async () => {
-    const other = await scratchDir('dshgit-at-wg-other-', cleanups)
-    const world = await makeGuardWorld('mismatch', new Map([
-      [TOOL_AGENT_ID, { id: TOOL_AGENT_ID, header: { cwd: other } }],
-    ]))
-    await writeFile(join(world.repo, 'a.txt'), 'a\n', 'utf8')
-    const rejected = await runTool(world.tools.get('git_stage')!, { paths: ['a.txt'] }, TOOL_AGENT_ID) as Record<string, unknown>
+  it('读工具同样 fail-closed：git_status 无 agent 上下文 ⇒ git/scope-required（零命令——§3.6 作用域来源统一，不猜）', async () => {
+    const world = await makeGuardWorld('read-no-agent', new Map())
+    const rejected = await runTool(world.tools.get('git_status')!, {}) as Record<string, unknown>
     expect(rejected.ok).toBe(false)
     expect(rejected.error).toBe('git/scope-required')
-    expect(String(rejected.message)).toContain('resolves to')
-    // 零命令：比对失败在 stage 引擎之前——夹具仓 index 未被触碰（a.txt 仍是
-    // untracked，未进 index——porcelain 无 'A ' 行）。
+    expect(String(rejected.message)).toContain('no agent session context')
+    // 零命令（读侧拒绝也在引擎之前——全局解析已退役，无可信作用域即拒绝）。
     expect(world.record).toEqual([])
-    expect(worldPorcelain(world.repo)).toBe('?? a.txt' + String.fromCharCode(10))
   })
 
-  it('agent 会话不在 live 表 ⇒ git/scope-unavailable 透传（0.4.1 只认 live）', async () => {
+  it('委托会话本级无目录 ⇒ allowParent 上溯父会话（D4/§3.6——工具代表 Agent 执行；借最近有目录的祖先）', async () => {
+    // sessions Map 与 face.get 闭包共享同一引用——构造后 set 即生效（face 逐次现读）。
+    const sessions = new Map<string, GitSessionFace>()
+    const world = await makeGuardWorld('upstream', sessions)
+    sessions.set(TOOL_AGENT_ID, { id: TOOL_AGENT_ID, header: { parentSession: 'parent-a' } })
+    sessions.set('parent-a', { id: 'parent-a', header: { cwd: world.repo } })
+    await writeFile(join(world.repo, 'a.txt'), 'a\n', 'utf8')
+    const accepted = await runTool(world.tools.get('git_stage')!, { paths: ['a.txt'] }, TOOL_AGENT_ID) as Record<string, unknown>
+    expect(accepted).toEqual({ ok: true, staged: 1 })
+    // world 重读：index 落条目——上溯解析的 workspaceRoot = 父会话目录（同仓）。
+    expect(worldPorcelain(world.repo)).toBe('A  a.txt\n')
+  })
+
+  it('写只落 agent 会话自己的仓库（G4——另一仓库零动作）', async () => {
+    const sessions = new Map<string, GitSessionFace>()
+    const world = await makeGuardWorld('own-repo', sessions)
+    sessions.set(TOOL_AGENT_ID, { id: TOOL_AGENT_ID, header: { cwd: world.repo } })
+    const repoB = await scratchRepo('dshgit-at-wg-own-b-', cleanups)
+    git(repoB, 'config', 'user.name', 't')
+    git(repoB, 'config', 'user.email', 't@example.com')
+    await writeFile(join(world.repo, 'a.txt'), 'a\n', 'utf8')
+    await writeFile(join(repoB, 'b.txt'), 'b\n', 'utf8')
+    const accepted = await runTool(world.tools.get('git_stage')!, { paths: ['a.txt'] }, TOOL_AGENT_ID) as Record<string, unknown>
+    expect(accepted).toEqual({ ok: true, staged: 1 })
+    // world 重读：agent 会话目录（A 仓）进 index；B 仓世界零动作（作用域没串仓）。
+    expect(worldPorcelain(world.repo)).toBe('A  a.txt\n')
+    expect(worldPorcelain(repoB)).toBe('?? b.txt' + String.fromCharCode(10))
+  })
+
+  it('agent 会话不在 live 表（且裸 Context 无持久化切片）⇒ git/scope-unavailable 透传（解析失败不回落）', async () => {
     const world = await makeGuardWorld('not-live', new Map())
     const rejected = await runTool(world.tools.get('git_commit')!, { message: 'feat: gone' }, TOOL_AGENT_ID) as Record<string, unknown>
     expect(rejected.ok).toBe(false)
@@ -685,7 +718,7 @@ describe('0.4.1 写工具会话作用域守卫 — 零命令拒绝（fail-closed
     expect(world.record).toEqual([])
   })
 
-  it('agent 上下文一致 ⇒ 放行（git_stage 真落地——守卫是闸不是墙）', async () => {
+  it('agent 上下文一致 ⇒ 放行（git_stage 真落地——守卫是闸不是墙；audit 条目带 agent 会话 id）', async () => {
     // sessions Map 与 face.get 闭包共享同一引用——构造后 set 即生效（face 逐次现读）。
     const sessions = new Map<string, GitSessionFace>()
     const world = await makeGuardWorld('pass', sessions)
@@ -695,6 +728,10 @@ describe('0.4.1 写工具会话作用域守卫 — 零命令拒绝（fail-closed
     expect(accepted).toEqual({ ok: true, staged: 1 })
     // world 重读：index 落条目（守卫放行后引擎真实执行）。
     expect(worldPorcelain(world.repo)).toBe('A  a.txt\n')
+    // audit 条目归属 agent 会话 id（0.5.0 提交序列 6——工具面 record 第六参）。
+    const audit = await world.service.auditLog({ limit: 50 })
+    const stageEntry = audit.entries.find((entry) => entry.op === 'git_stage')
+    expect(stageEntry?.sessionId).toBe(TOOL_AGENT_ID)
   })
 })
 
@@ -708,7 +745,7 @@ describe('read 工具失败以工具结果文本返回 — 不抛宿主异常（
     git(world.repo, 'commit', '-qm', 'seed')
     // graph 引擎对不可解析 ref 抛 git/unknown-revision——makeTool.execute 的统一
     // try/catch 把它转成工具失败值，而非让宿主异常穿出工具面。
-    const rejected = await runTool(world.tools.get('git_log')!, { ref: 'nope' }) as Record<string, unknown>
+    const rejected = await runTool(world.tools.get('git_log')!, { ref: 'nope' }, TOOL_AGENT_ID) as Record<string, unknown>
     expect(rejected.ok).toBe(false)
     expect(rejected.error).toBe('git/unknown-revision')
     // message = 英文诊断文本（域错误 message 原样——不落文件内容/工作区数据）。
@@ -723,7 +760,7 @@ describe('read 工具失败以工具结果文本返回 — 不抛宿主异常（
     git(world.repo, 'add', 'seed.txt')
     const longBody = Array.from({ length: 120 }, () => 'line of body text padding the commit message').join('\n')
     git(world.repo, 'commit', '-qm', 'seed subject', '-m', longBody)
-    const page = await runTool(world.tools.get('git_log')!, {}) as Record<string, unknown>
+    const page = await runTool(world.tools.get('git_log')!, {}, TOOL_AGENT_ID) as Record<string, unknown>
     const commits = page.commits as Array<Record<string, unknown>>
     const first = commits[0]!
     expect(first.bodyTruncated).toBe(true)
@@ -743,7 +780,7 @@ describe('read 工具失败以工具结果文本返回 — 不抛宿主异常（
     expect(status.mode).toBe('readonly')
     expect(status.toolsFaceAvailable).toBe(true)
     const tools = new Map(fake.registered.map((definition) => [definition.name, definition]))
-    const rejected = await runTool(tools.get('git_diff')!, { scope: 'worktree' }) as Record<string, unknown>
+    const rejected = await runTool(tools.get('git_diff')!, { scope: 'worktree' }, TOOL_AGENT_ID) as Record<string, unknown>
     expect(rejected.ok).toBe(false)
     expect(rejected.error).toBe('git/no-repository')
   })

@@ -6,10 +6,12 @@
  *   - **auto-commit [42]**（Config autoCommitMode='turn-end'）：`turn/end`
  *     （reason.kind==='completed'——aborted/blocked/error/max-tokens/interrupted/forked
  *     不触发，§7.6 测试项）→ 会话资格（workspace.ts eligibleSessionCwd——子代理/
- *     被委托/无 cwd 不参与）→ workspace 已解析 → fresh status 非干净 ⇒ `git add -A`
- *     → scanStagedContents（**secret 命中 ⇒ `git reset` 全撤销 + audit，不豁免不重试
- *     ——DD=A，对齐 V2 D5/commit.ts 守卫 3.6 硬阻断语义**）→ commit 引擎落提交
- *     （消息 = 模板插值 `{turn}` 或 message-gen AI 路由（autoCommitMessage='ai'；
+ *     被委托/无 cwd 不参与）→ 触发事件 sessionId 直接 resolveForWire（0.5.0 提交
+ *     序列 6，计划 §3.6——会话自己的目录即权威答案，0.4.1 的「与全局解析比对」
+ *     临时核对删除；解析失败 ⇒ 跳过 + audit scope-unavailable）→ fresh status 非干净
+ *     ⇒ `git add -A` → scanStagedContents（**secret 命中 ⇒ `git reset` 全撤销 + audit，
+ *     不豁免不重试——DD=A，对齐 V2 D5/commit.ts 守卫 3.6 硬阻断语义**）→ commit 引擎
+ *     落提交（消息 = 模板插值 `{turn}` 或 message-gen AI 路由（autoCommitMessage='ai'；
  *     未解析/失败 ⇒ 回落模板），trailer 追加 `Auto-committed-by: dsh-git-plugin`）；
  *     hook 失败 = 放弃本次并 audit（不重试不改写）；identity-missing ⇒ 跳过 + audit。
  *   - **auto-branch [43]**（Config autoBranchMode='session-start'）：`turn/start`
@@ -38,7 +40,9 @@
  *
  * 审计纪律（§1-SOP(b) + audit.ts §6.5 双出口）：auto-commit/auto-branch 是写动作，
  * 成功出口 ok:true + 白名单摘要（turn/branch/oid——不落 message 正文/文件内容），
- * 失败出口 ok:false + 域码 + 空摘要。
+ * 失败出口 ok:false + 域码 + 空摘要；0.5.0 提交序列 6（计划 §3.8/D7）起全部条目
+ * 带第六参 sessionId = 触发事件会话 id（条目级归属字段——A9「哪次写落到哪个会话」
+ * 的自动化半）。
  */
 
 import { assertGitOk, errorCodeOf, sanitizeStderr } from './error-codes.ts'
@@ -88,8 +92,9 @@ export interface AutomationEngineDeps {
   gitRead: GitRunner
   /** status 引擎（并发纪律的 fresh status 双检半）。 */
   status: StatusEngine
-  /** 工作区解析（repoRoot 发现）。 */
-  workspace: WorkspaceResolverLike
+  /** 会话作用域解析（0.5.0 提交序列 6，计划 §3.6——触发事件 sessionId 直接
+   * resolveForWire；真实现 = ScopeResolver，测试可注入窄替身）。 */
+  scopes: AutomationScopeFace
   /** commit 引擎（守卫链 + `-F -` stdin + hook 分类 + 回读——消息/trailer 在此落地）。 */
   commit: CommitEngine
   /** refs 管理引擎（auto-branch 的 branchCreate 复用——预检/建/切/回读一体）。 */
@@ -104,31 +109,14 @@ export interface AutomationEngineDeps {
   onWrite?: (scope: GitRepoScope) => void
 }
 
-/** 工作区解析的最小结构面（真实现 = WorkspaceResolver；测试可注入窄替身）。 */
-export interface WorkspaceResolverLike {
-  resolve(): Promise<{ root: string; source: string }>
-  /** 会话目录解析（0.4.1 Phase 0——auto-commit 的 scope-mismatch 临时核对半；只认 live，失败抛 git/scope-unavailable）。 */
-  workspaceOfSession(sessionId: string): Promise<string>
-}
-
 /**
- * c2 过渡 scope 构造（0.5.0 提交序列 2 中间态；提交序列 6 automation scope 化时删除）：
- * 旧 WorkspaceResolver 解析结果包成 GitRepoScope 传给已 scope 化的引擎（status/commit/
- * refsAdmin/messageGen）——行为与 0.4.1 逐字等价。source 映射：'workspace-override'
- * 同名直传；'session'（最近顶层会话 cwd 记忆）四态词汇中最近似 'header-cwd'。
- * sessionId 填触发会话 id（引擎本序列不消费——分片/审计键在 c4/c6 接线）。
+ * 会话作用域解析的最小结构面（真实现 = ScopeResolver；测试可注入窄替身）：
+ * automation 走 UI 路径语义（不上溯——触发事件的 sessionId 即权威身份；§3.6 表
+ * 「直接用 scope（resolveForWire）」），失败抛域错误（git/scope-unavailable /
+ * git/session-workspace-unresolved——errorCodeOf 提取落 audit）。
  */
-async function legacyScope(
-  workspace: WorkspaceResolverLike,
-  sessionId: string,
-): Promise<GitRepoScope> {
-  const resolution = await workspace.resolve()
-  return {
-    sessionId,
-    workspaceRoot: resolution.root,
-    source: resolution.source === 'workspace-override' ? 'workspace-override' : 'header-cwd',
-    delegated: false,
-  }
+export interface AutomationScopeFace {
+  resolveForWire(sessionId: string): Promise<GitRepoScope>
 }
 
 /** AutomationEngine 的 Config 投影（index.ts 六键；缺席/非法回落默认——构造期定值）。 */
@@ -222,7 +210,7 @@ export class AutomationEngine {
     if (event.type === 'turn/end') {
       if (this.autoCommitMode !== 'turn-end') return
       if (reasonKindOf(event.data) !== 'completed') return
-      this.schedule('auto-commit', () => this.runAutoCommit(session, sessionId, turnOf(event.data)))
+      this.schedule('auto-commit', sessionId, () => this.runAutoCommit(session, sessionId, turnOf(event.data)))
       return
     }
     if (event.type === 'turn/start') {
@@ -231,7 +219,7 @@ export class AutomationEngine {
       this.seen.set(sessionId, true)
       this.trimSeen()
       // 单飞跳过 = 瞬时性（本回合未试）——撤销判重，下回合 turn/start 重试。
-      const started = this.schedule('auto-branch', () => this.runAutoBranch(session, sessionId))
+      const started = this.schedule('auto-branch', sessionId, () => this.runAutoBranch(session, sessionId))
       if (!started) this.seen.delete(sessionId)
     }
   }
@@ -240,8 +228,10 @@ export class AutomationEngine {
    * 单飞调度（fire-and-forget——事件总线回调不被自动化阻塞）：busy ⇒ 跳过 + 登记
    * （返回 false 供调用方撤销判重）；启动 ⇒ busy 置位、run 全收敛（内部已逐路径
    * 登记，此处 catch 是意外异常的双保险——automation 永不向事件总线抛错）。
+   * 0.5.0 提交序列 6：意外出口的 audit 条目同样带触发会话 id（A9 追溯面覆盖所有
+   * 双出口分支）。
    */
-  private schedule(action: AutomationActionKind, run: () => Promise<void>): boolean {
+  private schedule(action: AutomationActionKind, sessionId: string, run: () => Promise<void>): boolean {
     if (this.busy) {
       this.record(action, false, 'skipped: another automation action is in flight')
       return false
@@ -251,7 +241,7 @@ export class AutomationEngine {
       const detail = oneLine(sanitizeStderr(cause instanceof Error ? cause.message : String(cause))).slice(0, 200)
       this.logger?.warn(`git automation: ${action} failed unexpectedly: ${detail}`)
       this.record(action, false, `unexpected failure: ${detail}`)
-      this.deps.audit.record(action, false, 'git/git-error', 0, {})
+      this.deps.audit.record(action, false, 'git/git-error', 0, {}, sessionId)
     }).finally(() => { this.busy = false })
     this.lastRun = running
     return true
@@ -281,43 +271,28 @@ export class AutomationEngine {
       return
     }
     const { deps } = this
-    // workspace 已解析（Config override 或最近顶层会话 cwd）——未解析 ⇒ 跳过 + 登记。
-    let resolvedRoot: string
+    // 0.5.0 提交序列 6（计划 §3.6，0.4.1 临时比对删除）：触发事件 sessionId 直接
+    // resolveForWire——会话自己的目录（workingDirectory/header.cwd/归档投影）就是
+    // 权威答案，不再与任何全局解析比对（多会话下「最近 turn/start 记忆」的歧义源
+    // 已随 WorkspaceResolver 退役）。解析失败（会话已 disposed/无目录/目录消失/
+    // override 失效）⇒ fail-closed 跳过 + audit（detail 'scope-unavailable'，code =
+    // errorCodeOf）——自动化永不写不确定的仓库。
+    let scope: GitRepoScope
     try {
-      const resolution = await deps.workspace.resolve()
-      resolvedRoot = resolution.root
+      scope = await deps.scopes.resolveForWire(sessionId)
     } catch (cause) {
-      this.record('auto-commit', false, 'skipped: session workspace unresolved')
-      deps.audit.record('auto-commit', false, errorCodeOf(cause), Date.now() - startedAt, {})
-      return
-    }
-    // 0.4.1 Phase 0 临时核对（计划 v3 §4 条目 5——**0.5.0 随 ScopeResolver 删除**，
-    // §3.6「不再与全局解析比对」）：全局解析目录必须与触发会话目录一致——不一致即
-    // 「写可能落到别家仓库」（例如另一个会话恰是最近 turn/start、抢走了回退源），
-    // fail-closed 跳过 + audit（detail 'scope-mismatch'，code git/scope-required）。
-    // 解析失败（会话已 disposed/目录消失）同样跳过——自动化永不写不确定的仓库。
-    try {
-      const sessionWorkspace = await deps.workspace.workspaceOfSession(sessionId)
-      if (sessionWorkspace !== resolvedRoot) {
-        this.record('auto-commit', false, 'skipped: scope-mismatch (session workspace differs from the resolved workspace)')
-        deps.audit.record('auto-commit', false, 'git/scope-required', Date.now() - startedAt, {})
-        return
-      }
-    } catch (cause) {
-      this.record('auto-commit', false, 'skipped: session workspace unavailable for scope check')
-      deps.audit.record('auto-commit', false, errorCodeOf(cause), Date.now() - startedAt, {})
+      this.record('auto-commit', false, 'skipped: scope-unavailable')
+      deps.audit.record('auto-commit', false, errorCodeOf(cause), Date.now() - startedAt, {}, sessionId)
       return
     }
     // 并发纪律双检（§7.3）：fresh status（绕 TTL 缓存与在飞去重——写守卫的最新世界）
     // + detectOperation（批次一共享中间态探测）。status 三态非 ready / 中间态在场 ⇒ 跳过。
-    // 0.5.0 提交序列 2：引擎 scope 化——以本会话 id + 解析目录包过渡 scope（c6 删除）。
-    const scope = await legacyScope(deps.workspace, sessionId)
     const state = await deps.status.current(scope, undefined, { fresh: true })
     if (state.availability !== 'ready') {
       const code = errorCodeOf(state.error)
       this.logger?.debug(`git automation: auto-commit skipped (status ${state.availability}: ${code})`)
       this.record('auto-commit', false, `skipped: status ${state.availability}`)
-      deps.audit.record('auto-commit', false, code, Date.now() - startedAt, {})
+      deps.audit.record('auto-commit', false, code, Date.now() - startedAt, {}, sessionId)
       return
     }
     const snapshot = state.snapshot
@@ -337,7 +312,7 @@ export class AutomationEngine {
     if (snapshot.conflicted.length > 0) {
       this.logger?.debug(`git automation: auto-commit skipped (${snapshot.conflicted.length} unmerged path(s) — bare conflict; resolve via the conflict panel)`)
       this.record('auto-commit', false, `skipped: ${snapshot.conflicted.length} unmerged path(s) (bare conflict — resolve first)`)
-      deps.audit.record('auto-commit', false, 'git/merge-conflict', Date.now() - startedAt, {})
+      deps.audit.record('auto-commit', false, 'git/merge-conflict', Date.now() - startedAt, {}, sessionId)
       return
     }
     let operation: string | null = null
@@ -345,12 +320,12 @@ export class AutomationEngine {
       operation = await detectOperation(snapshot.repoRoot, deps.gitRead)
     } catch (cause) {
       this.record('auto-commit', false, 'skipped: operation probe failed')
-      deps.audit.record('auto-commit', false, errorCodeOf(cause), Date.now() - startedAt, {})
+      deps.audit.record('auto-commit', false, errorCodeOf(cause), Date.now() - startedAt, {}, sessionId)
       return
     }
     if (operation !== null) {
       this.record('auto-commit', false, `skipped: ${operation} operation in progress`)
-      deps.audit.record('auto-commit', false, 'git/operation-in-progress', Date.now() - startedAt, {})
+      deps.audit.record('auto-commit', false, 'git/operation-in-progress', Date.now() - startedAt, {}, sessionId)
       return
     }
     // —— 动手段（§1-SOP(b) 写后失效纪律）：add -A 起触碰 index/worktree，无论退出
@@ -377,7 +352,7 @@ export class AutomationEngine {
         })
       } catch (cause) {
         this.record('auto-commit', false, 'skipped: guard scan failed')
-        deps.audit.record('auto-commit', false, errorCodeOf(cause), Date.now() - startedAt, {})
+        deps.audit.record('auto-commit', false, errorCodeOf(cause), Date.now() - startedAt, {}, sessionId)
         return
       }
       const secrets = hardBlockViolations(violations)
@@ -392,7 +367,7 @@ export class AutomationEngine {
         assertGitOk(reset, 'auto-commit(git reset)')
         this.logger?.warn(`git automation: auto-commit blocked by secret guard (${String(secrets.length)} violation(s)); staged reset, worktree changes kept`)
         this.record('auto-commit', false, `secret block: ${String(secrets.length)} violation(s); staged reset, worktree changes kept`)
-        deps.audit.record('auto-commit', false, 'git/commit-blocked', Date.now() - startedAt, {})
+        deps.audit.record('auto-commit', false, 'git/commit-blocked', Date.now() - startedAt, {}, sessionId)
         return
       }
       // 消息：autoCommitMessage='ai' ⇒ message-gen 路由（staged 已就绪；未解析/失败 ⇒
@@ -422,7 +397,7 @@ export class AutomationEngine {
           turn: turn ?? '-',
           branch: result.branch ?? '(detached)',
           oid: result.shortOid,
-        })
+        }, sessionId)
       } catch (cause) {
         const code = errorCodeOf(cause)
         // identity-missing ⇒ 跳过 + audit；hook 失败 ⇒ 放弃（不重试不改写）；纵深
@@ -438,11 +413,12 @@ export class AutomationEngine {
         } else {
           this.record('auto-commit', false, `failed: ${code}`)
         }
-        deps.audit.record('auto-commit', false, code, Date.now() - startedAt, {})
+        deps.audit.record('auto-commit', false, code, Date.now() - startedAt, {}, sessionId)
       }
     } finally {
       // 0.5.0 提交序列 3（计划 §3.4 写后按键失效）：携带本会话 scope 回流——本仓写
-      // 只失效本仓 status 缓存条目（c6 automation scope 化时随 scope 来源一并收敛）。
+      // 只失效本仓 status 缓存条目（scope = 触发事件 sessionId 的 resolveForWire 产物，
+      // c6 起无过渡包装）。
       if (touched) this.deps.onWrite?.(scope)
     }
   }
@@ -463,17 +439,25 @@ export class AutomationEngine {
       this.logger?.debug(`git automation: auto-branch skipped for ineligible session ${sessionId.slice(0, 8)}`)
       return
     }
-    // 0.5.0 提交序列 2：引擎 scope 化——fresh 双检的目录解析从 StatusEngine 内部
-    // 上移到本方法（同一 WorkspaceResolver.resolve()，行为等价；解析失败在旧实现
-    // 里同样以 status 不可达收敛为跳过——现经由 legacyScope 抛错 → schedule 的
-    // unexpected catch 兜底登记，路径差异在 c6 automation scope 化时一并收敛）。
-    const scope = await legacyScope(deps.workspace, sessionId)
+    // 0.5.0 提交序列 6（计划 §3.6）：触发事件 sessionId 直接 resolveForWire——
+    // fresh 双检的目录来源 = 会话自己的作用域（0.4.1 的「最近会话 cwd 记忆」回退
+    // 已随 WorkspaceResolver 退役）。解析失败（会话已 disposed/无目录）= 瞬时性
+    // 失败 ⇒ 跳过 + audit（detail 'scope-unavailable'）+ 撤销判重（下回合重试）。
+    let scope: GitRepoScope
+    try {
+      scope = await deps.scopes.resolveForWire(sessionId)
+    } catch (cause) {
+      this.record('auto-branch', false, 'skipped: scope-unavailable')
+      deps.audit.record('auto-branch', false, errorCodeOf(cause), Date.now() - startedAt, {}, sessionId)
+      this.seen.delete(sessionId)
+      return
+    }
     const state = await deps.status.current(scope, undefined, { fresh: true })
     if (state.availability !== 'ready') {
       const code = errorCodeOf(state.error)
       this.logger?.debug(`git automation: auto-branch skipped (status ${state.availability}: ${code})`)
       this.record('auto-branch', false, `skipped: status ${state.availability}`)
-      deps.audit.record('auto-branch', false, code, Date.now() - startedAt, {})
+      deps.audit.record('auto-branch', false, code, Date.now() - startedAt, {}, sessionId)
       this.seen.delete(sessionId) // 瞬时——重试
       return
     }
@@ -498,13 +482,13 @@ export class AutomationEngine {
       operation = await detectOperation(snapshot.repoRoot, deps.gitRead)
     } catch (cause) {
       this.record('auto-branch', false, 'skipped: operation probe failed')
-      deps.audit.record('auto-branch', false, errorCodeOf(cause), Date.now() - startedAt, {})
+      deps.audit.record('auto-branch', false, errorCodeOf(cause), Date.now() - startedAt, {}, sessionId)
       this.seen.delete(sessionId)
       return
     }
     if (operation !== null) {
       this.record('auto-branch', false, `skipped: ${operation} operation in progress`)
-      deps.audit.record('auto-branch', false, 'git/operation-in-progress', Date.now() - startedAt, {})
+      deps.audit.record('auto-branch', false, 'git/operation-in-progress', Date.now() - startedAt, {}, sessionId)
       this.seen.delete(sessionId)
       return
     }
@@ -521,13 +505,13 @@ export class AutomationEngine {
         deps.audit.record('auto-branch', true, null, Date.now() - startedAt, {
           name: created.name,
           from: branch,
-        })
+        }, sessionId)
         return
       } catch (cause) {
         if (errorCodeOf(cause) !== 'git/branch-exists') {
           const code = errorCodeOf(cause)
           this.record('auto-branch', false, `failed: ${code}`)
-          deps.audit.record('auto-branch', false, code, Date.now() - startedAt, {})
+          deps.audit.record('auto-branch', false, code, Date.now() - startedAt, {}, sessionId)
           this.seen.delete(sessionId) // 命令失败 = 瞬时——重试
           return
         }
@@ -538,7 +522,7 @@ export class AutomationEngine {
       }
     }
     this.record('auto-branch', false, `failed: no free ${this.autoBranchPrefix}<id> name within ${String(AUTO_BRANCH_SUFFIX_MAX)} suffixes`)
-    deps.audit.record('auto-branch', false, 'git/branch-exists', Date.now() - startedAt, {})
+    deps.audit.record('auto-branch', false, 'git/branch-exists', Date.now() - startedAt, {}, sessionId)
     this.seen.delete(sessionId)
   }
 
