@@ -13,7 +13,7 @@
  *     **GitConfirmDialog danger 勾选闸**——plan §3.7）。
  *
  * 数据面：组件不做 RPC——消费 `GitChangesOpsFace` 的冲突五方法（changes-ops-face.ts
- * V3 批次一扩面；apply 顶层单例闭包）。清单来自 conflictList 的 **fresh 扫描**（不走
+ * V3 批次一扩面；会话池条目闭包，每会话一实例）。清单来自 conflictList 的 **fresh 扫描**（不走
  * status 的 1.5s 缓存——解决动作基于此刻的世界，plan §3.2），每次动作成功后重读 +
  * 通知父层 refresh（R5 manual → 新 status 帧 → 冲突条计数随动）。
  *
@@ -48,7 +48,7 @@ export interface GitConflictPanelProps {
   /** 词典 t（拉起方 bind 后传入——本组件不直接注册 locale）。 */
   t: TranslateNS<typeof NS>
   /** 变更动作面（conflictList/conflictResolve/conflictMarkResolved/operationContinue/
-   *  abortOperation 消费半；apply 顶层单例闭包）。 */
+   *  abortOperation 消费半；会话池条目闭包，每会话一实例）。 */
   ops: GitChangesOpsFace
   /** 关面板（关闭按钮——冲突条再点同效）。 */
   onClose(): void

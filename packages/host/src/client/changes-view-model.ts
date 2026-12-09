@@ -8,6 +8,7 @@
  */
 
 import type { DiffScope, FileChange, GitStatusSnapshot, RepoDiagnostics } from 'dsh-gitkit/types'
+import { isUnavailableCode } from './error-map.js'
 import type { GitLocaleKey } from './locales.js'
 import type { GitStatusSourceState } from './store/git-status-source.js'
 
@@ -64,11 +65,7 @@ export interface ChangesViewModel {
   rowByPath: Map<string, ChangeRow>
 }
 
-/** 不可用类域码（与 header 视图模型同口径）。 */
-const UNAVAILABLE_CODES = new Set(['git/no-repository', 'git/session-workspace-unresolved'])
-
-/**
- * 状态字母徽标：冲突 '!'；其余按 ChangeKind（A/D/R/C/U/M）。
+/** 状态字母徽标：冲突 '!'；其余按 ChangeKind（A/D/R/C/U/M）。
  * untracked 行在 untracked 组必然出现（kind='untracked'）。
  */
 export function statusGlyphOf(change: FileChange): StatusGlyph {
@@ -126,7 +123,9 @@ function assemble(snapshot: GitStatusSnapshot): ChangeGroupModel[] {
 export function changesViewModel(state: GitStatusSourceState): ChangesViewModel {
   const snapshot = state.status
   if (snapshot === null) {
-    const unavailable = state.statusError !== null && UNAVAILABLE_CODES.has(state.statusError.code)
+    // 不可用类域码（权威表 error-map.UNAVAILABLE_CODES——与 header 视图模型 / 状态源投影
+    // 同口径；0.5.0 起 scope-unavailable 同列）⇒ 友好空态而非「检查中」。
+    const unavailable = state.statusError !== null && isUnavailableCode(state.statusError.code)
     return {
       available: !unavailable,
       checking: !unavailable,

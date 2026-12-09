@@ -3,6 +3,11 @@
  * stores 行的「假 GitRpcClient」纪律）：diff 缓存 rev:path:scope、revision 变化整体
  * 失效、in-flight 去重、error 重试、写操作成功→refresh 失效与失败→mutationError、
  * connection/reset 代际丢弃；tab store 的 draft 动作面。
+ *
+ * **0.5.0 会话池化**（提交序列 7；计划 v3 §7.2「会话池隔离」）：状态源按会话实例化
+ * （`createGitStatusSource(rpc, sessionId)`——followStatus(sessionId) 开流）；文件末
+ * 经真实会话池验证两会话变更面互不串（scope 首参逐位透传 / 缓存各自失效 / refresh
+ * 上行按会话分片）。
  */
 
 import { describe, expect, it } from 'vitest'
@@ -10,12 +15,13 @@ import type {
   DiffResult, DiffScope, DiscardOptions, DiscardResult, GitFollowCommand, GitStatusFrame, StageResult, UnstageResult,
 } from 'dsh-gitkit/types'
 import type { DiffFile, GitStatusSnapshot } from 'dsh-gitkit/types'
+import { createSessionPool } from '../../src/client/session-pool.ts'
 import { createChangesTabStore } from '../../src/client/store/changes-tab-store.ts'
 import { createGitChangesStore, diffCacheKey } from '../../src/client/store/git-changes-store.ts'
 import type { GitChangesRpcFace } from '../../src/client/store/git-changes-store.ts'
 import { createGitStatusSource } from '../../src/client/store/git-status-source.ts'
 import type { GitRpcFace, GitStreamHandle, RemoteResult } from '../../src/client/remote/mount.ts'
-import { FakeStream, mkSnapshot, statusFrame } from './support.ts'
+import { FakePoolRpc, FakeStream, mkSnapshot, statusFrame } from './support.ts'
 
 /**
  * 可编程假 RPC（结构化切片——graph-store.spec FakeGraphRpc 同款形态）：只实现变更
@@ -36,6 +42,8 @@ class FakeRpc implements GitChangesRpcFace, Pick<GitRpcFace, 'followStatus' | 's
   diffGates: Map<string, Array<() => void>> = new Map()
   /** 写操作下一次调用的响应（或抛错）。 */
   mutationPlan: RemoteResult<StageResult> | RemoteResult<UnstageResult> | RemoteResult<DiscardResult> | Error | null = null
+  /** 写操作的下一次调用挂起门（出现即挂起；唤醒数组供用例放行——「写 RPC 在途 + 条目终结」竞态用例）。 */
+  mutationGate: Array<() => void> | null = null
 
   async followStatus(): Promise<GitStreamHandle<GitStatusFrame, GitFollowCommand>> {
     const stream = new FakeStream()
@@ -81,7 +89,11 @@ class FakeRpc implements GitChangesRpcFace, Pick<GitRpcFace, 'followStatus' | 's
     return this.takeMutation()
   }
 
-  private takeMutation<T>(): RemoteResult<T> {
+  private async takeMutation<T>(): Promise<RemoteResult<T>> {
+    const gate = this.mutationGate
+    if (gate !== null) {
+      await new Promise<void>((resolve) => { gate.push(resolve) })
+    }
     const plan = this.mutationPlan
     if (plan instanceof Error) throw plan
     if (plan === null) return { ok: true, value: { staged: 1 } as T }
@@ -109,7 +121,7 @@ async function settled(): Promise<void> {
 /** 装配：真实状态源（推帧驱动 revision）+ 假 RPC。 */
 function setup() {
   const rpc = new FakeRpc()
-  const status = createGitStatusSource(rpc as unknown as GitRpcFace)
+  const status = createGitStatusSource(rpc as unknown as GitRpcFace, 's1')
   const store = createGitChangesStore(rpc, status)
   return { rpc, status, store }
 }
@@ -285,6 +297,31 @@ describe('createGitChangesStore — 写操作（ask §⑥ 的 store 半）', () 
     harness.store.dispose()
     harness.status.dispose()
   })
+
+  it('评审修复（R4 僵尸流）：写 RPC 在途时状态源被终结（会话切换 / 最后持有者卸载）⇒ 写回调落地后的 refresh 不重开流', async () => {
+    const harness = setup()
+    await openWithFrame(harness, { clean: false, unstaged: [change('a.ts')] })
+    expect(harness.rpc.streams).toHaveLength(1)
+    // 写 RPC 挂起在途；此时会话池 release 归零——条目按 source → changes 的序 dispose。
+    const gate: Array<() => void> = []
+    harness.rpc.mutationGate = gate
+    const pending = harness.store.stage(['a.ts'])
+    await settled()
+    expect(gate).toHaveLength(1)
+    expect(harness.rpc.stageCalls).toEqual([['a.ts']])
+    harness.status.dispose()
+    harness.store.dispose()
+    expect(harness.rpc.streams[0]?.disposed).toBe(1)
+    for (const wake of gate) wake()
+    const result = await pending
+    await settled()
+    // mutate() 在 `await call()` 之后调 status.refresh()：旧实现里已 dispose 的状态源
+    // 会无条件重开一条 followStatus 流，且该流不再被会话池持有（resetAll / disposeAll
+    // 都够不到）。终结位让这次 refresh 成为 no-op——全程只有最初那一条流。
+    expect(result.ok).toBe(true)
+    expect(harness.rpc.streams).toHaveLength(1)
+    expect(harness.rpc.streams[0]?.disposed).toBe(1)
+  })
 })
 
 describe('createGitChangesStore — reset/dispose（connection/reset 语义）', () => {
@@ -314,6 +351,89 @@ describe('createGitChangesStore — reset/dispose（connection/reset 语义）',
     // dispose 后缓存保持（退订了状态源；终态由 ctx.effect 清理）。
     expect(Object.keys(harness.store.store.getSnapshot().diffs)).toHaveLength(1)
     harness.status.dispose()
+  })
+})
+
+// ── 0.5.0 会话池化（提交序列 7；计划 v3 §7.2「会话池隔离」）────────────────────────
+// store 的窄 rpc 面（GitChangesRpcFace：diff/stage/unstage/discard）本身保持会话无关；
+// 会话绑定落在池闭包（session-pool.ts：`rpc.stage(sessionId, …)`）——这里经真实池验证。
+
+describe('0.5.0 — 会话池隔离（两会话各自的变更面互不串）', () => {
+  function setupPool() {
+    const rpc = new FakePoolRpc()
+    rpc.on('diff', (sessionId: string, scope: DiffScope, path: string | null) => ({
+      ok: true,
+      value: { scope, path, files: [mkFile(path ?? 'a.ts', { patch: `patch-of-${sessionId}` })], totalTruncated: false, generatedAt: 'x' },
+    }))
+    const pool = createSessionPool(rpc as unknown as GitRpcFace, { onOpenFailed: () => {} })
+    const a = pool.acquire('sess-A')
+    const b = pool.acquire('sess-B')
+    return { rpc, pool, a, b }
+  }
+
+  /** 两会话各推一帧（同名文件 a.ts——两个仓的同名路径）。 */
+  async function openBoth(rpc: FakePoolRpc): Promise<void> {
+    await settled()
+    rpc.streamOf('sess-A').push(statusFrame(mkSnapshot({ repoRoot: 'D:/repo-A', clean: false, unstaged: [change('a.ts')] })))
+    rpc.streamOf('sess-B').push(statusFrame(mkSnapshot({ repoRoot: 'D:/repo-B', clean: false, unstaged: [change('a.ts')] })))
+    await settled()
+  }
+
+  it('diff 带 sessionId 首参；同名文件两会话各自缓存，A 的 revision 推进只清 A 的缓存', async () => {
+    const { rpc, pool, a, b } = setupPool()
+    await openBoth(rpc)
+    await a.changes.loadDiff('worktree', 'a.ts')
+    await b.changes.loadDiff('worktree', 'a.ts')
+    expect(rpc.callsOf('diff')).toEqual([['sess-A', 'worktree', 'a.ts'], ['sess-B', 'worktree', 'a.ts']])
+    // revision 都从 1 起算——缓存键同（1:a.ts:worktree）而 store 不同：内容各归其会话。
+    const key = diffCacheKey(1, 'a.ts', 'worktree')
+    expect(a.changes.store.getSnapshot().diffs[key]?.file?.patch).toBe('patch-of-sess-A')
+    expect(b.changes.store.getSnapshot().diffs[key]?.file?.patch).toBe('patch-of-sess-B')
+    // A 的新帧（内容签名变化 → A 的 revision 递增）只清 A 的缓存。
+    rpc.streamOf('sess-A').push(statusFrame(mkSnapshot({ repoRoot: 'D:/repo-A', clean: false, unstaged: [change('a.ts'), change('b.ts')] })))
+    await settled()
+    expect(a.changes.store.getSnapshot().diffs).toEqual({})
+    expect(b.changes.store.getSnapshot().diffs[key]?.file?.patch).toBe('patch-of-sess-B')
+    pool.disposeAll()
+  })
+
+  it('写操作（stage/unstage/discard）带 sessionId 首参；refresh 上行只打到本会话的流', async () => {
+    const rpc = new FakePoolRpc()
+    rpc.on('stage', () => ({ ok: true, value: { staged: 1 } }))
+    rpc.on('unstage', () => ({ ok: true, value: { unstaged: 1 } }))
+    rpc.on('discard', () => ({ ok: true, value: { discarded: 1 } }))
+    const pool = createSessionPool(rpc as unknown as GitRpcFace, { onOpenFailed: () => {} })
+    const a = pool.acquire('sess-A')
+    const b = pool.acquire('sess-B')
+    await openBoth(rpc)
+    expect((await a.changes.stage(['a.ts'])).ok).toBe(true)
+    expect((await b.changes.unstage(['b.ts'])).ok).toBe(true)
+    expect((await a.changes.discard(['c.ts'])).ok).toBe(true)
+    expect(rpc.callsOf('stage')).toEqual([['sess-A', ['a.ts']]])
+    expect(rpc.callsOf('unstage')).toEqual([['sess-B', ['b.ts']]])
+    expect(rpc.callsOf('discard')).toEqual([
+      ['sess-A', { paths: ['c.ts'], acknowledged: true, baseRevision: 'a'.repeat(40) }],
+    ])
+    // 状态源的上行按会话分片：A 的流 2 次（stage + discard），B 的流 1 次（unstage）。
+    expect(rpc.streamOf('sess-A').sent).toEqual([{ type: 'refresh' }, { type: 'refresh' }])
+    expect(rpc.streamOf('sess-B').sent).toEqual([{ type: 'refresh' }])
+    pool.disposeAll()
+  })
+
+  it('一会话 release 归零 dispose 后另一会话照常：B 的 diff 与写操作不受影响', async () => {
+    const { rpc, pool, a, b } = setupPool()
+    await openBoth(rpc)
+    await a.changes.loadDiff('worktree', 'a.ts')
+    await b.changes.loadDiff('worktree', 'a.ts')
+    pool.release(a)
+    rpc.streamOf('sess-B').push(statusFrame(mkSnapshot({ repoRoot: 'D:/repo-B', clean: false, unstaged: [change('a.ts'), change('b.ts')] })))
+    await settled()
+    // A 的流已被 dispose 关闭；B 的缓存随自己的 revision 清空后可重新加载。
+    expect(rpc.streamOf('sess-A').disposed).toBe(1)
+    expect(b.changes.store.getSnapshot().diffs).toEqual({})
+    await b.changes.loadDiff('worktree', 'b.ts')
+    expect(b.changes.store.getSnapshot().diffs[diffCacheKey(2, 'b.ts', 'worktree')]?.state).toBe('ready')
+    pool.disposeAll()
   })
 })
 

@@ -2,6 +2,10 @@
  * locale 词典测试（spec §6 stores.spec 的「zh/en 键集一致（§4）」切片 + M14 判据的
  * 测试面镜像；仓库脚本 check:locale 持同一判据并加 JSX 无裸字符串 grep）。
  * 键集权威 = zh 词典（map §3.5）。
+ *
+ * **0.5.0 会话级改造**（提交序列 7；计划 v3 §3.7 locale 行）：scope 两域码的文案、
+ * lookup 面四码的统一刷新提示（`refresh.hint`）、仓库绑定提示（`repo.bound`）到齐；
+ * `error.session-workspace-unresolved` 改为 override 失效提示。
  */
 
 import { describe, expect, it } from 'vitest'
@@ -145,6 +149,31 @@ describe('locale 词典（NS=git；zh 权威）', () => {
     ]) {
       expect(keys.has(key), `缺 ${key}`).toBe(true)
     }
+  })
+
+  it('0.5.0 会话级改造词条到齐（计划 v3 §3.7 错误映射 / locale 行；zh/en 双语）', () => {
+    const keys = new Set(Object.keys(gitZh))
+    // 两个 scope 域码的 error.* 行（error.<code 去 'git/' 前缀> 命名规则——0.4.1 Phase 0 落地）。
+    for (const key of ['error.scope-required', 'error.scope-unavailable']) {
+      expect(keys.has(key), `缺 ${key}`).toBe(true)
+    }
+    // scope-unavailable 的 retry 动作词条（GitErrorNotice 的 ACTION_KEYS：retry → common.retry）。
+    expect(keys.has('common.retry'), '缺 common.retry').toBe(true)
+    // lookup 面四码的统一「刷新页面」提示（字面键名，不在 error.* 组）。
+    expect(keys.has('refresh.hint'), '缺 refresh.hint').toBe(true)
+    // 仓库绑定提示（header tooltip：repoRoot + 会话短码）与 workspaceOverride 钉死态。
+    for (const key of ['repo.bound', 'repo.fixed']) {
+      expect(keys.has(key), `缺 ${key}`).toBe(true)
+    }
+    // 新键的插位语义：repo.bound 双插位（{repoRoot}/{session}）；scope-unavailable 带 {sessionId}；
+    // scope-required 带 {reason}；refresh.hint 无插位（纯说明）。
+    const zhDict = gitZh as Record<string, string>
+    expect(placeholders(zhDict['repo.bound'] ?? '')).toEqual(new Set(['repoRoot', 'session']))
+    expect(placeholders(zhDict['error.scope-unavailable'] ?? '')).toEqual(new Set(['sessionId']))
+    expect(placeholders(zhDict['error.scope-required'] ?? '')).toEqual(new Set(['reason']))
+    expect(placeholders(zhDict['refresh.hint'] ?? '').size).toBe(0)
+    // session-workspace-unresolved 的文案在 0.5.0 归入 override 失效提示（词典键不变）。
+    expect(zhDict['error.session-workspace-unresolved']).toContain('workspaceOverride')
   })
 
   it('V2 批次一清理：死键不复存在（P3-4/5 双删 + sync 占位键随转真移除）', () => {

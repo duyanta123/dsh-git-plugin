@@ -1,10 +1,12 @@
 /**
  * dsh-gitkit — 变更面板动作业务面（V2 批次三建立；plan §5.6 的 client 消费半；
- * 批次四扩面）。
+ * 批次四扩面；0.5.0 会话化）。
  *
  * 组件只吃这个面（范式：admin-face.ts/commit-dialog-face.ts 同构——组件不做 RPC，
- * map §3.4）。`createChangesOpsFace` 在 apply 顶层用 root rpc 铸一次，由变更 tab 的
- * inject 工厂消费（同一闭包，无第二份状态）。
+ * map §3.4）。`createChangesOpsFace` **每会话铸一实例**（0.5.0 提交序列 7，计划
+ * v3 §3.7：动作面闭包持 sessionId——scope 方法的 wire 首参 `gitRepoScopeId` 由本
+ * 闭包供给），由 session-pool 的 acquire 在池条目创建时铸造，由变更 tab / 图 tab
+ * / header 三个消费方共享同一会话条目（同一闭包，无第二份状态）。
  *
  * - `stagePatch`：hunk/行级勾选的补丁应用（[10]；D7=B direction 两态——worktree 选中
  *   = 'stage'、staged 选中 = 'unstage' 反向还原）；
@@ -72,26 +74,26 @@ export interface GitChangesOpsFace {
   checkpointRestore(options: CheckpointRestoreOptions): Promise<RemoteResult<CheckpointRestoreResult>>
 }
 
-/** 铸变更面板动作业务面（工厂——模块级句柄禁止，map §3.4）。 */
-export function createChangesOpsFace(rpc: GitRpcFace): GitChangesOpsFace {
+/** 铸变更面板动作业务面（工厂——模块级句柄禁止，map §3.4；sessionId 闭包 = wire 判别半）。 */
+export function createChangesOpsFace(rpc: GitRpcFace, sessionId: string): GitChangesOpsFace {
   return {
-    stagePatch: (options) => rpc.stagePatch(options),
-    stashList: () => rpc.stashList(),
-    stashPush: (options) => rpc.stashPush(options),
-    stashPop: (options) => rpc.stashPop(options),
-    stashDrop: (options) => rpc.stashDrop(options),
-    repoDiagnostics: () => rpc.repoDiagnostics(),
+    stagePatch: (options) => rpc.stagePatch(sessionId, options),
+    stashList: () => rpc.stashList(sessionId),
+    stashPush: (options) => rpc.stashPush(sessionId, options),
+    stashPop: (options) => rpc.stashPop(sessionId, options),
+    stashDrop: (options) => rpc.stashDrop(sessionId, options),
+    repoDiagnostics: () => rpc.repoDiagnostics(sessionId),
     // V2 批次四（plan §6.6）：init 空态引导动作 + 子模块详情数据——直通 rpc。
-    initRepository: () => rpc.initRepository(),
-    submoduleStatus: () => rpc.submoduleStatus(),
+    initRepository: () => rpc.initRepository(sessionId),
+    submoduleStatus: () => rpc.submoduleStatus(sessionId),
     // V3 批次一（[13]；plan §3.7）：冲突面板动作半——五方法直通 rpc（abort 的
     // acknowledged 语义无独立 wire 旗标——abortOperation 幂等安全，danger 闸在组件）。
-    conflictList: () => rpc.conflictList(),
-    conflictResolve: (options) => rpc.conflictResolve(options),
-    conflictMarkResolved: (options) => rpc.conflictMarkResolved(options),
-    operationContinue: () => rpc.operationContinue(),
-    abortOperation: () => rpc.abortOperation(),
+    conflictList: () => rpc.conflictList(sessionId),
+    conflictResolve: (options) => rpc.conflictResolve(sessionId, options),
+    conflictMarkResolved: (options) => rpc.conflictMarkResolved(sessionId, options),
+    operationContinue: () => rpc.operationContinue(sessionId),
+    abortOperation: () => rpc.abortOperation(sessionId),
     // V3 批次四（[39]；plan §6.6）：恢复此回合——写直通（闸与基线在调用方状态机）。
-    checkpointRestore: (options) => rpc.checkpointRestore(options),
+    checkpointRestore: (options) => rpc.checkpointRestore(sessionId, options),
   }
 }

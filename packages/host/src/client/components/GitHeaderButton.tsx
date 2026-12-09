@@ -57,19 +57,30 @@
  * 不入键盘走查），不引原语 children 自绘行（原语 children 契约 = role=menuitem
  * 按钮行）。拉取失败整组缺席（观测行不进错误卡语义）；a11y 同 P3-9 锚标准——
  * 稳定行 id 'dsh-git-menu-automation' / 'dsh-git-menu-automation-latest' 供组合断言。
+ *
+ *
+ * **0.5.0 会话池（提交序列 7；计划 v3 §3.7）**：inject 面不再带 store / 动作面实例
+ * （inject 结果按 (entry × 会话绑定) 缓存——见 session-pool.ts 头注），只带会话坐标 +
+ * 会话池访问器 + 导航闭包。本组件在 useEffect 里向池 acquire/release（依赖
+ * sessionId）；条目落地前（首帧且池中无同会话条目）由 {@link GitHeaderButtonShell}
+ * 渲染「检查中」态空壳。业务面（commitDialog / admin / ops / pr / 状态源）全部取自
+ * 会话条目——动作面的 wire 首参 `gitRepoScopeId` 由池在铸造时绑定本会话，header 的
+ * 一切读写都落在本会话的仓库（G5 多窗口不串仓的 client 半）。「打开提交图」「与当前
+ * 分支比较」都是会话域地址（session-faces.ts）。
  */
 
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry, MenuItem } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { SnapshotSelectorHook, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AgentToolsStatusResult, AutomationStatusResult, RefInfo } from 'dsh-gitkit/types'
-import type { GitAdminFace } from '../admin-face.js'
 import { pushRoute } from '../admin-face.js'
 import { agentToolsStatusLine, automationStatusLines } from '../admin-view-model.js'
-import type { GitChangesOpsFace } from '../changes-ops-face.js'
-import type { GitPrFace } from '../pr-face.js'
 import { prLinkView } from '../pr-view-model.js'
+import type { GitHeaderInjected } from '../session-faces.js'
+import type { SessionStores } from '../session-pool.js'
+import { useSessionState, useSessionStores } from '../session-pool.js'
 import { repoBindingView } from '../ui-model.js'
 import type { HeaderMenuId, HeaderSubmenuEntry } from '../ui-model.js'
 import {
@@ -77,12 +88,10 @@ import {
   branchSubmenuEntries, headerMenuItems, headerViewModel,
 } from '../ui-model.js'
 import type { GitErrorLike } from '../remote/mount.js'
-import type { GitStatusSourceState } from '../store/git-status-source.js'
 import { useAsyncAction } from '../hooks/useAsyncAction.js'
 import { useMenuFetch } from '../hooks/useMenuFetch.js'
 import { GitBranchCreateDialog } from './GitBranchCreateDialog.js'
 import { GitCommitDialog } from './GitCommitDialog.js'
-import type { GitCommitDialogFace } from '../commit-dialog-face.js'
 import { GitConfirmDialog } from './GitConfirmDialog.js'
 import { GitErrorNotice } from './GitErrorNotice.js'
 import { GitMergeDialog } from './GitMergeDialog.js'
@@ -93,37 +102,41 @@ import { GitResetDialog } from './GitResetDialog.js'
 import { GitTagCreateDialog } from './GitTagCreateDialog.js'
 import { GitWorktreeDialog } from './GitWorktreeDialog.js'
 
-/** inject 面投给组件的 props（inject: () => ({...}) 的形状；spec §3.1 注册范本）。 */
-export interface GitHeaderButtonProps {
+/** inject 面投给组件的 props（inject: () => ({...}) 的形状；spec §3.1 注册范本）+ 词典翻译。 */
+export type GitHeaderButtonProps = GitHeaderInjected & {
   /** 词典翻译（注册 locale: NS 后由框架注入）。 */
   t: TranslateNS<'git'>
-  /** 框架解析的当前会话 id（inject 工厂首参——绑定条的会话短码与 tooltip 消费）。 */
-  sessionId: string
-  /** 状态源订阅 hook（渲染器由 inject 面的 hooks.gitStatus 合成）。 */
-  useGitStatus: SnapshotSelectorHook<GitStatusSourceState>
-  /**
-   * 打开变更面板（openResource 幂等；spec §3.1）。**会话域地址**：inject 工厂以
-   * 框架解析的 sessionId 闭包铸造 `dsh-resource://git-changes/session/{id}`。
-   */
-  openChangesPanel(): void
-  /** 打开提交图 tab（openResource 幂等；静态地址 GIT_GRAPH_ADDRESS——F7 提交图模块）。 */
-  openGraphPanel(): void
-  /**
-   * 打开图 tab 的分支对比面板（V2 批次二 [36]；plan §4.6「分支选择器内『与当前分支
-   * 比较』→ 图 tab 内对比面板」）。跨槽位通道：意图投 graph-intent-store + 静态地址
-   * 打开图 tab（apply 半装配）。
-   */
-  openComparePanel(base: string): void
-  /** 提交对话框业务面（④-K：commit/push/AI/身份/HEAD 预取——apply 顶层单例闭包）。 */
-  commitDialog: GitCommitDialogFace
-  /** 管理面业务面（V2 批次一：refs/分支/标签/worktree/推送路由——apply 顶层单例闭包）。 */
-  admin: GitAdminFace
-  /** 变更动作面（V2 批次四 [8]：initRepository 消费半——apply 顶层单例闭包）。 */
-  ops: GitChangesOpsFace
-  /** PR 业务面（V2 批次四 [46][69]：listRefs/generateDescription/createPr/prLink）。 */
-  pr: GitPrFace
-  /** R5 manual 状态刷新（fetch / branchSwitch 成功后的 ahead/behind 与图链路刷新）。 */
-  refresh(): void
+}
+
+/** 条目落地前的检查态空壳（会话条目 effect 前的一帧——按钮外形同「检查中」态，菜单面缺席）。 */
+function GitHeaderButtonShell(props: Pick<GitHeaderButtonProps, 't'>): ReactNode {
+  const { t } = props
+  return (
+    <div className='dsh-git-header-button' data-git-header-button=''>
+      <button
+        type='button'
+        className='dsh-git-header-button__toggle'
+        aria-label={t('header.title')}
+        title={t('header.title')}
+        data-git-header-state='checking'
+      >
+        <span className='dsh-git-header-button__label'>{t('header.checking')}</span>
+      </button>
+    </div>
+  )
+}
+
+/**
+ * GitHeaderButton（注册于 conversation.session.header.utilities）：向会话池取用本会话
+ * 数据面（useEffect 内 acquire/release，依赖 sessionId），条目就绪后由
+ * {@link GitHeaderButtonBody} 承载全部业务面。
+ * @param props - 框架组合 props（inject 面 + t）。
+ * @returns header 按钮元素。
+ */
+export function GitHeaderButton(props: GitHeaderButtonProps): ReactNode {
+  const stores = useSessionStores(props.sessionId, props.pool)
+  if (stores === null) return <GitHeaderButtonShell t={props.t} />
+  return <GitHeaderButtonBody {...props} stores={stores} />
 }
 
 /** HeaderSubmenuEntry → 原语 MenuItem（'✓ ' 前缀 = 当前分支行——子菜单无 selected 面；
@@ -142,13 +155,21 @@ function toSubmenuItem(entry: HeaderSubmenuEntry, t: GitHeaderButtonProps['t']):
 }
 
 /** 菜单直跑动作的任务形态（runAdmin 的入参；拆别名避免泛型签名触发 check-locale
- * 的 JSX 文本启发式——单行内 `>…<` 相邻会被当裸文案，见 check-locale.mjs §3）。 */
+ *  的 JSX 文本启发式——单行内 `>…<` 相邻会被当裸文案，见 check-locale.mjs §3）。 */
 type AdminTaskResult = Promise<GitErrorLike | null>
 type AdminTask = () => AdminTaskResult
 
-export function GitHeaderButton(props: GitHeaderButtonProps) {
-  const { t, sessionId, useGitStatus, openChangesPanel, openGraphPanel, openComparePanel, commitDialog, admin, ops, pr, refresh } = props
-  const state = useGitStatus((s) => s)
+/** 业务体 props（会话条目已就绪——全部动作面与状态源取自 stores）。 */
+type GitHeaderButtonBodyProps = GitHeaderButtonProps & { stores: SessionStores }
+
+/** header 按钮业务体（会话条目已就绪；菜单 / 对话框 / admin 错误面都在这里）。 */
+function GitHeaderButtonBody(props: GitHeaderButtonBodyProps): ReactNode {
+  const { t, sessionId, openChangesPanel, openGraphPanel, openComparePanel } = props
+  const { source, commitDialog, admin, changesOps: ops, pr } = props.stores
+  // 0.5.0：状态源直连会话条目（本会话 followStatus 分片流的投影）。
+  const state = useSessionState(source.store)
+  // R5 manual 状态刷新（fetch / branchSwitch 成功后的 ahead/behind 与图链路刷新）。
+  const refresh = (): void => { source.refresh() }
   const view = headerViewModel(state)
   const menu = headerMenuItems(view)
   const [open, setOpen] = useState(false)
@@ -184,12 +205,12 @@ export function GitHeaderButton(props: GitHeaderButtonProps) {
 
   const branch = state.status?.branch ?? null
   const headName = branch !== null && !branch.detached && !branch.unborn ? branch.name : null
-  // 0.4.1 Phase 0（计划 §3.8）：header 按钮 tooltip 显示绑定仓库（全路径 + 会话短码
-  // + workspaceOverride「已固定」徽标）。读数可能仍旧（全局单管线），但写入已被
-  // host fail-closed 挡住；status 未就绪回落通用标题。
+  // 仓库绑定 tooltip（计划 v3 §3.8/D6）：绑定仓库全路径 + 会话短码（+ workspaceOverride
+  // 「已固定」徽标）。0.5.0 起读数来自**本会话**的分片流——0.4.x「全局单管线、读数可能
+  // 仍旧」的注记不再成立；status 未就绪回落通用标题。
   const binding = repoBindingView(state, sessionId)
   const headerTitle = binding.repoRoot !== null
-    ? `${binding.repoRoot} · ${binding.sessionToken}${binding.fixed ? ` · ${t('repo.fixed')}` : ''}`
+    ? `${t('repo.bound', { repoRoot: binding.repoRoot, session: binding.sessionToken })}${binding.fixed ? ` · ${t('repo.fixed')}` : ''}`
     : t('header.title')
 
   // 菜单开着即取本地分支清单（子菜单数据源；每次开菜单重取防陈旧）。

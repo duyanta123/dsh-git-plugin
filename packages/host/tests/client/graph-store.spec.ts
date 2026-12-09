@@ -7,16 +7,19 @@
  *   - connection/reset → 清缓存 + 立即按当前快照重载；
  *   - showCommit 列表态/patch 态/splice/in-flight 去重/失败保基座；
  *   - tab store（范式 B）draft 动作面。
+ *   - 0.5.0 会话池化（提交序列 7；计划 v3 §7.2「每会话图；同 oid 两仓切换重载；
+ *     unborn 各自空态」）：repoRoot 变化强制 reset 的双保险 + 经会话池的逐会话隔离。
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { CommitDetail, CommitInfo, GitFollowCommand, GitStatusFrame, LogOptions, LogPage, RefsSnapshot, ShowOptions } from 'dsh-gitkit/types'
 import { createGraphTabStore } from '../../src/client/store/graph-tab-store.ts'
-import { createGitGraphStore, GRAPH_PAGE_LIMIT } from '../../src/client/store/git-graph-store.ts'
+import { createGitGraphStore, EMPTY_LOG_FILTER, GRAPH_PAGE_LIMIT } from '../../src/client/store/git-graph-store.ts'
 import type { GitGraphRpcFace } from '../../src/client/store/git-graph-store.ts'
 import { createGitStatusSource } from '../../src/client/store/git-status-source.ts'
 import type { GitRpcFace, GitStreamHandle, RemoteResult } from '../../src/client/remote/mount.ts'
-import { FakeStream } from './support.ts'
+import { createSessionPool } from '../../src/client/session-pool.ts'
+import { FakePoolRpc, FakeStream, mkSnapshot, settle, statusFrame } from './support.ts'
 
 function commitInfo(oid: string, parents: readonly string[] = []): CommitInfo {
   return {
@@ -93,7 +96,7 @@ class FakeGraphRpc implements GitGraphRpcFace, Pick<GitRpcFace, 'followStatus' |
 /** 装配：真状态源 + 假 RPC 的图 store；用 pushStatus 推帧驱动 branch.oid 变化。 */
 function makeHarness() {
   const rpc = new FakeGraphRpc()
-  const source = createGitStatusSource(rpc as unknown as GitRpcFace)
+  const source = createGitStatusSource(rpc as unknown as GitRpcFace, 's1')
   const store = createGitGraphStore(rpc, source)
   return { rpc, source, store }
 }
@@ -499,6 +502,171 @@ describe('showCommit（详情列表态 / 文件 patch 态 splice）', () => {
     expect(rpc.detailCalls.filter((call) => call.oid === 'b')).toHaveLength(2)
     expect(store.store.getSnapshot().details['b']?.state).toBe('ready')
     store.dispose()
+  })
+})
+
+// ── 0.5.0 会话池化（提交序列 7；计划 v3 §7.2「每会话图；同 oid 两仓切换重载；
+//    unborn 各自空态」）─────────────────────────────────────────────────────────────
+
+describe('0.5.0 — repoRoot 双保险（计划 v3 §3.7「保留 repoRoot 变化强制 reset()」）', () => {
+  /** 直接写一帧 status（repoRoot 与 oid 可变——换仓帧的驱动面）。 */
+  function pushStatus(
+    source: ReturnType<typeof createGitStatusSource>,
+    repoRoot: string,
+    oid: string,
+  ): void {
+    source.store.update((draft) => {
+      draft.status = {
+        repoRoot, generatedAt: '', branch: { name: 'main', oid, abbrevOid: oid.slice(0, 7), upstream: null, ahead: null, behind: null, detached: false, unborn: false },
+        staged: [], unstaged: [], untracked: [], conflicted: [], clean: true, workspaceOverride: false,
+      }
+    })
+  }
+
+  it('同 oid 换仓（worktree enter/exit、目录恢复）⇒ 强制 reset：清窗重载 + refs 重取 + 过滤态与详情缓存一并清空', async () => {
+    const { rpc, source, store } = makeHarness()
+    rpc.logPlan = [
+      { ok: true, value: page([commitInfo('a'), commitInfo('b')], false) }, // 仓一首页
+      { ok: true, value: page([commitInfo('a')], false) }, // 仓一过滤重载
+      { ok: true, value: page([commitInfo('a'), commitInfo('x')], false) }, // 仓二（同 HEAD oid、不同历史）
+    ]
+    rpc.detailPlan.set('a|', [{ ok: true, value: { commit: commitInfo('a'), files: [], totalTruncated: false, refs: [] } }])
+    pushStatus(source, '/repo-one', 'a')
+    await flush()
+    expect(store.store.getSnapshot().log.commits.map((commit) => commit.oid)).toEqual(['a', 'b'])
+    await store.showCommit('a')
+    expect(store.store.getSnapshot().details.a?.state).toBe('ready')
+    store.setSearchFilter('needle', '')
+    await flush()
+    expect(store.store.getSnapshot().filter.query).toBe('needle')
+    expect(rpc.logCalls[1]).toEqual({ limit: GRAPH_PAGE_LIMIT, skip: 0, query: 'needle' })
+    const refsBefore = rpc.refsCalls
+    // 换仓帧：HEAD oid 不变——只看 oid 的失效判据不会动图，必须由 repoRoot 双保险兜住。
+    pushStatus(source, '/repo-two', 'a')
+    await flush()
+    const snapshot = store.store.getSnapshot()
+    expect(snapshot.log.commits.map((commit) => commit.oid)).toEqual(['a', 'x']) // 新仓历史
+    expect(snapshot.filter).toEqual(EMPTY_LOG_FILTER) // 过滤态清空
+    expect(snapshot.details).toEqual({}) // 旧仓的详情缓存不可信
+    expect(rpc.logCalls).toHaveLength(3)
+    expect(rpc.logCalls[2]).toEqual({ limit: GRAPH_PAGE_LIMIT, skip: 0 }) // 重载不带旧过滤参数
+    expect(rpc.refsCalls).toBe(refsBefore + 1)
+    store.dispose()
+  })
+
+  it('同 repoRoot + 同 oid 的 revision 抖动不动图（双保险不误伤工作区变化）', async () => {
+    const { rpc, source, store } = makeHarness()
+    rpc.logPlan = [{ ok: true, value: page([commitInfo('a')], false) }]
+    pushStatus(source, '/repo-one', 'a')
+    await flush()
+    expect(rpc.logCalls).toHaveLength(1)
+    source.store.update((draft) => { if (draft.status !== null) draft.status.generatedAt = 'changed' })
+    await flush()
+    expect(rpc.logCalls).toHaveLength(1)
+    expect(store.store.getSnapshot().log.commits.map((commit) => commit.oid)).toEqual(['a'])
+    store.dispose()
+  })
+
+  it('换仓 reset 后重新记录 repoRoot：之后的同仓帧不二次清空', async () => {
+    const { rpc, source, store } = makeHarness()
+    rpc.logPlan = [
+      { ok: true, value: page([commitInfo('a')], false) },
+      { ok: true, value: page([commitInfo('a')], false) },
+    ]
+    pushStatus(source, '/repo-one', 'a')
+    await flush()
+    pushStatus(source, '/repo-two', 'a')
+    await flush()
+    expect(rpc.logCalls).toHaveLength(2)
+    // 仓二的后续帧（revision 抖动）：不误判「又换仓」。
+    source.store.update((draft) => { if (draft.status !== null) draft.status.generatedAt = 'changed' })
+    await flush()
+    expect(rpc.logCalls).toHaveLength(2)
+    store.dispose()
+  })
+
+  it('仓库暂不可用（status=null）期间换仓仍可检出：恢复帧的 repoRoot ≠ 旧仓 ⇒ reset', async () => {
+    const { rpc, source, store } = makeHarness()
+    rpc.logPlan = [
+      { ok: true, value: page([commitInfo('a')], false) },
+      { ok: true, value: page([commitInfo('a')], false) },
+    ]
+    pushStatus(source, '/repo-one', 'a')
+    await flush()
+    // 无仓库/作用域不可解析帧：状态源置 status=null（reconcile 无快照可比，提前返回）。
+    source.store.update((draft) => {
+      draft.status = null
+      draft.statusError = { code: 'git/no-repository', message: 'gone' }
+    })
+    await flush()
+    expect(rpc.logCalls).toHaveLength(1)
+    pushStatus(source, '/repo-two', 'a')
+    await flush()
+    expect(rpc.logCalls).toHaveLength(2)
+    store.dispose()
+  })
+})
+
+describe('0.5.0 — 每会话图（经 session-pool；A7 同 HEAD oid 两仓互不串）+ unborn 各自空态', () => {
+  const refsUnborn = { ok: true, value: { refs: [], head: { kind: 'unborn', name: null, oid: null } } }
+  const headFrame = (repoRoot: string, oid: string | null) => statusFrame(mkSnapshot({
+    repoRoot,
+    branch: { name: 'main', oid, abbrevOid: oid === null ? null : oid.slice(0, 7), upstream: null, ahead: null, behind: null, detached: false, unborn: oid === null },
+  }))
+
+  it('每会话图：A 的新帧（提交）只重载 A 的图；B 的窗口/refs 不受惊动', async () => {
+    const rpc = new FakePoolRpc()
+    const historyOf = (sessionId: string, oid: string) => ({
+      ok: true, value: page([commitInfo(`${sessionId}-${oid}`)], false),
+    })
+    const bySession = new Map<string, string>()
+    rpc.on('log', (sessionId: string) => historyOf(sessionId, bySession.get(sessionId) ?? 'a'))
+    rpc.on('refs', () => refsUnborn)
+    const pool = createSessionPool(rpc as unknown as GitRpcFace, { onOpenFailed: () => {} })
+    const a = pool.acquire('sess-A')
+    const b = pool.acquire('sess-B')
+    await settle()
+    rpc.streamOf('sess-A').push(headFrame('D:/repo-A', 'a'))
+    rpc.streamOf('sess-B').push(headFrame('D:/repo-B', 'a'))
+    await vi.waitFor(() => {
+      expect(a.graph.store.getSnapshot().log.commits).toHaveLength(1)
+      expect(b.graph.store.getSnapshot().log.commits).toHaveLength(1)
+    })
+    expect(a.graph.store.getSnapshot().log.commits[0]?.oid).toBe('sess-A-a')
+    expect(b.graph.store.getSnapshot().log.commits[0]?.oid).toBe('sess-B-a')
+    const logCalls = () => rpc.callsOf('log').map((args) => args[0] as string)
+    expect(logCalls().sort()).toEqual(['sess-A', 'sess-B'])
+    // A 提交（HEAD 前进）：只有 A 的图重载。
+    bySession.set('sess-A', 'a2')
+    rpc.streamOf('sess-A').push(headFrame('D:/repo-A', 'a2'))
+    await vi.waitFor(() => expect(a.graph.store.getSnapshot().log.commits[0]?.oid).toBe('sess-A-a2'))
+    expect(logCalls().filter((sessionId) => sessionId === 'sess-B')).toHaveLength(1)
+    expect(b.graph.store.getSnapshot().log.commits[0]?.oid).toBe('sess-B-a')
+    pool.disposeAll()
+  })
+
+  it('unborn 各自空态：两个空仓库会话各自空窗；一个会话的 log 失败只落自己的图', async () => {
+    const rpc = new FakePoolRpc()
+    rpc.on('refs', () => refsUnborn)
+    rpc.on('log', (sessionId: string) => (sessionId === 'sess-A'
+      ? { ok: true, value: page([], false) }
+      : { ok: false, error: { code: 'git/git-error', message: 'boom' } }))
+    const pool = createSessionPool(rpc as unknown as GitRpcFace, { onOpenFailed: () => {} })
+    const a = pool.acquire('sess-A')
+    const b = pool.acquire('sess-B')
+    await settle()
+    rpc.streamOf('sess-A').push(headFrame('D:/unborn-A', null))
+    rpc.streamOf('sess-B').push(headFrame('D:/unborn-B', null))
+    await vi.waitFor(() => {
+      // A：unborn 空窗（无错误——graph.noCommits 空态的 store 半）。
+      expect(a.graph.store.getSnapshot().log.commits).toEqual([])
+      expect(a.graph.store.getSnapshot().log.error).toBeNull()
+      expect(a.graph.store.getSnapshot().log.hasMore).toBe(false)
+      // B：log 失败落自己的错误态，不串进 A。
+      expect(b.graph.store.getSnapshot().log.error?.code).toBe('git/git-error')
+    })
+    expect(a.graph.store.getSnapshot().log.error).toBeNull()
+    pool.disposeAll()
   })
 })
 

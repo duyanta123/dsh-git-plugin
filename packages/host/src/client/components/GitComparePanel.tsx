@@ -3,7 +3,8 @@
  * 「图 tab 内对比面板（ahead/behind 两列提交列表，行点击复用 commit-detail-panel）；
  * 关闭恢复全图」）。
  *
- * 数据半在 git-compare-store（root 作用域；compare 半 = 当前分支）；本组件只渲染
+ * 数据半在 git-compare-store（会话池条目内——每会话一实例；compare 半 = 当前分支）；
+ * 本组件只渲染
  * 视图模型（graph-compare.comparePanelView 的产物）+ 错误条/重试/关闭。行点击交给
  * GitGraphTab 的 onCommit（select + showCommit → 既有 CommitDetailPanel）。
  */

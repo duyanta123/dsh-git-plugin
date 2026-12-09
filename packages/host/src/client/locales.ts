@@ -396,7 +396,10 @@ export const gitZh = {
   'error.git-error': 'git 命令失败（{op}）。',
   'error.llm-route-unresolved': '无法解析 AI 模型路由。',
   'error.llm-failed': 'AI 生成提交信息失败：{reason}',
-  'error.session-workspace-unresolved': '未找到可用的 git 工作区。',
+  // 0.5.0（计划 v3 §3.7 错误映射行）：语义收窄为 **override 失效**——该码在 0.5.0 只剩
+  // 「配置的 workspaceOverride 目录解析不了」一种来源（host scope.ts 规则 1），文案改为
+  // 配置目录不可用的提示（原「未找到可用的 git 工作区」是 0.4.x 全局解析的口径）。
+  'error.session-workspace-unresolved': '配置的 workspaceOverride 目录不可用（路径不存在或无法解析），请检查插件配置。',
   'error.no-paths': '没有提供要操作的文件路径。',
   'error.bad-request': '请求未执行：{reason}。',
   'error.hook-failed': '提交被 git hook 拒绝，详见下方输出。',
@@ -431,15 +434,22 @@ export const gitZh = {
   // （Host 重启/会话处置后的回合无变更记录，不伪造数据）。
   'error.checkpoint-unavailable': '检查点不可用（seq {seq}）：宿主重启或会话处置后的回合没有变更记录。',
   // 0.4.1 Phase 0 fail-closed 两码（docs/dsh-gitkit-会话级改造计划-v3.md §4 条目 2/7）：
-  // scope-required = 写被多工作区守卫拒绝的主文案「多工作区，写入已停用」+ reason
-  // token 原样插值（'ambiguous-session-workspace'/'no-session-context'——agentTools
-  // {mode} 同款配置 token 词条纪律）；scope-unavailable = 会话作用域不可解析（0.4.1
-  // 只认 live 会话、无持久化回退——如实说明，无动作可给）。
+  // scope-required = 写作用域无法确定的主文案「多工作区，写入已停用」+ reason token
+  // 原样插值（'ambiguous-session-workspace'/'no-session-context'——agentTools {mode}
+  // 同款配置 token 词条纪律）；scope-unavailable = 会话/目录不可解析（details.sessionId
+  // 如实说明；0.5.0 起带重试入口——会话恢复后重试即成功，计划 v3 §3.7/§3.9）。
   'error.scope-required': '多工作区，写入已停用（{reason}）。',
   'error.scope-unavailable': '会话工作区不可用（{sessionId}）。',
-  // 0.4.1 Phase 0（计划 §3.8）：workspaceOverride 钉死态的「已固定」徽标（header
-  // tooltip 与变更 tab 顶栏绑定条消费；0.4.1 读数可能仍旧，但用户能看见绑定值）。
+  // workspaceOverride 钉死态的「已固定」徽标（计划 §3.8：header tooltip 与变更 tab 顶栏
+  // 绑定条消费；0.5.0 起读数即本会话分片流）。
   'repo.fixed': '已固定',
+  // 0.5.0（计划 v3 §3.7 locale 行）：面板绑定仓库文案（header tooltip——repoRoot 全路径
+  // + 会话短码；{session} = sessionId 前 8 位）。
+  'repo.bound': '绑定仓库：{repoRoot}（会话 {session}）',
+  // 0.5.0 错误映射行：网关 lookup 面四码（arguments-invalid / lookup-unavailable /
+  // lookup-not-found / provider-mismatch）统一「刷新页面以加载新插件」——旧浏览器缓存的
+  // client 半对新 host（计划 §3.2/§3.9「旧浏览器缓存」行）。
+  'refresh.hint': '插件已更新，请刷新页面以加载新插件。',
   'error.gateway-service-unavailable': 'git 服务尚未就绪，请重试。',
   'error.gateway': '请求失败（{code}）。',
   'error.action.setUpstream': '设置 upstream 并推送',
@@ -875,7 +885,9 @@ export const gitEn = {
   'error.git-error': 'The git command failed ({op}).',
   'error.llm-route-unresolved': 'Unable to resolve the AI model route.',
   'error.llm-failed': 'AI commit-message generation failed: {reason}',
-  'error.session-workspace-unresolved': 'No usable git workspace was found.',
+  // 0.5.0 (plan v3 §3.7 error-mapping row): narrowed to "override is invalid" — the only
+  // remaining source is a workspaceOverride directory that does not resolve (scope rule 1).
+  'error.session-workspace-unresolved': 'The configured workspaceOverride directory is unavailable (missing or unresolvable). Check the plugin configuration.',
   'error.no-paths': 'No file paths were given.',
   'error.bad-request': 'The request was not executed: {reason}.',
   'error.hook-failed': 'The commit was rejected by a git hook; see the output below.',
@@ -913,10 +925,17 @@ export const gitEn = {
   // disposal carry no change records; no data is fabricated).
   'error.checkpoint-unavailable': 'The checkpoint is unavailable (seq {seq}): turns from before a Host restart or session disposal carry no change records.',
   // 0.4.1 Phase 0 fail-closed codes (docs/dsh-gitkit-会话级改造计划-v3.md §4 items 2/7).
+  // 0.5.0: scope-unavailable carries a retry entry (retrying after the session is back succeeds).
   'error.scope-required': 'Multiple workspaces active; writes are disabled ({reason}).',
   'error.scope-unavailable': 'Session workspace unavailable ({sessionId}).',
-  // 0.4.1 Phase 0 (plan §3.8): the "pinned" badge for a workspaceOverride-bound workspace.
+  // The "pinned" badge for a workspaceOverride-bound workspace (plan §3.8).
   'repo.fixed': 'Pinned',
+  // 0.5.0 (plan v3 §3.7 locale row): bound-repository copy for the header tooltip
+  // ({session} = first 8 chars of the session id).
+  'repo.bound': 'Bound repository: {repoRoot} (session {session})',
+  // 0.5.0 error-mapping row: the four gateway lookup codes share one "refresh to load the
+  // new plugin" hint (a stale browser cache against the new host — plan §3.2/§3.9).
+  'refresh.hint': 'The plugin was updated. Refresh the page to load the new version.',
   'error.gateway-service-unavailable': 'The git service is not ready yet. Retry.',
   'error.gateway': 'The request failed ({code}).',
   'error.action.setUpstream': 'Set upstream and push',

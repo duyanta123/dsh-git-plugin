@@ -1,9 +1,11 @@
 /**
- * dsh-gitkit — 管理面业务 face（V2 批次一；plan §3.6 的 client 消费半）。
+ * dsh-gitkit — 管理面业务 face（V2 批次一；plan §3.6 的 client 消费半；0.5.0 会话化）。
  *
  * 组件只吃这个面（范式：commit-dialog-face.ts 同构——组件不做 RPC，map §3.4）。
- * `createGitAdminFace` 在 apply 顶层用 root rpc 铸一次，由 header 按钮与提交图 tab
- * 两个消费方共享（同一闭包，无第二份状态）。
+ * `createGitAdminFace` **每会话铸一实例**（0.5.0 提交序列 7，计划 v3 §3.7：动作面
+ * 闭包持 sessionId——scope 方法的 wire 首参 `gitRepoScopeId` 由本闭包供给），由
+ * session-pool 的 acquire 在池条目创建时铸造，header 按钮与提交图 tab 两个消费方
+ * 共享同一会话条目（同一闭包，无第二份状态）。
  *
  * 语义分叉（plan §3.6 推送对话框行）：`pushRoute(remoteCount)` 纯函数判定 remotes>1
  * 走对话框（remote picker）、单 remote 一步直推——v1 单远端直推行为不回归。
@@ -75,37 +77,38 @@ export interface GitAdminFace {
   automationStatus(): Promise<RemoteResult<AutomationStatusResult>>
 }
 
-/** 铸管理面业务面（工厂——模块级句柄禁止，map §3.4）。 */
-export function createGitAdminFace(rpc: GitRpcFace): GitAdminFace {
+/** 铸管理面业务面（工厂——模块级句柄禁止，map §3.4；sessionId 闭包 = wire 判别半；
+ *  agentToolsStatus/automationStatus 为观测豁免面，不吃 scope——保持无参直通）。 */
+export function createGitAdminFace(rpc: GitRpcFace, sessionId: string): GitAdminFace {
   return {
     async listLocalBranches() {
-      const snapshot = await rpc.refs()
+      const snapshot = await rpc.refs(sessionId)
       if (!snapshot.ok) return snapshot
       return { ok: true, value: snapshot.value.refs.filter((ref) => ref.type === 'local-branch') }
     },
-    listRemotes: () => rpc.remoteList(),
-    branchCreate: (options) => rpc.branchCreate(options),
-    branchSwitch: (name) => rpc.branchSwitch(name),
-    branchDelete: (options) => rpc.branchDelete(options),
-    tagCreate: (options) => rpc.tagCreate(options),
-    tagDelete: (name) => rpc.tagDelete(name),
-    worktreeList: () => rpc.worktreeList(),
-    worktreeAdd: (options) => rpc.worktreeAdd(options),
-    worktreeRemove: (options) => rpc.worktreeRemove(options),
-    push: (options) => rpc.push(options),
-    pull: () => rpc.pull(),
-    fetch: (options) => rpc.fetch(options),
+    listRemotes: () => rpc.remoteList(sessionId),
+    branchCreate: (options) => rpc.branchCreate(sessionId, options),
+    branchSwitch: (name) => rpc.branchSwitch(sessionId, name),
+    branchDelete: (options) => rpc.branchDelete(sessionId, options),
+    tagCreate: (options) => rpc.tagCreate(sessionId, options),
+    tagDelete: (name) => rpc.tagDelete(sessionId, name),
+    worktreeList: () => rpc.worktreeList(sessionId),
+    worktreeAdd: (options) => rpc.worktreeAdd(sessionId, options),
+    worktreeRemove: (options) => rpc.worktreeRemove(sessionId, options),
+    push: (options) => rpc.push(sessionId, options),
+    pull: () => rpc.pull(sessionId),
+    fetch: (options) => rpc.fetch(sessionId, options),
     // V2 批次二历史面（plan §4.3）：直通 rpc（守卫在 host；UI 半 = 确认框架 + danger 闸）。
-    compareBranches: (options) => rpc.compareBranches(options),
-    blame: (options) => rpc.blame(options),
-    cherryPick: (options) => rpc.cherryPick(options),
-    revert: (options) => rpc.revert(options),
-    reset: (options) => rpc.reset(options),
-    abortOperation: () => rpc.abortOperation(),
+    compareBranches: (options) => rpc.compareBranches(sessionId, options),
+    blame: (options) => rpc.blame(sessionId, options),
+    cherryPick: (options) => rpc.cherryPick(sessionId, options),
+    revert: (options) => rpc.revert(sessionId, options),
+    reset: (options) => rpc.reset(sessionId, options),
+    abortOperation: () => rpc.abortOperation(sessionId),
     // V3 批次二 merge / rebase（plan §4.6）：直通 rpc（守卫在 host；UI 半 = ff 三态
     // / onto 组装纯函数 + danger 确认闸——acknowledged 由闸产出后过线）。
-    branchMerge: (options) => rpc.branchMerge(options),
-    rebase: (options) => rpc.rebase(options),
+    branchMerge: (options) => rpc.branchMerge(sessionId, options),
+    rebase: (options) => rpc.rebase(sessionId, options),
     // V3 批次三（[45]；plan §5.7）：观测方法直通 rpc（只读不入审计环——host 半 §5.5）。
     agentToolsStatus: () => rpc.agentToolsStatus(),
     // V3 批次五（[42][43]；plan §7.5）：观测方法直通 rpc（只读不入审计环——自动化

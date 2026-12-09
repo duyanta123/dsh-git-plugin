@@ -6,6 +6,10 @@
  * （registry.ts:88-97 实读），保留键/浏览器白名单/重叠任一命中即 throw 且穿出
  * ctx.effect 打断插件 apply；`shortcutDefaultIssue` 镜像（configuration.ts:94-115
  * / binding.ts:92-113 实读对齐）逐 profile 钉空 + 旧 KeyC/KeyG 组合回归钉。
+ *
+ * **0.5.0 会话级改造**（提交序列 7；计划 v3 §3.7「命令面板/快捷键都改用会话版」）：
+ * 提交图地址由静态改为会话域——两条 '/' 贡献的 run 都以 `session.sessionId` 驱动；
+ * 两条全局快捷键的 no-session 分支同口径（无活跃会话一律 blocked）。
  */
 
 import { describe, expect, it } from 'vitest'
@@ -36,17 +40,19 @@ describe('gitCommandContributions — \'/\' 菜单贡献（spike 结论 C）', (
     expect(contributions.every((item) => item.available({ sessionId: 's1' }))).toBe(true)
   })
 
-  it('run 以 session.sessionId 驱动 openChanges / 无参驱动 openGraph', () => {
+  it('run 以 session.sessionId 驱动 openChanges 与 openGraph（0.5.0 提交图会话版——与变更面板同形）', () => {
     const seen: string[] = []
     const wired = gitCommandContributions({
       labelOpenChanges: 'changes',
       labelOpenGraph: 'graph',
       openChanges: (sessionId) => { seen.push(`changes:${sessionId}`) },
-      openGraph: () => { seen.push('graph') },
+      openGraph: (sessionId) => { seen.push(`graph:${sessionId}`) },
     })
     wired[0]?.ui.run({ sessionId: 'abc' })
     wired[1]?.ui.run({ sessionId: 'abc' })
-    expect(seen).toEqual(['changes:abc', 'graph'])
+    wired[1]?.ui.run({ sessionId: 'def' })
+    // 命令所在会话逐次重读（不在装配时捕获）——多窗口下各开各的会话域 tab。
+    expect(seen).toEqual(['changes:abc', 'graph:abc', 'graph:def'])
   })
 })
 
@@ -159,28 +165,58 @@ describe('gitShortcutCommands — 全局快捷键（spike 结论 A）', () => {
     }
   })
 
-  it('changes 无活跃会话 ⇒ blocked（会话域地址无从打开）；graph 无会话也可打开', () => {
-    expect(commands[0]?.resolve({ modal: null })).toEqual({
-      status: 'blocked',
-      reason: '没有打开的会话。',
-    })
-    expect(commands[1]?.resolve({ modal: null })).toEqual({ status: 'handled', run: expect.any(Function) })
+  it('无活跃会话 ⇒ 两条命令一律 blocked（0.5.0 提交图也是会话域地址——与变更面板同口径）', () => {
+    for (const command of commands) {
+      expect(command.id, command.id).toBeTruthy()
+      expect(command.resolve({ modal: null })).toEqual({
+        status: 'blocked',
+        reason: '没有打开的会话。',
+      })
+    }
   })
 
-  it('有活跃会话 ⇒ changes handled 并以该会话运行', () => {
-    let opened: string | null = null
+  it('有活跃会话 ⇒ 两条命令都 handled 并以该会话运行', () => {
+    const opened: string[] = []
     const wired = gitShortcutCommands({
       labelOpenChanges: 'changes',
       labelOpenGraph: 'graph',
       blockedNoSession: '没有打开的会话。',
-      openChanges: (sessionId) => { opened = sessionId },
-      openGraph: () => { /* 断言面不消费 */ },
+      openChanges: (sessionId) => { opened.push(`changes:${sessionId}`) },
+      openGraph: (sessionId) => { opened.push(`graph:${sessionId}`) },
       activeSessionId: () => 'sess-1',
     })
-    const resolution = wired[0]?.resolve({ modal: null })
-    expect(resolution).toEqual({ status: 'handled', run: expect.any(Function) })
-    if (resolution?.status === 'handled') resolution.run()
-    expect(opened).toBe('sess-1')
+    for (const command of wired) {
+      const resolution = command.resolve({ modal: null })
+      expect(resolution).toEqual({ status: 'handled', run: expect.any(Function) })
+      if (resolution?.status === 'handled') resolution.run()
+    }
+    expect(opened).toEqual(['changes:sess-1', 'graph:sess-1'])
+  })
+
+  it('活跃会话在 resolve 时解析（不在装配时捕获）：会话切换后快捷键打开新会话的 tab', () => {
+    let active: string | null = 'sess-A'
+    const opened: string[] = []
+    const wired = gitShortcutCommands({
+      labelOpenChanges: 'changes',
+      labelOpenGraph: 'graph',
+      blockedNoSession: '没有打开的会话。',
+      openChanges: (sessionId) => { opened.push(`changes:${sessionId}`) },
+      openGraph: (sessionId) => { opened.push(`graph:${sessionId}`) },
+      activeSessionId: () => active,
+    })
+    const runAll = (): void => {
+      for (const command of wired) {
+        const resolution = command.resolve({ modal: null })
+        if (resolution.status === 'handled') resolution.run()
+      }
+    }
+    runAll()
+    active = 'sess-B'
+    runAll()
+    // 会话关闭（无活跃会话）⇒ blocked，不发任何打开。
+    active = null
+    runAll()
+    expect(opened).toEqual(['changes:sess-A', 'graph:sess-A', 'changes:sess-B', 'graph:sess-B'])
   })
 })
 

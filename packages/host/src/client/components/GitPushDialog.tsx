@@ -25,6 +25,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PushResult, RemoteInfo } from 'dsh-gitkit/types'
 import type { GitAdminFace } from '../admin-face.js'
 import { pushDialogView } from '../admin-view-model.js'
+import type { ErrorAction } from '../error-map.js'
 import { useDialogAction } from '../hooks/useDialogAction.js'
 import type { NS } from '../locales.js'
 import type { GitPrFace } from '../pr-face.js'
@@ -46,7 +47,7 @@ export interface GitPushDialogProps {
   open: boolean
   /** 词典 t（拉起方 bind 后传入——本组件不直接注册 locale）。 */
   t: TranslateNS<typeof NS>
-  /** 管理面业务面（push/remoteList 的消费半；apply 顶层单例闭包）。 */
+  /** 管理面业务面（push/remoteList 的消费半；会话池条目闭包，每会话一实例）。 */
   face: GitAdminFace
   /** 当前分支投影（分支可用性与 upstream 提示的判据）。 */
   branch: PushDialogBranch
@@ -79,6 +80,11 @@ export function GitPushDialog(props: GitPushDialogProps): ReactNode {
   // runPush 点击时组装的终态入参（useDialogAction 的 run 闭包经 ref 读取——
   // options 组装依赖点击时的 acked/danger 闸终态）。
   const pushOptionsRef = useRef<Parameters<GitAdminFace['push']>[0] | null>(null)
+  // 最近一次失败的步骤（错误条 retry 的重放目标——GitCommitDialog lastFailureRef 同款）：
+  // 'remotes' = 开框远端清单拉取；'push' = 推送本体。0.5.0（计划 v3 §3.7 / 风险 R6）：
+  // 会话归档后打开中的对话框收到 git/scope-unavailable——错误条给重试位，重放该步，
+  // 会话恢复后即成功。
+  const failedStepRef = useRef<'remotes' | 'push' | null>(null)
   // [69] 当前分支可用名（branch 不可用 ⇒ null——prFace 缺席/分支不可用不查）。
   const linkBranchName = branch !== null && !branch.unborn && !branch.detached ? branch.name : null
 
@@ -117,6 +123,7 @@ export function GitPushDialog(props: GitPushDialogProps): ReactNode {
         setRemotes(result.value.remotes)
         setSelectedRemote(result.value.remotes[0]?.name ?? null)
       } else {
+        failedStepRef.current = 'remotes'
         setError(result.error)
       }
     })
@@ -148,7 +155,46 @@ export function GitPushDialog(props: GitPushDialogProps): ReactNode {
     const final = pushDialogView({ remotes, selectedRemote, branch, force, forceAcked: acked, pending: false })
     if (final.options === null) return
     pushOptionsRef.current = final.options
+    failedStepRef.current = 'push'
     void run()
+  }
+
+  /** 远端清单重拉（retry 目标 'remotes'；与开框拉取同形但不重置表单，成功清错误条）。 */
+  const reloadRemotes = (): void => {
+    void face.listRemotes().then((result) => {
+      if (result.ok) {
+        setRemotes(result.value.remotes)
+        setSelectedRemote(result.value.remotes[0]?.name ?? null)
+        setError(null)
+        return
+      }
+      setError(result.error)
+    })
+  }
+
+  /**
+   * 错误条动作（0.5.0）。GitErrorNotice 只在映射表给动作的码上渲染按钮——每个动作都有
+   * 去处，不留死按钮：retry 重放最近失败的步骤；set-upstream = 推送本体（推送即建
+   * upstream）；fetch/pull 先同步再重拉远端；abort 放弃中间态后重拉。
+   */
+  const runErrorAction = (action: ErrorAction): void => {
+    if (action === 'retry') {
+      if (failedStepRef.current === 'remotes') reloadRemotes()
+      else if (failedStepRef.current === 'push') void run()
+      return
+    }
+    if (action === 'set-upstream') {
+      runPush(false)
+      return
+    }
+    const sync = action === 'fetch' ? face.fetch({ remote: null })
+      : action === 'pull' ? face.pull()
+        : action === 'abort' ? face.abortOperation() : null
+    if (sync === null) return
+    void sync.then((result) => {
+      if (result.ok) reloadRemotes()
+      else setError(result.error)
+    })
   }
 
   const onConfirm = (): void => {
@@ -246,7 +292,8 @@ export function GitPushDialog(props: GitPushDialogProps): ReactNode {
         )}
       >
         <div className='dsh-git-push-dialog' data-git-push-dialog=''>
-          {error !== null && <GitErrorNotice error={error} t={t} />}
+          {/* 错误条带动作位（0.5.0）：scope-unavailable / service-unavailable 的 retry 重放失败步骤。 */}
+          {error !== null && <GitErrorNotice error={error} t={t} onAction={runErrorAction} />}
           <div className='dsh-git-push-dialog__field'>
             <span className='dsh-git-push-dialog__field-label'>{t('push.remoteLabel')}</span>
             <Menu

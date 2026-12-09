@@ -4,7 +4,8 @@
  *
  * 注册于 keyed `sidebar.right.pane.tab`（key = 'dsh-plugin.git.changes'——两段注册
  * 第二段；ui-deliverables ReviewTab 范本）：useTabInfo 读 tab.contentId（会话域
- * git-changes 地址）严格解析，解析不过即抛（本插件只渲染自己铸造的地址）。
+ * git-changes 地址）做形状校验，解析不过即抛（本插件只渲染自己铸造的地址）；会话坐标
+ * 取 inject 首参（框架 session 槽的 binding.key）。
  *
  * 面板结构：unborn 提示条（[清单 64]）→ 状态/写操作错误条 → 四组列表（冲突置顶
  * [清单 1]，组内目录树分组 [清单 4]，目录折叠态在 tab store）→ 变更卡片（勾选 ⇄
@@ -46,11 +47,20 @@
  * 原样迁移；载荷组装 applyPatchSelection 留在主干）。data-* 锚面与词典键组逐字节
  * 不变；GroupSection/NodeRows 的 13 个钻透 props 已由 Phase 3·client 收尾合并为单一
  * TreeProps 对象透传（回调本体与闭包逐字保真，行为与 data-* 锚不变）。
+ *
+ * **0.5.0 会话池（提交序列 7；计划 v3 §3.7）**：inject 面带会话池访问器 + 文件历史导航
+ * 闭包（inject 结果按 (entry × 会话绑定) 缓存——见 session-pool.ts 头注）；会话坐标
+ * **恒取 inject 首参**（评审修复——不再从 tab.contentId 解析：openResource 把地址放进
+ * 当前在屏会话的面板，地址尾段可指向别的会话，以它为池键会把别的会话的状态与写动作
+ * 带进本面板；地址尾段只作 tab 身份，形状校验仍在）。本组件在 useEffect 里向池
+ * acquire/release（依赖 sessionId）；条目落地前渲染「检查中」空帧。状态源 / diff 缓存 /
+ * blame / 检查点 / 提交对话框 / 变更动作面全部取自会话条目——写操作
+ * （stage/unstage/discard/stash/冲突解决/恢复回合）的 wire 首参 `gitRepoScopeId` 由池在
+ * 铸造时绑定本会话，永远只落在本会话的仓库。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
-import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
 import type { DiffFile } from 'dsh-gitkit/types'
 import { parseGitChangesAddress } from '../addresses.js'
@@ -59,8 +69,6 @@ import { changesViewModel } from '../changes-view-model.js'
 // V3 批次四（[40]）：归因徽标 + 按归因筛选（checkpoint-view 纯函数半）。
 import { attributionBadgeView, attributionMap, filterChangesViewModel } from '../checkpoint-view.js'
 import type { AttributionBadgeView, AttributionFilter } from '../checkpoint-view.js'
-import type { GitChangesOpsFace } from '../changes-ops-face.js'
-import type { GitCommitDialogFace } from '../commit-dialog-face.js'
 import { assembleSelectedPatch, directionOfScope } from '../diff/patch-select.js'
 import type { PathNode } from '../group-paths.js'
 import { groupPaths } from '../group-paths.js'
@@ -70,12 +78,11 @@ import { initEmptyStateView } from '../init-empty-state.js'
 import { repoBindingView } from '../ui-model.js'
 import type { NS } from '../locales.js'
 import type { GitErrorLike } from '../remote/mount.js'
+import type { ChangesInjected } from '../session-faces.js'
+import type { SessionStores } from '../session-pool.js'
+import { useSessionState, useSessionStores } from '../session-pool.js'
 import { useAsyncAction } from '../hooks/useAsyncAction.js'
-import type { GitCheckpointState } from '../store/checkpoint-store.js'
-import type { GitBlameState } from '../store/git-blame-store.js'
-import type { GitStatusSourceState } from '../store/git-status-source.js'
 import { diffCacheKey } from '../store/git-changes-store.js'
-import type { GitChangesState } from '../store/git-changes-store.js'
 import type { ChangesTabStoreHandle } from '../store/changes-tab-store.js'
 import { ChangeCard } from './ChangeCard.js'
 // Phase 2·client：展开行 diff 装配区（diffOf 的组件半——分支序/锚面原样迁移）。
@@ -94,44 +101,6 @@ import { GitSubmodulePanel } from './GitSubmodulePanel.js'
 import { GitStashPanel } from './GitStashPanel.js'
 // Phase 2·client：CRLF 提示条（[56]——诊断拉取与折叠/关闭相位自包含）。
 import { GitCrlfBar } from './GitCrlfBar.js'
-
-/** 插件投给 tab body 的业务面（inject 工厂产物；hooks 由渲染器合成 use* 选择器）。 */
-export interface ChangesInjected {
-  hooks: {
-    /** 工作区状态源（④-D git-status-source）。 */
-    gitStatus: ObservableSnapshot<GitStatusSourceState>
-    /** 变更面板数据缓存（本模块 git-changes-store）。 */
-    gitChanges: ObservableSnapshot<GitChangesState>
-    /** blame 数据缓存（V2 批次二 [34]；D3=B -L 区间分片——git-blame-store）。 */
-    gitBlame: ObservableSnapshot<GitBlameState>
-    /** 检查点/归因数据缓存（V3 批次四 [39][40]——checkpoint-store，按需拉取范式）。 */
-    gitCheckpoint: ObservableSnapshot<GitCheckpointState>
-  }
-  loadDiff(scope: ChangeRow['scope'], path: string): void
-  stage(paths: readonly string[]): void
-  unstage(paths: readonly string[]): void
-  discard(paths: readonly string[]): void
-  /** 状态源手动刷新（R5 manual；状态错误条的重试动作）。 */
-  refresh(): void
-  /** 关闭写操作错误条。 */
-  dismissMutationError(): void
-  /** 提交对话框业务面（④-K；与 header 拉起方共享同一 apply 顶层闭包）。 */
-  commitDialog: GitCommitDialogFace
-  /** blame 首载（全区一次；V2 批次二 [34]）。 */
-  blameEnsure(path: string): void
-  /** blame 分片加载（-L start,end；D3=B 虚拟滚动联动；store 侧去重）。 */
-  blameEnsureRange(path: string, start: number, end: number): void
-  /** 时间线按需拉取（折叠区打开且 store 相位 idle 时——V3 批次四 [39]）。 */
-  checkpointEnsureTimeline(): void
-  /** 归因拉取（仓库可用且 store 相位 idle 时——V3 批次四 [40]）。 */
-  checkpointEnsureAttribution(): void
-  /** 回合文件 diff 懒加载（checkpointDiff 槽位——V3 批次四 [41]；sessionId 随行 = wire 判别半，评审收口）。 */
-  checkpointLoadDiff(seq: number, index: number, sessionId: string): void
-  /** 文件历史动作（[60]；跨 tab 意图 → 图 tab path 模式 + openResource 打开图 tab）。 */
-  openFileHistory(path: string): void
-  /** 批次三动作面（[10] stagePatch / [14] stash / [56] repoDiagnostics——changes-ops-face）。 */
-  changesOps: GitChangesOpsFace
-}
 
 /** tab body 组合 props（PropsRuntime ⊃ useTabInfo；PropsStore ⊃ useStore/actions）。 */
 export type GitChangesTabProps = PropsRuntime<'sidebar.right.pane.tab'>
@@ -280,28 +249,69 @@ function NodeRows(props: {
 }
 
 /**
- * 变更审查 tab body（注册 key = 'dsh-plugin.git.changes'）。
+ * 变更审查 tab body（注册 key = 'dsh-plugin.git.changes'）：向会话池取用本会话的数据面
+ * （useEffect 内 acquire/release，依赖 inject 首参的 sessionId），条目就绪后由
+ * {@link GitChangesTabBody} 承载业务面。
  * @param props - 框架组合 props。
  */
 export function GitChangesTab(props: GitChangesTabProps): ReactNode {
-  const {
-    useTabInfo, useStore, actions, useGitStatus, useGitChanges, useGitBlame, useGitCheckpoint,
-    loadDiff, stage, unstage, discard, refresh, dismissMutationError, commitDialog,
-    blameEnsure, blameEnsureRange, openFileHistory, changesOps, t,
-    checkpointEnsureTimeline, checkpointEnsureAttribution, checkpointLoadDiff,
-  } = props
+  const { useTabInfo, pool, t, sessionId } = props
   const { tab } = useTabInfo()
-  const coordinates = useMemo(() => parseGitChangesAddress(tab.contentId), [tab.contentId])
-  if (coordinates === undefined) {
+  // 地址形状校验（纵深防御——tab 定义的 canOpen 已挡在前）：body 只渲染本插件铸造的
+  // git-changes 地址，解析不过即抛。**不取地址里的 sessionId 当会话坐标**——地址尾段
+  // 只是 tab 身份（会话域地址让每会话一个 tab 实例），会话恒取 inject 首参。
+  const claimed = useMemo(() => parseGitChangesAddress(tab.contentId), [tab.contentId])
+  if (claimed === undefined) {
     throw new Error(`dsh-plugin-git: not a git-changes address "${tab.contentId}"`)
   }
-  const statusState = useGitStatus((state) => state)
-  const changesState = useGitChanges((state) => state)
-  const blameState = useGitBlame((state) => state)
-  const checkpointState = useGitCheckpoint((state) => state)
+  const stores = useSessionStores(sessionId, pool)
+  if (stores === null) {
+    // 条目落地前的检查态空帧（首帧 effect 前、且池中无同会话条目）。
+    return <p className='dsh-git-changes__empty' data-git-changes-empty='checking'>{t('header.checking')}</p>
+  }
+  return <GitChangesTabBody {...props} stores={stores} />
+}
+
+/** 业务体 props（会话条目已就绪——状态源/缓存/动作面取自 stores）。 */
+type GitChangesTabBodyProps = GitChangesTabProps & { stores: SessionStores }
+
+/**
+ * 变更审查 tab 业务体（会话条目已就绪）。
+ * @param props - 框架组合 props + 会话条目。
+ */
+function GitChangesTabBody(props: GitChangesTabBodyProps): ReactNode {
+  const { t, useStore, actions, openFileHistory, sessionId } = props
+  const { source, changes, blame, checkpoint, commitDialog, changesOps } = props.stores
+  const statusState = useSessionState(source.store)
+  const changesState = useSessionState(changes.store)
+  const blameState = useSessionState(blame.store)
+  const checkpointState = useSessionState(checkpoint.store)
   const selectedPath = useStore((state) => state.selectedPath)
   const expandedDirs = useStore((state) => state.expandedDirs)
   const pendingConfirm = useStore((state) => state.pendingConfirm)
+  // 条目动作闭包（useMemo [条目内 store + 会话坐标]——跨渲染稳定，等价 0.4.x inject 面
+  // 闭包的稳定性：下方多个 effect 以它们为依赖，逐渲染新建的闭包会让 effect 每帧重跑）。
+  const {
+    loadDiff, stage, unstage, discard, refresh, dismissMutationError,
+    blameEnsure, blameEnsureRange,
+    checkpointEnsureTimeline, checkpointEnsureAttribution, checkpointLoadDiff,
+    openHistory,
+  } = useMemo(() => ({
+    loadDiff: (scope: ChangeRow['scope'], path: string): void => { void changes.loadDiff(scope, path) },
+    stage: (paths: readonly string[]): void => { void changes.stage(paths) },
+    unstage: (paths: readonly string[]): void => { void changes.unstage(paths) },
+    discard: (paths: readonly string[]): void => { void changes.discard(paths) },
+    /** R5 manual 状态刷新（状态错误条的重试动作）。 */
+    refresh: (): void => { source.refresh() },
+    dismissMutationError: (): void => { changes.dismissMutationError() },
+    blameEnsure: (path: string): void => { void blame.ensure(path) },
+    blameEnsureRange: (path: string, start: number, end: number): void => { void blame.ensureRange(path, start, end) },
+    checkpointEnsureTimeline: (): void => { void checkpoint.ensureTimeline() },
+    checkpointEnsureAttribution: (): void => { void checkpoint.ensureAttribution() },
+    checkpointLoadDiff: (seq: number, index: number, sessionId: string): void => { void checkpoint.loadDiff(seq, index, sessionId) },
+    // [60] 文件历史：跨 tab 意图 → 图 tab path 模式——会话坐标由 inject 闭包绑定。
+    openHistory: (path: string): void => { openFileHistory(path) },
+  }), [source, changes, blame, checkpoint, openFileHistory])
   // ── V3 批次四（[39][40]）：时间线折叠区开合 + 归因筛选（声明先于下方的过滤 memo）──
   const [timelineOpen, setTimelineOpen] = useState(false)
   const [attributionFilter, setAttributionFilter] = useState<AttributionFilter>('all')
@@ -471,13 +481,13 @@ export function GitChangesTab(props: GitChangesTabProps): ReactNode {
   }
 
   const mutationError = changesState.mutationError
-  // 0.4.1 Phase 0（计划 §3.8）：顶栏绑定条视图（repoRoot 截断 + 会话短码 +「已固定」
-  // 徽标）。**读数可能仍旧**——快照来自全局单管线（最近会话），不保证是本会话仓库；
-  // 但写入已被 host fail-closed 挡住（writeGuard=ambiguity），用户至少能看见绑定值。
+  // 顶栏绑定条视图（计划 v3 §3.8/D6）：repoRoot 截断 + 会话短码 +「已固定」徽标。
+  // 0.5.0 起读数来自**本会话**的分片流（会话池条目——inject 首参的会话），0.4.x
+  // 「快照来自全局单管线、读数可能仍旧」的注记不再成立。
   // status 未就绪 ⇒ repoRoot null ⇒ 整条缺席。
   const binding = useMemo(
-    () => repoBindingView(statusState, coordinates.sessionId),
-    [statusState, coordinates.sessionId],
+    () => repoBindingView(statusState, sessionId),
+    [statusState, sessionId],
   )
   // ── Phase 3·client 收尾：组树透传面收敛（原 13 个逐 prop 钻透合并为单一对象——
   // 回调本体与闭包逐字保真，仅打包位一处；GroupSection/NodeRows 递归只拆 node/depth）。
@@ -491,7 +501,7 @@ export function GitChangesTab(props: GitChangesTabProps): ReactNode {
     onCheck,
     onAction,
     onRowKeyDown,
-    onHistory: openFileHistory,
+    onHistory: openHistory,
     onSubmoduleDetails: (path) => { setSubmodulePanelPath(path) },
     attributionOf: (path) => attributionBadgeView(attributionByPath.get(path)) ?? undefined,
     t,
@@ -531,7 +541,7 @@ export function GitChangesTab(props: GitChangesTabProps): ReactNode {
   const runInit = (): void => { void initAction.trigger() }
 
   return (
-    <div className='dsh-git-changes' data-git-changes='' data-git-changes-session={coordinates.sessionId}>
+    <div className='dsh-git-changes' data-git-changes='' data-git-changes-session={sessionId}>
       {/* 0.4.1 Phase 0（计划 §3.8）：顶栏绑定条——repoRoot（截断显示，title 全路径）+
           会话短码 + workspaceOverride「已固定」徽标。多窗口手测的「这条面板是谁」锚。 */}
       {binding.repoRoot !== null && (
@@ -617,7 +627,7 @@ export function GitChangesTab(props: GitChangesTabProps): ReactNode {
         <GitCheckpointTimeline
           open={timelineOpen}
           state={checkpointState}
-          sessionId={coordinates.sessionId}
+          sessionId={sessionId}
           baseRevision={statusState.status?.branch.oid ?? null}
           filter={attributionFilter}
           ops={changesOps}

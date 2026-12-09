@@ -2,8 +2,10 @@
  * dsh-gitkit — 变更面板数据缓存 store（本模块 ask §⑤；spec §3.2 C2）。
  *
  * **范式 A**：裸 `createSnapshotStore` observable，工厂函数（模块级句柄禁止——
- * map §3.4；ui-deliverables HostReadStore 的 generation/reset 语义同构）。root 作用域
- * （apply 顶层创建 + ctx.effect 清理）。
+ * map §3.4；ui-deliverables HostReadStore 的 generation/reset 语义同构）。**每会话一实例**
+ * （0.5.0 提交序列 7，计划 v3 §3.7：由 session-pool 的 acquire 铸在会话条目里，rpc 面
+ * 在池闭包按 sessionId 绑定——本 store 的消费面保持会话无关形状；生命周期 = 引用计数
+ * 归零 dispose，0.4.x 的 root 作用域单例退役）。
  *
  * diff 缓存：键 = `${revision}:${path}:${scope}`（本模块 ask：rev:path:scope）；
  * **revision 变化整体失效**——store 订阅状态源，状态源的 revision 递增（新帧被接受/
@@ -79,9 +81,9 @@ export interface GitChangesStore {
   discard(paths: readonly string[]): Promise<RemoteResult<DiscardResult>>
   /** 清除写操作错误条（面板关闭按钮）。 */
   dismissMutationError(): void
-  /** connection/reset：清缓存 + 代际递增（在途响应丢弃）+ 重对齐 revision。 */
+  /** connection/reset：清缓存 + 代际递增（在途响应丢弃）+ 重对齐 revision（会话池 resetAll 逐条目调）。 */
   reset(): void
-  /** 终结：退订状态源 + 代际递增（ctx.effect 清理半）。 */
+  /** 终结：退订状态源 + 代际递增（会话池 release 归零 / disposeAll 清理半）。 */
   dispose(): void
 }
 

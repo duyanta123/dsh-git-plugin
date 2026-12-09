@@ -7,9 +7,18 @@
  * V2 批次二扩面（plan §4.7）：菜单两新行（与当前分支比较 / 重置当前分支）+ 两个
  * 「非当前分支」子菜单的可见性模型（compare / reset——当前分支除外 + detached/unborn
  * 空清单）。
+ *
+ * **0.5.0 会话级改造**（提交序列 7；计划 v3 §7.2「会话域地址」）：header 视图模型对
+ * 两个 scope 域码的投影（error-map.UNAVAILABLE_CODES 同口径）；文件末是会话域地址的
+ * 纯函数面（addresses.ts：铸造 / 严格解析 / canOpen 认领，含提交图旧静态地址的
+ * 只读兼容 R5）。
  */
 
 import { describe, expect, it } from 'vitest'
+import {
+  GIT_GRAPH_ADDRESS, canOpenChangesAddress, canOpenGraphAddress, gitChangesAddress, gitGraphAddress,
+  parseGitChangesAddress, parseGitGraphAddress,
+} from '../../src/client/addresses.ts'
 import {
   badgeCount, branchCompareEntries, branchDeleteEntries, branchResetEntries, branchSubmenuEntries,
   confirmButtonEnabled, headerMenuItems, headerViewModel,
@@ -86,6 +95,25 @@ describe('headerViewModel — C1 渲染决策', () => {
       statusError: { code: 'gateway/service-unavailable', message: 'not ready' },
     }))
     expect(view.kind).toBe('checking')
+  })
+
+  it('0.5.0 两个 scope 域码与 no-repository 同口径（error-map.UNAVAILABLE_CODES 唯一权威）', () => {
+    // scope-unavailable：会话/目录不可解析（归档会话、子代理无目录）⇒ 无仓库空态，而非永驻检查中。
+    const unavailable = headerViewModel(mkState({
+      statusError: { code: 'git/scope-unavailable', message: 'gone', details: { sessionId: 'sess-1' } },
+      repo: { available: false, root: null, checking: false },
+    }))
+    expect(unavailable.kind).toBe('no-repo')
+    expect(unavailable.labelKey).toBe('header.noRepo')
+    expect(unavailable.actionsEnabled).toBe(false)
+    // session-workspace-unresolved：0.5.0 只剩 override 失效一种来源——同列不可用类。
+    const unresolved = headerViewModel(mkState({
+      statusError: { code: 'git/session-workspace-unresolved', message: 'override gone' },
+    }))
+    expect(unresolved.kind).toBe('no-repo')
+    // 不在不可用类的域码（如流上的瞬时失败）仍按检查态——判据不按 'git/' 前缀一刀切。
+    expect(headerViewModel(mkState({ statusError: { code: 'git/timeout', message: 'slow' } })).kind).toBe('checking')
+    expect(headerViewModel(mkState({ statusError: { code: 'git/scope-required', message: 'ambiguous' } })).kind).toBe('checking')
   })
 
   it('普通分支 → header.branch {name} + 角标 [清单 47]', () => {
@@ -334,5 +362,95 @@ describe('repoBindingView — 0.4.1 仓库绑定视图（计划 v3 §3.8/D6）',
     expect(view.repoRootShort.endsWith('repo-tail')).toBe(true)
     expect(view.repoRootShort.length).toBeLessThanOrEqual(57) // … + 56
     expect(view.fixed).toBe(false)
+  })
+})
+
+// ── 0.5.0 会话域地址（提交序列 7；计划 v3 §3.7 / §7.2「会话域地址」）──────────────────
+// 地址铸造/严格解析/canOpen 认领是纯函数（addresses.ts）——tab 路由的全部决策面在此，
+// 不依赖框架；「同地址幂等、不同 Session 各自一个 tab」由 tab-registry 的 contentId
+// 语义承接（addresses.ts 头注实读），这里只钉地址本身的形状空间。
+
+describe('0.5.0 — 会话域地址：铸造（gitChangesAddress / gitGraphAddress）', () => {
+  it('形状 = 前缀 + encodeURIComponent(sessionId) 单段；两会话地址必不同', () => {
+    expect(gitChangesAddress('sess-A')).toBe('dsh-resource://git-changes/session/sess-A')
+    expect(gitGraphAddress('sess-A')).toBe('dsh-resource://dsh-plugin.git/graph/sess-A')
+    expect(gitGraphAddress('sess-A')).not.toBe(gitGraphAddress('sess-B'))
+    expect(gitChangesAddress('sess-A')).not.toBe(gitChangesAddress('sess-B'))
+    // 新铸造的图地址带会话尾段，与 0.4.x 的旧静态地址形状不相交。
+    expect(gitGraphAddress('sess-A')).not.toBe(GIT_GRAPH_ADDRESS)
+    expect(GIT_GRAPH_ADDRESS).toBe('dsh-resource://dsh-plugin.git/graph')
+  })
+
+  it('特殊字符的会话 id 经 percent 编码成单段（斜杠/问号/井号/空格/中文/百分号），解码往返一致', () => {
+    const odd = 'a/b?c#d e%中文'
+    for (const mint of [gitChangesAddress, gitGraphAddress]) {
+      const address = mint(odd)
+      // 尾段（最后一个 '/' 之后）恰一段：编码后 id 内的斜杠不再裸露。
+      const tail = address.slice(address.lastIndexOf('/') + 1)
+      expect(tail.includes('/')).toBe(false)
+      expect(decodeURIComponent(tail)).toBe(odd)
+    }
+    expect(parseGitChangesAddress(gitChangesAddress(odd))?.sessionId).toBe(odd)
+    expect(parseGitGraphAddress(gitGraphAddress(odd))?.sessionId).toBe(odd)
+  })
+})
+
+describe('0.5.0 — 会话域地址：严格解析（parseGitChangesAddress / parseGitGraphAddress）', () => {
+  it('合法地址 → 会话坐标；往返一致', () => {
+    expect(parseGitChangesAddress('dsh-resource://git-changes/session/sess-A')).toEqual({ sessionId: 'sess-A' })
+    expect(parseGitGraphAddress('dsh-resource://dsh-plugin.git/graph/sess-A')).toEqual({ sessionId: 'sess-A' })
+    expect(parseGitGraphAddress(gitGraphAddress('x%2Fy'))).toEqual({ sessionId: 'x%2Fy' }) // '%' 自身被编码，解码只还原一次
+  })
+
+  it('本插件铸造之外的形状一律 undefined：异主机 / 异前缀 / 空段 / 多段 / 坏 percent 序列 / 前缀超集字符串', () => {
+    for (const address of [
+      'https://example.com/git-changes/session/sess-A', // 异主机
+      'dsh-resource://dsh-plugin.git/graph/sess-A', // 图地址不是变更地址
+      'dsh-resource://git-changes/session/', // 空段
+      'dsh-resource://git-changes/session/a/b', // 多段
+      'dsh-resource://git-changes/session/%E0%A4%A', // 坏 percent 序列
+      'dsh-resource://git-changes/sessionx/sess-A', // 前缀的超集字符串不算命中
+    ]) {
+      expect(parseGitChangesAddress(address), address).toBeUndefined()
+    }
+    for (const address of [
+      'dsh-resource://dsh-plugin.git/graph', // 旧静态地址无尾段（canOpen 单独认领，不在此列）
+      'dsh-resource://dsh-plugin.git/graph/', // 空段
+      'dsh-resource://dsh-plugin.git/graph/a/b', // 多段
+      'dsh-resource://dsh-plugin.git/graph/%ZZ', // 坏 percent 序列
+      'dsh-resource://dsh-plugin.git/graphx/sess-A', // 前缀超集
+      'dsh-resource://git-changes/session/sess-A', // 变更地址不是图地址
+    ]) {
+      expect(parseGitGraphAddress(address), address).toBeUndefined()
+    }
+  })
+})
+
+describe('0.5.0 — canOpen 认领谓词（tab 定义 canOpen；patterns 初筛后的严格判定）', () => {
+  it('变更审查：只认严格解析通过的会话域地址', () => {
+    expect(canOpenChangesAddress(gitChangesAddress('sess-A'))).toBe(true)
+    expect(canOpenChangesAddress('dsh-resource://git-changes/session/')).toBe(false)
+    expect(canOpenChangesAddress('dsh-resource://git-changes/session/a/b')).toBe(false)
+    expect(canOpenChangesAddress('dsh-resource://git-changes/sess-A')).toBe(false) // 缺 session 段
+    expect(canOpenChangesAddress(GIT_GRAPH_ADDRESS)).toBe(false)
+  })
+
+  it('提交图：认会话域地址，也认 0.4.x 旧静态地址（R5：保留一版只读兼容）', () => {
+    expect(canOpenGraphAddress(gitGraphAddress('sess-A'))).toBe(true)
+    expect(canOpenGraphAddress(GIT_GRAPH_ADDRESS)).toBe(true) // 旧链接/收藏仍可打开
+    // 旧静态地址的「近似形」不认领：尾斜杠 = 空段，不是合法形状。
+    expect(canOpenGraphAddress(`${GIT_GRAPH_ADDRESS}/`)).toBe(false)
+    expect(canOpenGraphAddress('dsh-resource://dsh-plugin.git/graphx')).toBe(false)
+    expect(canOpenGraphAddress('dsh-resource://dsh-plugin.git/')).toBe(false)
+    // 旧静态地址不是会话域地址：解析不出会话坐标（tab body 的会话来自 inject 首参）。
+    expect(parseGitGraphAddress(GIT_GRAPH_ADDRESS)).toBeUndefined()
+  })
+
+  it('patterns 与 canOpen 的分工：patterns 宽匹配（`dsh-plugin.git/**`）放进来的同主机其他路径被 canOpen 拒绝', () => {
+    // 同主机的其他路径会通过 patterns 初筛，必须由 canOpen 严格拒绝——
+    // 否则本插件会认领不属于自己的地址。
+    expect(canOpenGraphAddress('dsh-resource://dsh-plugin.git/compare')).toBe(false)
+    expect(canOpenGraphAddress('dsh-resource://dsh-plugin.git/')).toBe(false)
+    expect(canOpenGraphAddress('dsh-resource://dsh-plugin.git/graph/sess-A/extra')).toBe(false)
   })
 })

@@ -13,14 +13,20 @@
  * 分页（workflow ask §③）：滚动触发——可见范围末端进入 total-30 触发
  * `loadMore()`（single-writer 闸在 git-graph-store）；追加页后整表重跑布局
  * （computeGraphLayout 纯函数 useMemo），前缀行 lane 稳定（G2，lane-layout.ts）。
+ *
+ * **0.5.0 会话池（提交序列 7；计划 v3 §3.7）**：inject 面只带会话坐标 + 会话池访问器 +
+ * 跨槽位意图通道 + 导航闭包（inject 结果按 (entry × 会话绑定) 缓存——见 session-pool.ts
+ * 头注）。本组件在 useEffect 里向池 acquire/release（依赖 sessionId）；条目落地前渲染
+ * 「检查中」空帧。图缓存 / 状态源 / 对比缓存 / 管理面全部取自会话条目（每会话独立
+ * store——同 HEAD oid 的两仓天然隔离；图 tab 的会话坐标来自 inject 首参，故旧静态地址
+ * 打开的 tab 渲染的也是本会话的图）。跨槽位意图只消费**本会话**的（`intentForSession`
+ * 判别，非本会话意图原样保留不 consume——多窗口防串）。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
-import type { GitAdminFace } from '../admin-face.js'
 import { timeTravelOptions } from '../admin-view-model.js'
 import { computeGraphLayout } from '../graph/lane-layout.js'
 import { bucketArrivals, GRAPH_ROW_HEIGHT, GraphLaneSvg } from '../graph/graph-svg.js'
@@ -29,16 +35,16 @@ import { searchEmptyResult, searchFilterChips } from '../graph-search.js'
 import { comparePanelView } from '../graph-compare.js'
 // V2 批次四（[8]）：非 git 目录空态引导卡片的纯视图模型（plan §6.6）。
 import { initEmptyStateView } from '../init-empty-state.js'
-import { wipNodeViewModel } from '../wip-node.js'
 import type { NS } from '../locales.js'
 import type { InitResult } from 'dsh-gitkit/types'
 import type { GitErrorLike, RemoteResult } from '../remote/mount.js'
-import type { GitCompareState } from '../store/git-compare-store.js'
-import type { GitGraphState } from '../store/git-graph-store.js'
+import type { GraphInjected } from '../session-faces.js'
+import type { SessionStores } from '../session-pool.js'
+import { useSessionState, useSessionStores } from '../session-pool.js'
 import { GRAPH_LOAD_MORE_TAIL } from '../store/git-graph-store.js'
-import type { GraphIntentState } from '../store/graph-intent-store.js'
-import type { GitStatusSourceState } from '../store/git-status-source.js'
+import { intentForSession } from '../store/graph-intent-store.js'
 import type { GraphTabStoreHandle } from '../store/graph-tab-store.js'
+import { wipNodeViewModel } from '../wip-node.js'
 import { useAsyncAction } from '../hooks/useAsyncAction.js'
 import { CommitDetailPanel } from './commit-detail-panel.js'
 import { GitComparePanel } from './GitComparePanel.js'
@@ -47,50 +53,6 @@ import { GitErrorNotice } from './GitErrorNotice.js'
 // V2 批次四（[8]）：非 git 目录空态引导卡片（变更 tab 同款 JSX 的共享组件收口）。
 import { GitInitCard } from './GitInitCard.js'
 import { GitTagCreateDialog } from './GitTagCreateDialog.js'
-
-/** 插件投给 tab body 的业务面（inject 工厂产物；hooks 由渲染器合成 use* 选择器）。 */
-export interface GraphInjected {
-  hooks: {
-    /** 提交图数据缓存（本模块 git-graph-store，root 作用域）。 */
-    gitGraph: ObservableSnapshot<GitGraphState>
-    /** 工作区状态源（④-D；unborn/无仓库空态判据 + WIP 节点数据源）。 */
-    gitStatus: ObservableSnapshot<GitStatusSourceState>
-    /** 跨槽位意图通道（V2 批次二：header 对比入口 / changes 文件历史 → 本 tab 模式）。 */
-    gitIntent: ObservableSnapshot<GraphIntentState>
-    /** 分支对比面板数据缓存（[36]；git-compare-store，root 作用域）。 */
-    gitCompare: ObservableSnapshot<GitCompareState>
-  }
-  /** 追加一页（single-writer 闸在 store）。 */
-  loadMore(): void
-  /** 清窗重载（错误条 log/仓库级来源的重试动作）。 */
-  reload(): void
-  /** 重取 refs 快照（错误条 refs 来源的重试动作——P2 路由修复）。 */
-  refreshRefs(): void
-  /** 详情/文件 patch 懒加载（path=null 列表态；path 给定 patch 态）。 */
-  showCommit(oid: string, path: string | null): void
-  /** 管理面业务面（V2 批次一 tag chip 菜单；V2 批次二时间旅行/abort 消费半）。 */
-  admin: GitAdminFace
-  /** 打开变更面板（WIP 节点点击意图 [38]；会话域地址由 apply 半以 sessionId 铸造）。 */
-  openChanges(): void
-  /**
-   * [8] 初始化动作（V2 批次四；apply 半以 changesOps.initRepository 闭包注入——
-   * 图 tab 的空态引导卡片消费）。成功后状态帧由 host afterWrite 通知驱动
-   * （workspace unresolved → resolved，流不断开——plan §6.3），无需手动刷新。
-   */
-  initRepository(): Promise<RemoteResult<InitResult>>
-  /** 顶栏搜索过滤提交（[35]；store 半归一化 + 变化清窗重载）。 */
-  setSearchFilter(query: string, author: string): void
-  /** 单文件历史 path 模式开合（[60]；path=null 退出）。 */
-  setHistoryPath(path: string | null): void
-  /** 对比面板：打开（base 半）并拉取（[36]）。 */
-  compareOpen(base: string): void
-  /** 对比面板：关闭恢复全图。 */
-  compareClose(): void
-  /** 对比面板：错误重试。 */
-  compareRetry(): void
-  /** 消费跨槽位意图（intent store 清空——消费完成信号）。 */
-  consumeIntent(): void
-}
 
 /** tab body 组合 props（PropsRuntime ⊃ useTabInfo；PropsStore ⊃ useStore/actions）。 */
 export type GitGraphTabProps = PropsRuntime<'sidebar.right.pane.tab'>
@@ -104,19 +66,54 @@ type GraphTaskResult = Promise<RemoteResult<unknown>>
 type GraphTask = () => GraphTaskResult
 
 /**
- * 提交图 tab body（注册 key = 'dsh-plugin.git.graph'）。
+ * 提交图 tab body（注册 key = 'dsh-plugin.git.graph'）：向会话池取用本会话数据面
+ * （useEffect 内 acquire/release，依赖 inject 首参的 sessionId），条目就绪后由
+ * {@link GitGraphTabBody} 承载业务面。
  * @param props - 框架组合 props。
  */
 export function GitGraphTab(props: GitGraphTabProps): ReactNode {
+  const stores = useSessionStores(props.sessionId, props.pool)
+  if (stores === null) {
+    // 条目落地前的检查态空帧（首帧 effect 前、且池中无同会话条目）。
+    return <p className='dsh-git-graph__status' data-git-graph-status='checking'>{props.t('header.checking')}</p>
+  }
+  return <GitGraphTabBody {...props} stores={stores} />
+}
+
+/** 业务体 props（会话条目已就绪——图缓存/状态源/对比缓存/管理面取自 stores）。 */
+type GitGraphTabBodyProps = GitGraphTabProps & { stores: SessionStores }
+
+/**
+ * 提交图 tab 业务体（会话条目已就绪）。
+ * @param props - 框架组合 props + 会话条目。
+ */
+function GitGraphTabBody(props: GitGraphTabBodyProps): ReactNode {
+  const { t, useStore, actions, sessionId, openChanges, graphIntent } = props
+  const { graph: graphStore, source, compare: compareStore, admin, changesOps } = props.stores
+  // `graph` = 图缓存快照（体内历史命名沿用 0.4.x）；图 store 本体 = graphStore。
+  const graph = useSessionState(graphStore.store)
+  const status = useSessionState(source.store)
+  const intent = useSessionState(graphIntent.store)
+  const compareState = useSessionState(compareStore.store)
+  // 条目动作闭包（useMemo [条目内 store]——跨渲染稳定，等价 0.4.x inject 面闭包的稳定性：
+  // 下方多个 effect 以它们为依赖，逐渲染新建的闭包会让 effect 每帧重跑）。
   const {
-    t, useStore, actions, useGitGraph, useGitStatus, useGitIntent, useGitCompare,
-    loadMore, reload, refreshRefs, showCommit, admin, openChanges, initRepository,
+    loadMore, reload, refreshRefs, showCommit, initRepository,
     setSearchFilter, setHistoryPath, compareOpen, compareClose, compareRetry, consumeIntent,
-  } = props
-  const graph = useGitGraph((state) => state)
-  const status = useGitStatus((state) => state)
-  const intent = useGitIntent((state) => state)
-  const compareState = useGitCompare((state) => state)
+  } = useMemo(() => ({
+    loadMore: (): void => { void graphStore.loadMore() },
+    reload: (): void => { void graphStore.reloadLog() },
+    refreshRefs: (): void => { void graphStore.refreshRefs() },
+    showCommit: (oid: string, path: string | null): void => { void graphStore.showCommit(oid, path) },
+    // [8] 初始化动作（变更动作面的 initRepository 窄化注入——同会话条目）。
+    initRepository: (): Promise<RemoteResult<InitResult>> => changesOps.initRepository(),
+    setSearchFilter: (query: string, author: string): void => { graphStore.setSearchFilter(query, author) },
+    setHistoryPath: (path: string | null): void => { graphStore.setHistoryPath(path) },
+    compareOpen: (base: string): void => { void compareStore.open(base) },
+    compareClose: (): void => { compareStore.close() },
+    compareRetry: (): void => { void compareStore.retry() },
+    consumeIntent: (): void => { graphIntent.consumeSession(sessionId) },
+  }), [graphStore, compareStore, changesOps, graphIntent, sessionId])
   const selectedOid = useStore((state) => state.selectedOid)
   const detailPath = useStore((state) => state.detailPath)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -171,13 +168,16 @@ export function GitGraphTab(props: GitGraphTabProps): ReactNode {
   }
 
   // ── 跨槽位意图消费（V2 批次二 [36]/[60]）：compare → 对比面板；path → path 模式 ──
+  // 0.5.0 会话判别（计划 v3 §3.7）：只消费本会话的槽（intentForSession）；其余会话的
+  // 意图原样保留（留给对应会话的图 tab——keepMounted 多 tab 并存时互不抢，也不被
+  // 别人的 consume 清掉）。
   useEffect(() => {
-    const request = intent.request
-    if (request === null) return
-    if (request.kind === 'compare') compareOpen(request.base)
-    else setHistoryPath(request.path)
+    const own = intentForSession(intent, sessionId)
+    if (own === null) return
+    if (own.kind === 'compare') compareOpen(own.base)
+    else setHistoryPath(own.path)
     consumeIntent()
-  }, [intent.request, compareOpen, setHistoryPath, consumeIntent])
+  }, [intent, sessionId, compareOpen, setHistoryPath, consumeIntent])
 
   /** [37] 时间旅行确认后的执行半（acknowledged + baseRevision 组装在纯半 timeTravelOptions；
       acknowledged 语义 = UI 已过确认闸——原实现同口径，task 组装在闸前完成）。 */
@@ -430,7 +430,8 @@ export function GitGraphTab(props: GitGraphTabProps): ReactNode {
         </div>
       )}
       {/* WIP 未提交节点（[38]）：图首页顶部合成行（clean/不可用 ⇒ 不渲染）；
-          点击 → 变更面板（会话域地址，openChanges 由 apply 半铸造）。 */}
+          点击 → 变更面板（会话域地址——openChanges 由 session-faces 以本 tab 的会话铸造，
+          0.5.0 会话版跳转）。 */}
       {homeMode && wip !== null && (
         <button
           type='button'

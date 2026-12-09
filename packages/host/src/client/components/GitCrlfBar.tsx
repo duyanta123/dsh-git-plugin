@@ -22,7 +22,7 @@ import { crlfBarView } from '../changes-view-model.js'
 export interface GitCrlfBarProps {
   /** 仓库可用投影（false ⇒ 不拉诊断——view.available 直传）。 */
   available: boolean
-  /** 变更动作面（repoDiagnostics 消费半——apply 顶层单例闭包）。 */
+  /** 变更动作面（repoDiagnostics 消费半——会话池条目闭包，每会话一实例）。 */
   ops: GitChangesOpsFace
   /** 词典翻译（拉起方 bind 后传入——本组件不直接注册 locale）。 */
   t: TranslateNS<typeof NS>

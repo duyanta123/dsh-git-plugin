@@ -25,7 +25,7 @@ export interface GitSubmodulePanelProps {
   open: boolean
   /** 词典 t（拉起方 bind 后传入——本组件不直接注册 locale）。 */
   t: TranslateNS<typeof NS>
-  /** 变更动作面（submoduleStatus 消费半；apply 顶层单例闭包）。 */
+  /** 变更动作面（submoduleStatus 消费半；会话池条目闭包，每会话一实例）。 */
   ops: GitChangesOpsFace
   /** 关框（关闭按钮 / Esc / 遮罩点击）。 */
   onClose(): void

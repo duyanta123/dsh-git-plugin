@@ -3,7 +3,8 @@
  * spec §3.2 GitHostReadState 的 log 窗口切片）。
  *
  * **范式 A**：裸 `createSnapshotStore` observable，工厂函数（模块级句柄禁止——map
- * §3.4）；root 作用域（apply 顶层创建 + ctx.effect 清理）。形状：
+ * §3.4）；每会话一实例（0.5.0 提交序列 7，计划 v3 §3.7：session-pool 的 acquire 铸在
+ * 会话条目里，rpc 面在池闭包按 sessionId 绑定）。形状：
  *   - `log`：追加式窗口（children-first；spec §3.2「appendRowsAtCursor 语义」——
  *     本实现的追加 = 纯 push + oid 去重，分页窗口是全量 walk 的无重叠前缀）；
  *     `loadMoreInFlight` 为 **single-writer** 闸（spec §3.3.4；GitLens graphSession
@@ -14,12 +15,15 @@
  *   - `filter`：log 过滤态（V2 批次二 [35]/[60]——搜索两维 + 单文件历史 path；
  *     分页状态机不动，过滤只改 log 附加参数并触发清窗重载）。
  *
- * 失效语义（spec §1.9/§2.3 + F7 任务口径）：host 对 log/refs/show 无缓存，client
- * 的失效由 **状态订阅** 承担——status 源的 `branch.oid` 变化（提交/切分支）→
- * reloadLog + refreshRefs（旧窗口对新历史无意义，spec §3.3.4「commit/pull 后
- * reloadLog」）；revision 变化但 oid 不变（工作区抖动）→ 不动图。connection/reset
- * → reset()（清缓存 + 回到「未见过分支」哨兵 → 立即按当前快照重载）。refs 的
- * 非 oid 变化（fetch 更新远端引用）v1 不追踪——记 ModuleResult.openIssues。
+ * 失效语义（spec §1.9/§2.3 + F7 任务口径；0.5.0 会话池补 repoRoot 双保险）：host 对
+ * log/refs/show 无缓存，client 的失效由 **状态订阅** 承担——status 源的 `branch.oid`
+ * 变化（提交/切分支）→ reloadLog + refreshRefs（旧窗口对新历史无意义，spec §3.3.4
+ * 「commit/pull 后 reloadLog」）；**repoRoot 变化（worktree enter/exit、目录恢复）
+ * → 强制 reset()（双保险半）**——同 HEAD oid 的两仓由每会话独立 store 天然隔离
+ * （主保险，计划 v3 §3.7），本 store 存活期内换仓的残余面（同 oid 跨仓的 log/详情
+ * 缓存不可信）由此兜住；revision 变化但 oid/repoRoot 不变（工作区抖动）→ 不动图。
+ * connection/reset → reset()（清缓存 + 回到「未见过分支」哨兵 → 立即按当前快照重载）。
+ * refs 的非 oid 变化（fetch 更新远端引用）v1 不追踪——记 ModuleResult.openIssues。
  */
 
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -116,9 +120,10 @@ export interface GitGraphStore {
   setSearchFilter(query: string, author: string): void
   /** 单文件历史 path 模式（[60]）：path 非 null ⇒ log 携带 {path, follow:true}；变化 ⇒ 清窗重载。 */
   setHistoryPath(path: string | null): void
-  /** connection/reset：清全部缓存 + 代际递增（在途响应丢弃）+ 立即按当前快照重载。 */
+  /** connection/reset：清全部缓存 + 代际递增（在途响应丢弃）+ 立即按当前快照重载
+   *  （会话池 resetAll 逐条目调；repoRoot 变化的双保险共用同一全清口）。 */
   reset(): void
-  /** 终结：退订状态源 + 代际递增（ctx.effect 清理半）。 */
+  /** 终结：退订状态源 + 代际递增（会话池 release 归零 / disposeAll 清理半）。 */
   dispose(): void
 }
 
@@ -145,6 +150,11 @@ export function createGitGraphStore(rpc: GitGraphRpcFace, status: GitGraphStatus
    * 创建时不加载：没有快照就没有可比的游标，等第一帧真实状态再拉图）。
    */
   let lastBranchOid: string | null | undefined = undefined
+  /**
+   * 最近一次见到的 repoRoot（undefined = 尚未见过任何 status 帧；0.5.0 会话池
+   * repoRoot 双保险——计划 v3 §3.7「保留 repoRoot 变化强制 reset()」）。
+   */
+  let lastRepoRoot: string | undefined = undefined
   // in-flight 去重 + 代际丢弃 + finally 清理的骨架闸（store/task-gate.ts——Phase 2·client
   // 收敛）：代际计数与 showCommit 的详情在途登记由闸承接；reloadLog/refreshRefs/loadMore
   // 无 key 化去重（single-writer 闸/无条件任务），代际捕获走 gate.guard()。
@@ -164,10 +174,36 @@ export function createGitGraphStore(rpc: GitGraphRpcFace, status: GitGraphStatus
     return filter.path !== null ? { ...base, path: filter.path, follow: true } : base
   }
 
-  /** branch.oid 变化 → 清窗重载 + refs 重取（失效语义见文件头；无快照时不记游标）。 */
+  /** connection/reset 与 repoRoot 双保险共用的全清口：清缓存 + 游标归零（含
+   *  lastRepoRoot——归零后下一次 reconcile 重新记录，不误判「换仓」二次清空）
+   *  + 立即按当前快照重载。函数声明（非 const）——reconcile 在工厂装配期即被
+   *  调用，走提升引用。 */
+  function resetAll(): void {
+    gate.forget()
+    lastBranchOid = undefined
+    lastRepoRoot = undefined
+    store.update((draft) => {
+      draft.refs = null
+      draft.refsError = null
+      draft.log = { ...INITIAL_LOG, commits: [] }
+      draft.details = {}
+      draft.filter = { ...EMPTY_LOG_FILTER }
+    })
+    reconcile()
+  }
+
+  /** branch.oid 变化 → 清窗重载 + refs 重取（失效语义见文件头；无快照时不记游标）。
+   *  repoRoot 变化 → 强制 reset 双保险：本 store 存活期内换仓（worktree enter/exit、
+   *  目录恢复）时旧仓铸就的 log 窗口/详情缓存/过滤态一并清空——同 oid 跨仓不可信。 */
   const reconcile = (): void => {
     const snapshot = status.store.getSnapshot().status
     if (snapshot === null) return
+    const repoRoot = snapshot.repoRoot
+    if (lastRepoRoot !== undefined && repoRoot !== lastRepoRoot) {
+      resetAll()
+      return
+    }
+    lastRepoRoot = repoRoot
     const oid = snapshot.branch.oid ?? null
     if (oid === lastBranchOid) return
     lastBranchOid = oid
@@ -367,18 +403,7 @@ export function createGitGraphStore(rpc: GitGraphRpcFace, status: GitGraphStatus
       })
       void reloadLog()
     },
-    reset() {
-      gate.forget()
-      lastBranchOid = undefined
-      store.update((draft) => {
-        draft.refs = null
-        draft.refsError = null
-        draft.log = { ...INITIAL_LOG, commits: [] }
-        draft.details = {}
-        draft.filter = { ...EMPTY_LOG_FILTER }
-      })
-      reconcile()
-    },
+    reset: resetAll,
     dispose() {
       gate.forget()
       unsubscribe()

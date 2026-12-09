@@ -7,10 +7,17 @@
  * ui-model.confirmButtonEnabled（GitConfirmDialog 同款——本 spec 断言双层闸接线）。
  * 相对时间半复用 blame-view.relativeTime（blame-view.spec 既有覆盖——本 spec 只钉
  * checkpointTimeView 的组合语义：词典半/绝对文本半/解析失败回落）。
+ *
+ * **0.5.0 会话池化**（提交序列 7；计划 v3 §7.2「会话池隔离」）：被测面扩到 checkpoint
+ * store（src/client/store/checkpoint-store.ts——此前只覆盖纯视图模型）：store 的窄 rpc
+ * 面保持会话无关，每会话一实例由会话池铸造；文件末经真实池验证两会话互不串 +
+ * 豁免方法（checkpointList / checkpointDiff）不吃 scope 首参。
  */
 
 import { describe, expect, it } from 'vitest'
 import type { AttributionEntry, CheckpointEntry, FileChange } from 'dsh-gitkit/types'
+import type { GitRpcFace } from '../../src/client/remote/mount.ts'
+import { createSessionPool } from '../../src/client/session-pool.ts'
 import {
   attributionBadgeView, attributionLabelKey, attributionMap, checkpointDiffFile, checkpointReasonView,
   checkpointTimeView, currentSessionEntries, filterChangesViewModel, groupCheckpointTurns, initialRestoreState,
@@ -19,6 +26,7 @@ import {
 import type { RestoreEvent, RestoreMachineState } from '../../src/client/checkpoint-view.ts'
 import { confirmButtonEnabled } from '../../src/client/ui-model.ts'
 import type { ChangeGroupModel, ChangeRow, ChangesViewModel } from '../../src/client/changes-view-model.ts'
+import { FakePoolRpc, mkSnapshot, settle, statusFrame } from './support.ts'
 
 // ── 夹具 ────────────────────────────────────────────────────────────────────
 
@@ -490,5 +498,74 @@ describe('reduceRestore（恢复流程状态机——discard 三重守卫范式�
       { type: 'confirm', baseRevision: CONFIRMED_BASE },
     )
     expect(reduceRestore(running, { type: 'toggleCheckbox' })).toBe(running)
+  })
+})
+
+// ── 0.5.0 会话池化（提交序列 7；计划 v3 §7.2「会话池隔离」）────────────────────────
+// checkpoint store 经真实会话池：窄 rpc 面（GitCheckpointRpcFace）保持会话无关，每会话
+// 一实例由 session-pool acquire 铸造——会话绑定落在池闭包。
+
+describe('0.5.0 — 会话池隔离（checkpoint store：每会话一实例）', () => {
+  function setupPool() {
+    const rpc = new FakePoolRpc()
+    rpc.on('checkpointList', () => ({ ok: true, value: { entries: [mkEntry(3, 1, '2026-11-14T09:00:00.000Z', null)] } }))
+    // 归因按会话应答：路径带会话名——两会话的内容各归其会话。
+    rpc.on('attributionGet', (sessionId: string) => ({ ok: true, value: { entries: [mkAttribution(`${sessionId}.ts`, 'user')] } }))
+    rpc.on('checkpointDiff', () => ({ ok: true, value: { kind: 'binary', path: 'a.ts', display: 'a.ts' } }))
+    const pool = createSessionPool(rpc as unknown as GitRpcFace, { onOpenFailed: () => {} })
+    const a = pool.acquire('sess-A')
+    const b = pool.acquire('sess-B')
+    return { rpc, pool, a, b }
+  }
+
+  it('attributionGet 带 sessionId 首参；checkpointList / checkpointDiff 是豁免方法（实参不吃 scope 首参）', async () => {
+    const { rpc, pool, a } = setupPool()
+    await a.checkpoint.ensureTimeline()
+    await a.checkpoint.ensureAttribution()
+    await a.checkpoint.loadDiff(3, 0, 'sess-A')
+    // 豁免：arity 不变（checkpointList(limit) 一参）。
+    expect(rpc.callsOf('checkpointList')).toEqual([[null]])
+    // scope 方法：sessionId 逐位透传为首参。
+    expect(rpc.callsOf('attributionGet')).toEqual([['sess-A']])
+    // 豁免：sessionId 是 wire 判别半（options 内），不占首参位。
+    expect(rpc.callsOf('checkpointDiff')).toEqual([[{ seq: 3, index: 0, sessionId: 'sess-A' }]])
+    pool.disposeAll()
+  })
+
+  it('两会话各自的时间线/归因段；A 的 revision 推进只把 A 的段打回 idle', async () => {
+    const { rpc, pool, a, b } = setupPool()
+    await settle()
+    rpc.streamOf('sess-A').push(statusFrame(mkSnapshot({ repoRoot: 'D:/repo-A' })))
+    rpc.streamOf('sess-B').push(statusFrame(mkSnapshot({ repoRoot: 'D:/repo-B' })))
+    await settle()
+    await a.checkpoint.ensureTimeline()
+    await a.checkpoint.ensureAttribution()
+    await b.checkpoint.ensureAttribution()
+    expect(a.checkpoint.store.getSnapshot().attribution.entries[0]?.path).toBe('sess-A.ts')
+    expect(b.checkpoint.store.getSnapshot().attribution.entries[0]?.path).toBe('sess-B.ts')
+    expect(a.checkpoint.store.getSnapshot().timeline.phase).toBe('ready')
+    // A 的新帧（内容签名变化 → A 的 revision 递增）：A 的两段回 idle；B 原样。
+    rpc.streamOf('sess-A').push(statusFrame(mkSnapshot({ repoRoot: 'D:/repo-A', clean: false })))
+    await settle()
+    expect(a.checkpoint.store.getSnapshot().timeline.phase).toBe('idle')
+    expect(a.checkpoint.store.getSnapshot().attribution.phase).toBe('idle')
+    expect(b.checkpoint.store.getSnapshot().attribution.phase).toBe('ready')
+    expect(b.checkpoint.store.getSnapshot().attribution.entries[0]?.path).toBe('sess-B.ts')
+    pool.disposeAll()
+  })
+
+  it('diff 槽键含会话名（两会话同 seq 不共享槽位）；resetAll 逐条目清且条目不出池', async () => {
+    const { pool, a, b } = setupPool()
+    await a.checkpoint.loadDiff(1, 0, 'sess-A')
+    await b.checkpoint.loadDiff(1, 0, 'sess-B')
+    expect(Object.keys(a.checkpoint.store.getSnapshot().diffs)).toEqual(['sess-A:1:0'])
+    expect(Object.keys(b.checkpoint.store.getSnapshot().diffs)).toEqual(['sess-B:1:0'])
+    // connection/reset「清池」= 逐条目 reset（对象身份保稳——已挂载面板持有的 store 不换）。
+    pool.resetAll()
+    expect(a.checkpoint.store.getSnapshot().diffs).toEqual({})
+    expect(b.checkpoint.store.getSnapshot().diffs).toEqual({})
+    expect(pool.peek('sess-A')).toBe(a)
+    expect(pool.peek('sess-B')).toBe(b)
+    pool.disposeAll()
   })
 })

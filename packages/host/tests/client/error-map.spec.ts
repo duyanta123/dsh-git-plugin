@@ -3,12 +3,25 @@
  * Record<GitCode, …> 的穷尽在编译面（host 增删域码即编译错）；本文件运行期再锁
  * ① 全域码都有条目且键值恰等；② 条目的词典键在 zh/en 都存在；③ 动作清单 = spec
  * §3.4 的清单；④ 视图模型（params/details 脱敏/陌生码回落/gateway 条目）。
+ *
+ * **0.5.0 会话级改造**（提交序列 7；计划 v3 §3.7 错误映射行）：gateway 保留码表
+ * 扩到七键（spec 三码 + lookup 面四码 → 统一 `refresh.hint` 无动作）；两个 scope
+ * 域码的条目（scope-required 无动作 / scope-unavailable 带 retry——会话归档恢复后
+ * 可重解析）；不可用类域码判据 `isUnavailableCode`（三码同列，状态源/header/变更
+ * 面板共用的唯一权威）。
  */
 
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { GitCode } from '../../src/client/error-map.ts'
-import { ERROR_MAP, GATEWAY_MAP, errorMapEntry, errorNoticeView } from '../../src/client/error-map.ts'
+import {
+  ERROR_MAP, GATEWAY_MAP, REFRESH_HINT_CODES, UNAVAILABLE_CODES, errorMapEntry, errorNoticeView, isUnavailableCode,
+} from '../../src/client/error-map.ts'
+import { GitErrorNotice } from '../../src/client/components/GitErrorNotice.tsx'
 import { gitEn, gitZh } from '../../src/client/locales.ts'
+import { zhT } from './support.ts'
 
 /** host 包声明过的域码全集（GitCode 类型面镜像；host 增删码时先编译错后改此表）。 */
 const ALL_GIT_CODES: readonly GitCode[] = [
@@ -94,13 +107,127 @@ describe('动作清单 = spec §3.4', () => {
     expect(errorMapEntry('git/no-repository')?.actions ?? []).toEqual([])
   })
 
-  it('gateway 保留码三键齐备；陌生 code → null（client 容忍陌生码）', () => {
+  it('gateway 保留码七键齐备（spec §3.4 三码 + 0.5.0 lookup 面四码）；陌生 code → null（client 容忍陌生码）', () => {
     expect(Object.keys(GATEWAY_MAP).sort()).toEqual([
       'gateway/cancelled', 'gateway/input-invalid', 'gateway/service-unavailable',
+      ...REFRESH_HINT_CODES,
     ].sort())
     expect(errorMapEntry('git/__totally-unknown__')).toBeNull()
     expect(errorMapEntry('gateway/not-a-code')).toBeNull()
     expect(errorMapEntry('')).toBeNull()
+  })
+})
+
+// ── 0.5.0 会话级改造的错误映射（提交序列 7；计划 v3 §3.7 错误映射行）────────────────
+
+describe('0.5.0 — scope 域码与 lookup 面四码的条目', () => {
+  it('git/scope-required（写作用域歧义/无上下文）：{reason} 插值、无动作（fail-closed 的说明面——重试无意义）', () => {
+    const view = errorNoticeView({
+      code: 'git/scope-required', message: 'ambiguous', details: { reason: 'ambiguous-session-workspace' },
+    })
+    expect(view.key).toBe('error.scope-required')
+    expect(view.params).toEqual({ reason: 'ambiguous-session-workspace' })
+    expect(view.actions).toEqual([])
+    // 词典插值位在位（zh/en 双语）。
+    expect(gitZh['error.scope-required']).toContain('{reason}')
+    expect(gitEn['error.scope-required']).toContain('{reason}')
+    // details 形状漂移 ⇒ 空串插值不炸。
+    expect(errorNoticeView({ code: 'git/scope-required', message: 'x', details: undefined }).params).toEqual({ reason: '' })
+  })
+
+  it('git/scope-unavailable（会话/目录不可解析）：{sessionId} 如实插值 + retry 动作（会话归档→恢复后重解析即成功）', () => {
+    const view = errorNoticeView({
+      code: 'git/scope-unavailable', message: 'gone', details: { sessionId: 'sess-9' },
+    })
+    expect(view.key).toBe('error.scope-unavailable')
+    expect(view.params).toEqual({ sessionId: 'sess-9' })
+    expect(view.actions).toEqual(['retry'])
+    expect(gitZh['error.scope-unavailable']).toContain('{sessionId}')
+    expect(gitEn['error.scope-unavailable']).toContain('{sessionId}')
+    expect(errorMapEntry('git/scope-unavailable')?.actions).toEqual(['retry'])
+    // details 形状漂移 ⇒ 空串插值不炸。
+    expect(errorNoticeView({ code: 'git/scope-unavailable', message: 'gone', details: undefined }).params).toEqual({ sessionId: '' })
+  })
+
+  it('lookup 面四码（REFRESH_HINT_CODES）→ 统一 refresh.hint、无动作（装配错配重试修不好——硬刷新换新 bundle）', () => {
+    expect([...REFRESH_HINT_CODES]).toEqual([
+      'gateway/arguments-invalid', 'gateway/lookup-unavailable', 'gateway/lookup-not-found', 'gateway/provider-mismatch',
+    ])
+    for (const code of REFRESH_HINT_CODES) {
+      const view = errorNoticeView({ code, message: 'lookup failed', details: { field: 'x' } })
+      expect(view.key, code).toBe('refresh.hint')
+      expect(view.actions, code).toEqual([])
+      expect(view.params, code).toEqual({})
+      expect(view.fallbackText, code).toBeNull()
+      expect(GATEWAY_MAP[code], code).toEqual({ key: 'refresh.hint' })
+    }
+    // 词条 zh/en 在场且语义是「刷新页面」（旧浏览器缓存的 client 半对新 host）。
+    expect(gitZh['refresh.hint']).toContain('刷新')
+    expect(gitEn['refresh.hint']).toContain('Refresh')
+    // 既有三码的条目不被四码扩表波及。
+    expect(errorMapEntry('gateway/service-unavailable')).toEqual({ key: 'error.gateway-service-unavailable', actions: ['retry'] })
+    expect(errorMapEntry('gateway/cancelled')?.key).toBe('error.gateway')
+    expect(errorMapEntry('gateway/input-invalid')?.key).toBe('error.gateway')
+  })
+
+  it('git/session-workspace-unresolved 在 0.5.0 归入 override 失效提示（唯一来源 = 配置目录不可解析）', () => {
+    expect(errorMapEntry('git/session-workspace-unresolved')?.key).toBe('error.session-workspace-unresolved')
+    expect(errorMapEntry('git/session-workspace-unresolved')?.actions ?? []).toEqual([])
+    for (const dictionary of [gitZh, gitEn]) {
+      const text = (dictionary as Record<string, string>)['error.session-workspace-unresolved'] ?? ''
+      expect(text).toContain('workspaceOverride')
+      expect(text).not.toContain('{repoRoot}') // 不再按「目标目录不是仓库」措辞
+    }
+  })
+})
+
+describe('0.5.0 — isUnavailableCode（「仓库不可用」投影的唯一权威）', () => {
+  it('三码同列：no-repository / session-workspace-unresolved / scope-unavailable', () => {
+    expect([...UNAVAILABLE_CODES]).toEqual([
+      'git/no-repository', 'git/session-workspace-unresolved', 'git/scope-unavailable',
+    ])
+    for (const code of UNAVAILABLE_CODES) expect(isUnavailableCode(code), code).toBe(true)
+  })
+
+  it('其余域码、gateway 码与陌生码一律 false（不按 git/ 前缀一刀切）', () => {
+    for (const code of [
+      'git/scope-required', 'git/timeout', 'git/git-error', 'git/blame-oversized',
+      'gateway/service-unavailable', 'gateway/lookup-not-found', 'git/__unknown__', '',
+    ]) {
+      expect(isUnavailableCode(code), code).toBe(false)
+    }
+  })
+})
+
+describe('GitErrorNotice — 0.5.0 重试位的渲染条件（react-dom/server 静态渲染；组件零 primitives 依赖）', () => {
+  /** 渲染一个错误条（onAction 缺席 = 调用方未提供动作执行面）。 */
+  function render(code: string, onAction?: (action: string) => void): string {
+    const props = {
+      error: { code, message: 'boom', details: { sessionId: 'sess-9', reason: 'ambiguous-session-workspace' } },
+      t: zhT as unknown as TranslateNS<'git'>,
+      ...(onAction !== undefined ? { onAction } : {}),
+    }
+    return renderToStaticMarkup(createElement(GitErrorNotice as never, props as never))
+  }
+
+  it('git/scope-unavailable：onAction 在场 ⇒ 渲染「重试」动作位；缺席 ⇒ 只有文案（不留死按钮）', () => {
+    const withAction = render('git/scope-unavailable', () => {})
+    expect(withAction).toContain('data-git-error-code="git/scope-unavailable"')
+    expect(withAction).toContain('data-git-error-action="retry"')
+    expect(withAction).toContain('会话工作区不可用（sess-9）')
+    expect(withAction).toContain('重试')
+    const withoutAction = render('git/scope-unavailable')
+    expect(withoutAction).toContain('会话工作区不可用（sess-9）')
+    expect(withoutAction).not.toContain('data-git-error-action') // 无执行面即不渲染按钮
+  })
+
+  it('无动作的码即使传了 onAction 也不渲染动作位（scope-required / lookup 面四码 / 陌生码）', () => {
+    for (const code of ['git/scope-required', ...REFRESH_HINT_CODES, 'gateway/unknown-future']) {
+      const html = render(code, () => {})
+      expect(html, code).not.toContain('data-git-error-action')
+    }
+    expect(render('git/scope-required', () => {})).toContain('多工作区，写入已停用（ambiguous-session-workspace）')
+    expect(render('gateway/lookup-not-found', () => {})).toContain('刷新页面')
   })
 })
 

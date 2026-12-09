@@ -32,7 +32,7 @@ export interface GitConflictBarProps {
   open: boolean
   /** 面板开合意图回吐（条按钮 toggle / 面板 onClose）。 */
   onOpenChange(open: boolean): void
-  /** 变更动作面（conflictList + 面板五方法消费半——apply 顶层单例闭包）。 */
+  /** 变更动作面（conflictList + 面板五方法消费半——会话池条目闭包，每会话一实例）。 */
   ops: GitChangesOpsFace
   /** 面板写动作成功后的宿主刷新（R5 manual 直传——新 status 帧 → 计数随动）。 */
   refresh(): void

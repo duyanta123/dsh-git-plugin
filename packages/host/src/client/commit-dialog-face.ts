@@ -1,10 +1,12 @@
 /**
  * dsh-gitkit — 提交对话框的业务面（④-K 提交对话框模块 ask §①；
- * spec §3.1 GitCommitDialog 行 + §3.2 GitRpcClient 切片）。
+ * spec §3.1 GitCommitDialog 行 + §3.2 GitRpcClient 切片；0.5.0 会话化）。
  *
  * 组件只吃这个面（范式：槽组件读 props/inject，map §3.4；GitErrorNotice 同纪律——
- * 组件不做数据获取）。`createCommitDialogFace` 在 apply 顶层用 root rpc 铸一次，
- * 由 header 按钮与变更面板两个拉起方的 inject 工厂共享（同一闭包，无第二份状态）。
+ * 组件不做数据获取）。`createCommitDialogFace` **每会话铸一实例**（0.5.0 提交序列 7，
+ * 计划 v3 §3.7：动作面闭包持 sessionId——50 个 scope 方法的 wire 首参
+ * `gitRepoScopeId` 由本闭包供给），由 session-pool 的 acquire 在池条目创建时铸造，
+ * header 按钮与变更面板两个拉起方共享同一会话条目（同一闭包，无第二份状态）。
  *
  * `headCommit` 把 `git log` 的 LogPage 首条折算成 amend 预填所需的最小形状
  * （[清单 19] 修订入口的 `shortOid subject` 标签 + HEAD 消息）；unborn/空页 → null
@@ -56,19 +58,19 @@ export function headCommitOf(page: { commits: ReadonlyArray<{ oid: string; subje
   }
 }
 
-/** 铸提交对话框业务面（工厂——模块级句柄禁止，map §3.4）。 */
-export function createCommitDialogFace(rpc: GitRpcFace): GitCommitDialogFace {
+/** 铸提交对话框业务面（工厂——模块级句柄禁止，map §3.4；sessionId 闭包 = wire 判别半）。 */
+export function createCommitDialogFace(rpc: GitRpcFace, sessionId: string): GitCommitDialogFace {
   return {
-    commit: (options) => rpc.commit(options),
-    push: (options) => rpc.push(options),
-    fetch: (options) => rpc.fetch(options),
-    pull: () => rpc.pull(),
-    generateCommitMessage: (signal) => rpc.generateCommitMessage(signal),
-    checkIdentity: () => rpc.identity(),
+    commit: (options) => rpc.commit(sessionId, options),
+    push: (options) => rpc.push(sessionId, options),
+    fetch: (options) => rpc.fetch(sessionId, options),
+    pull: () => rpc.pull(sessionId),
+    generateCommitMessage: (signal) => rpc.generateCommitMessage(sessionId, signal),
+    checkIdentity: () => rpc.identity(sessionId),
     // V2 批次三：护栏只读预检直通 rpc（裁决在 host；UI 半 = 护栏面板 + danger 豁免闸）。
-    scanStaged: () => rpc.scanStaged(),
+    scanStaged: () => rpc.scanStaged(sessionId),
     async headCommit() {
-      const page = await rpc.log({ limit: 1, skip: 0 })
+      const page = await rpc.log(sessionId, { limit: 1, skip: 0 })
       if (!page.ok) return page
       return { ok: true, value: headCommitOf(page.value) }
     },

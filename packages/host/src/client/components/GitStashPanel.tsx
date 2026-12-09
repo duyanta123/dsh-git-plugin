@@ -54,7 +54,7 @@ export interface GitStashPanelProps {
   clean: boolean
   /** status 快照（untrackedHint 计数 + stashPush baseRevision 乐观基线）。 */
   status: GitStatusSnapshot | null
-  /** 变更动作面（stash 四方法 + abortOperation 消费半——apply 顶层单例闭包）。 */
+  /** 变更动作面（stash 四方法 + abortOperation 消费半——会话池条目闭包，每会话一实例）。 */
   ops: GitChangesOpsFace
   /** 任一动作成功后的宿主刷新（R5 manual——stashAction 成功路径调用）。 */
   refresh(): void

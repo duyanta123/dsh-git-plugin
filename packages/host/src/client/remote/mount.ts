@@ -84,86 +84,88 @@ export interface GitStreamHandle<Out, In> extends AsyncIterable<Out> {
 /**
  * 挂载后的 `git` 命名空间方法面（与生成命名空间签名同构；结构化窄化用）。
  *
- * **c5 中间态登记**（0.5.0 提交序列 5；0.5.0-commit-7 修）：host 侧 50 个 scope
- * 首参方法的 wire 面已带 `gitRepoScopeId`（lookup 参数），本 face 与调用点仍是
- * 旧参数形状——bundle 由新描述符重生成后这些方法的运行时调用全部
- * `gateway/arguments-invalid`，属预期中间态（计划 §3.2 spike 登记 ③ 同款）。
- * identity/diff 的次参改名（identityScope/diffScope）随 wire 同步落笔——参数名
- * 是描述符面，改名避免 `diff(scope, scope, …)` 双 scope 词汇碰撞。
+ * **0.5.0 提交序列 7（计划 v3 §3.2/§3.7）**：host 侧 50 个 scope 首参方法的
+ * lookup 参数 `gitRepoScope` 在 wire 上是 `gitRepoScopeId`（= sessionId 身份）——
+ * client 调用面统一为 `sessionId` 首参（`rpc.status(sessionId, signal)`；流
+ * `followStatus(sessionId, signal)`）。豁免面六个不读仓库，保持原签名：
+ * ping / agentToolsStatus / auditLog / automationStatus / checkpointList /
+ * checkpointDiff（checkpointDiff 走 options.sessionId——条目自带判别半）。
+ * identity/diff 的次参沿用改名后的 identityScope/diffScope（避免 `diff(scope, scope, …)`
+ * 双 scope 词汇碰撞）；载波 reject 折叠 `gateway/service-unavailable`（GATEWAY_UNAVAILABLE）。
  */
 interface GitNamespaceFace {
   ping(signal?: AbortSignal): Promise<RemoteResult<GitPingResult>>
-  identity(identityScope?: GitIdentityScope, signal?: AbortSignal): Promise<RemoteResult<GitIdentityResult>>
-  status(signal?: AbortSignal): Promise<RemoteResult<GitStatusSnapshot>>
-  diff(diffScope: DiffScope, path: string | null, signal?: AbortSignal): Promise<RemoteResult<DiffResult>>
-  followStatus(signal?: AbortSignal): GitStreamHandle<GitStatusFrame, GitFollowCommand>
+  identity(sessionId: string, identityScope?: GitIdentityScope, signal?: AbortSignal): Promise<RemoteResult<GitIdentityResult>>
+  status(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<GitStatusSnapshot>>
+  diff(sessionId: string, diffScope: DiffScope, path: string | null, signal?: AbortSignal): Promise<RemoteResult<DiffResult>>
+  followStatus(sessionId: string, signal?: AbortSignal): GitStreamHandle<GitStatusFrame, GitFollowCommand>
   /** 写操作切片（host ⑤ mutations 模块已上线；discard 形状 = 三重守卫入参）。 */
-  stage(paths: string[], signal?: AbortSignal): Promise<RemoteResult<StageResult>>
-  unstage(paths: string[], signal?: AbortSignal): Promise<RemoteResult<UnstageResult>>
-  discard(options: DiscardOptions, signal?: AbortSignal): Promise<RemoteResult<DiscardResult>>
+  stage(sessionId: string, paths: string[], signal?: AbortSignal): Promise<RemoteResult<StageResult>>
+  unstage(sessionId: string, paths: string[], signal?: AbortSignal): Promise<RemoteResult<UnstageResult>>
+  discard(sessionId: string, options: DiscardOptions, signal?: AbortSignal): Promise<RemoteResult<DiscardResult>>
   /** 提交链路切片（④-K 提交对话框模块）：commit/push + AI 提交信息（host ⑤/⑥/M7 已上线）。 */
-  commit(options: CommitOptions, signal?: AbortSignal): Promise<RemoteResult<CommitResult>>
-  push(options: PushOptions, signal?: AbortSignal): Promise<RemoteResult<PushResult>>
-  pull(signal?: AbortSignal): Promise<RemoteResult<PullResult>>
-  fetch(options: FetchOptions, signal?: AbortSignal): Promise<RemoteResult<FetchResult>>
-  generateCommitMessage(signal?: AbortSignal): Promise<RemoteResult<GeneratedCommitMessage>>
+  commit(sessionId: string, options: CommitOptions, signal?: AbortSignal): Promise<RemoteResult<CommitResult>>
+  push(sessionId: string, options: PushOptions, signal?: AbortSignal): Promise<RemoteResult<PushResult>>
+  pull(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<PullResult>>
+  fetch(sessionId: string, options: FetchOptions, signal?: AbortSignal): Promise<RemoteResult<FetchResult>>
+  generateCommitMessage(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<GeneratedCommitMessage>>
   /** 提交图数据层（host F7 graph.ts 已上线；spec §1.8 + workflow 任务口径）。 */
-  log(options: LogOptions, signal?: AbortSignal): Promise<RemoteResult<LogPage>>
-  refs(signal?: AbortSignal): Promise<RemoteResult<RefsSnapshot>>
-  getCommitDetail(options: ShowOptions, signal?: AbortSignal): Promise<RemoteResult<CommitDetail>>
+  log(sessionId: string, options: LogOptions, signal?: AbortSignal): Promise<RemoteResult<LogPage>>
+  refs(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<RefsSnapshot>>
+  getCommitDetail(sessionId: string, options: ShowOptions, signal?: AbortSignal): Promise<RemoteResult<CommitDetail>>
   /** V2 批次二历史面切片（host blame/time-travel/graph 扩展；plan §4.3 的 6 方法签名）。 */
-  blame(options: BlameOptions, signal?: AbortSignal): Promise<RemoteResult<BlameResult>>
-  compareBranches(options: CompareOptions, signal?: AbortSignal): Promise<RemoteResult<BranchCompareResult>>
-  cherryPick(options: CherryPickOptions, signal?: AbortSignal): Promise<RemoteResult<TimeTravelResult>>
-  revert(options: RevertOptions, signal?: AbortSignal): Promise<RemoteResult<TimeTravelResult>>
-  reset(options: ResetOptions, signal?: AbortSignal): Promise<RemoteResult<TimeTravelResult>>
-  abortOperation(signal?: AbortSignal): Promise<RemoteResult<AbortOperationResult>>
+  blame(sessionId: string, options: BlameOptions, signal?: AbortSignal): Promise<RemoteResult<BlameResult>>
+  compareBranches(sessionId: string, options: CompareOptions, signal?: AbortSignal): Promise<RemoteResult<BranchCompareResult>>
+  cherryPick(sessionId: string, options: CherryPickOptions, signal?: AbortSignal): Promise<RemoteResult<TimeTravelResult>>
+  revert(sessionId: string, options: RevertOptions, signal?: AbortSignal): Promise<RemoteResult<TimeTravelResult>>
+  reset(sessionId: string, options: ResetOptions, signal?: AbortSignal): Promise<RemoteResult<TimeTravelResult>>
+  abortOperation(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<AbortOperationResult>>
   /** V2 批次一管理面切片（host refs-admin 模块；plan §3.3 的 9 方法签名）。 */
-  branchCreate(options: BranchCreateOptions, signal?: AbortSignal): Promise<RemoteResult<BranchCreateResult>>
-  branchSwitch(name: string, signal?: AbortSignal): Promise<RemoteResult<BranchSwitchResult>>
-  branchDelete(options: BranchDeleteOptions, signal?: AbortSignal): Promise<RemoteResult<BranchDeleteResult>>
-  tagCreate(options: TagCreateOptions, signal?: AbortSignal): Promise<RemoteResult<TagCreateResult>>
-  tagDelete(name: string, signal?: AbortSignal): Promise<RemoteResult<TagDeleteResult>>
-  remoteList(signal?: AbortSignal): Promise<RemoteResult<RemoteListResult>>
-  worktreeList(signal?: AbortSignal): Promise<RemoteResult<WorktreeListResult>>
-  worktreeAdd(options: WorktreeAddOptions, signal?: AbortSignal): Promise<RemoteResult<WorktreeAddResult>>
-  worktreeRemove(options: WorktreeRemoveOptions, signal?: AbortSignal): Promise<RemoteResult<WorktreeRemoveResult>>
+  branchCreate(sessionId: string, options: BranchCreateOptions, signal?: AbortSignal): Promise<RemoteResult<BranchCreateResult>>
+  branchSwitch(sessionId: string, name: string, signal?: AbortSignal): Promise<RemoteResult<BranchSwitchResult>>
+  branchDelete(sessionId: string, options: BranchDeleteOptions, signal?: AbortSignal): Promise<RemoteResult<BranchDeleteResult>>
+  tagCreate(sessionId: string, options: TagCreateOptions, signal?: AbortSignal): Promise<RemoteResult<TagCreateResult>>
+  tagDelete(sessionId: string, name: string, signal?: AbortSignal): Promise<RemoteResult<TagDeleteResult>>
+  remoteList(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<RemoteListResult>>
+  worktreeList(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<WorktreeListResult>>
+  worktreeAdd(sessionId: string, options: WorktreeAddOptions, signal?: AbortSignal): Promise<RemoteResult<WorktreeAddResult>>
+  worktreeRemove(sessionId: string, options: WorktreeRemoveOptions, signal?: AbortSignal): Promise<RemoteResult<WorktreeRemoveResult>>
   /** V2 批次三提交链路与护栏切片（host staging-patch/stash/guard-scan/diagnostics；plan §5.3 的 7 方法签名——
    *  与 host 半定型 wire 对齐：stashPop 走 StashPopOptions{index?}（null/缺省 = 最新一条）、stashDrop 走 StashDropOptions）。 */
-  stagePatch(options: StagePatchOptions, signal?: AbortSignal): Promise<RemoteResult<StagePatchResult>>
-  stashPush(options: StashPushOptions, signal?: AbortSignal): Promise<RemoteResult<StashOpResult>>
-  stashList(signal?: AbortSignal): Promise<RemoteResult<StashListResult>>
-  stashPop(options: StashPopOptions, signal?: AbortSignal): Promise<RemoteResult<StashOpResult>>
-  stashDrop(options: StashDropOptions, signal?: AbortSignal): Promise<RemoteResult<StashOpResult>>
-  scanStaged(signal?: AbortSignal): Promise<RemoteResult<CommitScanResult>>
-  repoDiagnostics(signal?: AbortSignal): Promise<RemoteResult<RepoDiagnostics>>
+  stagePatch(sessionId: string, options: StagePatchOptions, signal?: AbortSignal): Promise<RemoteResult<StagePatchResult>>
+  stashPush(sessionId: string, options: StashPushOptions, signal?: AbortSignal): Promise<RemoteResult<StashOpResult>>
+  stashList(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<StashListResult>>
+  stashPop(sessionId: string, options: StashPopOptions, signal?: AbortSignal): Promise<RemoteResult<StashOpResult>>
+  stashDrop(sessionId: string, options: StashDropOptions, signal?: AbortSignal): Promise<RemoteResult<StashOpResult>>
+  scanStaged(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<CommitScanResult>>
+  repoDiagnostics(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<RepoDiagnostics>>
   /** V2 批次四体验集成切片（host admin-repo/submodule/audit/message-gen/pr；plan §6.3 的 6 方法签名）。
    *  prForBranch 的 ok 值 = `PrLinkResult | null`（null = 无关联/查询失败——[69] 静默降级）。 */
-  initRepository(signal?: AbortSignal): Promise<RemoteResult<InitResult>>
-  submoduleStatus(signal?: AbortSignal): Promise<RemoteResult<SubmoduleStatusResult>>
+  initRepository(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<InitResult>>
+  submoduleStatus(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<SubmoduleStatusResult>>
   auditLog(options: AuditLogOptions, signal?: AbortSignal): Promise<RemoteResult<AuditLogResult>>
-  generatePrDescription(signal?: AbortSignal): Promise<RemoteResult<PrDescription>>
-  createPr(options: PrCreateOptions, signal?: AbortSignal): Promise<RemoteResult<PrResult>>
-  prForBranch(branch: string, signal?: AbortSignal): Promise<RemoteResult<PrLinkResult | null>>
+  generatePrDescription(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<PrDescription>>
+  createPr(sessionId: string, options: PrCreateOptions, signal?: AbortSignal): Promise<RemoteResult<PrResult>>
+  prForBranch(sessionId: string, branch: string, signal?: AbortSignal): Promise<RemoteResult<PrLinkResult | null>>
   /** V3 批次一冲突解决切片（host conflicts.ts 模块；v3-implementation-plan §3.3 的 4 方法签名）。
    *  operationContinue 的冲突是返回值不是错误（done:false + conflicted——plan §3.2）。 */
-  conflictList(signal?: AbortSignal): Promise<RemoteResult<ConflictListResult>>
-  conflictResolve(options: ConflictResolveOptions, signal?: AbortSignal): Promise<RemoteResult<ConflictResolveResult>>
-  conflictMarkResolved(options: ConflictMarkOptions, signal?: AbortSignal): Promise<RemoteResult<ConflictMarkResult>>
-  operationContinue(signal?: AbortSignal): Promise<RemoteResult<OperationContinueResult>>
+  conflictList(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<ConflictListResult>>
+  conflictResolve(sessionId: string, options: ConflictResolveOptions, signal?: AbortSignal): Promise<RemoteResult<ConflictResolveResult>>
+  conflictMarkResolved(sessionId: string, options: ConflictMarkOptions, signal?: AbortSignal): Promise<RemoteResult<ConflictMarkResult>>
+  operationContinue(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<OperationContinueResult>>
   /** V3 批次二 merge / rebase 切片（host merge-rebase.ts 模块；v3-implementation-plan §4.3 的 2 方法签名）。
    *  branchMerge.up-to-date 与 rebase done:true 都是幂等成功（plan §4.2）；冲突走
    *  git/merge-conflict 错误路径（op 'merge'|'rebase'），continue 由批次一方法驱动。 */
-  branchMerge(options: BranchMergeOptions, signal?: AbortSignal): Promise<RemoteResult<BranchMergeResult>>
-  rebase(options: RebaseOptions, signal?: AbortSignal): Promise<RemoteResult<RebaseResult>>
+  branchMerge(sessionId: string, options: BranchMergeOptions, signal?: AbortSignal): Promise<RemoteResult<BranchMergeResult>>
+  rebase(sessionId: string, options: RebaseOptions, signal?: AbortSignal): Promise<RemoteResult<RebaseResult>>
   /** V3 批次三 Agent 工具观测切片（host agent-tools.ts 模块；v3-implementation-plan §5.5）。 */
   agentToolsStatus(signal?: AbortSignal): Promise<RemoteResult<AgentToolsStatusResult>>
   /** V3 批次四检查点切片（host session-watch/checkpoints 模块；v3-implementation-plan §6.3 的 4 方法签名）。
    *  checkpointList 的 summary = null 如实呈现 workspaceChanges 无记录（Host 重启/会话处置——DE=A）。 */
   checkpointList(limit?: number | null, signal?: AbortSignal): Promise<RemoteResult<CheckpointListResult>>
   checkpointDiff(options: CheckpointDiffOptions, signal?: AbortSignal): Promise<RemoteResult<CheckpointFileDiff>>
-  checkpointRestore(options: CheckpointRestoreOptions, signal?: AbortSignal): Promise<RemoteResult<CheckpointRestoreResult>>
-  attributionGet(signal?: AbortSignal): Promise<RemoteResult<AttributionResult>>
+  checkpointRestore(sessionId: string, options: CheckpointRestoreOptions, signal?: AbortSignal): Promise<RemoteResult<CheckpointRestoreResult>>
+  attributionGet(sessionId: string, signal?: AbortSignal): Promise<RemoteResult<AttributionResult>>
   /** V3 批次五自动化观测切片（host automation.ts 模块；v3-implementation-plan §7.3）。
    *  只读观测面：失败不抛 RemoteError（零新域码——结果经 lastActions 环 + auditLog
    *  双可查，plan §7.4）。 */
@@ -202,6 +204,22 @@ export const GIT_NAMESPACE_METHODS = [
 ] as const
 
 /**
+ * 0.5.0 scope 豁免面（计划 v3 §3.3「首参豁免（不读仓库）」六方法）——不吃 sessionId，
+ * 保持原签名；`checkpointDiff` 走 `options.sessionId`（条目自带、比 UI 槽位更准）。
+ * 其余 {@link GIT_NAMESPACE_METHODS} 成员一律 sessionId 首参（wire = lookup 参数
+ * `gitRepoScopeId`）。清单与生成描述符的 lookup 首参方法集三方对账在
+ * tests/loader-composition.spec（host REMOTE_METHODS ⇄ 描述符 ⇄ 本面）。
+ */
+export const GIT_SCOPE_EXEMPT_METHODS = [
+  'ping', 'agentToolsStatus', 'auditLog', 'automationStatus', 'checkpointList', 'checkpointDiff',
+] as const
+
+/** sessionId 首参方法清单（= GIT_NAMESPACE_METHODS − 豁免面；50 个）。 */
+export const GIT_SCOPE_METHODS: readonly string[] = GIT_NAMESPACE_METHODS.filter(
+  (name) => !(GIT_SCOPE_EXEMPT_METHODS as readonly string[]).includes(name),
+)
+
+/**
  * 本模块消费的 RPC 面（spec §3.2 GitRpcClient 全量 = host REMOTE_METHODS 镜像；store/组件按切片消费）。
  *
  * **Phase 2·client（RPC 装配面收敛）派生装配**：非流方法与 `GitNamespaceFace`（挂载后
@@ -213,7 +231,7 @@ export const GIT_NAMESPACE_METHODS = [
  * tests/loader-composition.spec 三方对账锚定（host REMOTE_METHODS ⇄ 生成描述符 ⇄ client 面）。
  */
 export type GitRpcFace = Omit<GitNamespaceFace, 'followStatus'> & {
-  followStatus(signal?: AbortSignal): Promise<GitStreamHandle<GitStatusFrame, GitFollowCommand>>
+  followStatus(sessionId: string, signal?: AbortSignal): Promise<GitStreamHandle<GitStatusFrame, GitFollowCommand>>
 }
 
 /** 载波层异常的折叠码（spec §1.0.1：服务未就绪 → gateway/service-unavailable → UI 重试）。 */
@@ -229,9 +247,14 @@ export async function mountGitRemote(ctx: GitRemoteContext): Promise<() => Promi
 
 /**
  * 构造 spec §3.2 的 RPC 注入口（生产半）。`ready` 为挂载完成信号——每次调用先等待它，
- * 使 store 顶层即刻 start() 的首次 followStatus 自然等到命名空间就绪（无竞态）。
- * 命名空间方法返回的 RemoteResult 原样透传；载波 reject 折叠为
- * `{ ok:false, error:{ code: gateway/service-unavailable } }`。
+ * 使会话池条目 acquire 时即刻 start() 的首次 followStatus 自然等到命名空间就绪
+ * （无竞态；0.5.0 前为 root 状态源的顶层 start，语义同）。命名空间方法返回的
+ * RemoteResult 原样透传；载波 reject 折叠为 `{ ok:false, error:{ code: gateway/service-unavailable } }`。
+ *
+ * `ready` 可传 Promise 或**取门函数**（评审修复）：apply 半在 mount 重试时换门
+ * （ready-gate.ts）——失败轮次的门被 reject（调用快速失败 ⇒ 条目 open() 失败 ⇒
+ * onOpenFailed ⇒ 重试 $mount），新一轮尝试换一张待定门。传 Promise 的旧形态（测试与
+ * 一次性挂载）语义不变。
  *
  * **Phase 2·client（RPC 装配面收敛）动态装配**：55 个同构包装由 GIT_NAMESPACE_METHODS
  * 循环生成（`await ready` → 按名分发命名空间 → try/await/catch→unavailableResult 折叠，
@@ -239,9 +262,12 @@ export async function mountGitRemote(ctx: GitRemoteContext): Promise<() => Promi
  * 直返流句柄，不走 RemoteResult 折叠——载波 reject 以带码 Error 重组上抛）。新增
  * @Remote 方法只需同步 GitNamespaceFace + GIT_NAMESPACE_METHODS 两处，包装面免改。
  */
-export function createGitRpcClient(ctx: GitRemoteContext, ready: Promise<void>): GitRpcFace {
+export function createGitRpcClient(
+  ctx: GitRemoteContext,
+  ready: Promise<void> | (() => Promise<void>),
+): GitRpcFace {
   const namespace = async (): Promise<GitNamespaceFace> => {
-    await ready
+    await (typeof ready === 'function' ? ready() : ready)
     // 读法：`ctx.get('remote.git')`（无 inject 守卫的反射读；dsh 自身 client-hmr 读自挂
     // 命名空间同款）。**不能**写 `ctx.remote.git`——Service 的 traceable 代理带
     // `associate = 'remote'`，该属性读会被改写成受守卫的 `ctx['remote.git']` 访问；本插件
@@ -278,9 +304,11 @@ export function createGitRpcClient(ctx: GitRemoteContext, ready: Promise<void>):
   }
   return {
     ...forwarders,
-    async followStatus(signal?: AbortSignal) {
+    async followStatus(sessionId: string, signal?: AbortSignal) {
+      // 0.5.0：sessionId = lookup 首参 gitRepoScopeId（分片键——wire 只传会话身份），
+      // 以同一字符串实例抵达命名空间调用首位实参（loader-composition 断言锚定）。
       try {
-        return await (await namespace()).followStatus(signal)
+        return await (await namespace()).followStatus(sessionId, signal)
       } catch (cause) {
         throw unavailableCause(cause)
       }

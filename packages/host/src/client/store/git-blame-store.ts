@@ -2,7 +2,8 @@
  * dsh-gitkit — blame 数据缓存 store（V2 批次二 [34]；D3=B -L 区间分片；plan §4.6）。
  *
  * **范式 A**：裸 `createSnapshotStore` observable，工厂函数（模块级句柄禁止——map
- * §3.4）；root 作用域（apply 顶层创建 + ctx.effect 清理）。数据面 = host `blame()`
+ * §3.4）；每会话一实例（0.5.0 会话池条目——session-pool acquire 铸造，rpc 面按
+ * sessionId 绑定；无订阅面故无 disposer）。数据面 = host `blame()`
  * （plan §4.2/§4.3：porcelain 解析为同 oid 连续行合并的 ranges；全区超限 ⇒
  * `git/blame-oversized` 引导分片）。
  *

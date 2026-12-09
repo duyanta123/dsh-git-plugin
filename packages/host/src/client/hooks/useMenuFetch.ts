@@ -13,7 +13,7 @@ import type { RemoteResult } from '../remote/mount.js'
 export interface UseMenuFetchInput<T> {
   /** 拉取开关（菜单开着 = true；false→true 边沿重取防陈旧）。 */
   enabled: boolean
-  /** 观测态拉取面（face 方法直传——apply 顶层单例闭包，引用稳定）。 */
+  /** 观测态拉取面（face 方法直传——会话池条目闭包，每会话一实例，引用稳定）。 */
   fetch: () => Promise<RemoteResult<T>>
 }
 

@@ -98,12 +98,16 @@ export const GIT_COMMAND_NAMES = {
  * '/' 菜单贡献清单装配（纯函数；labels 就地取词条——label() 每次 candidate pass
  * 重读，locale 变化下一开菜单即生效，ui-commands 契约注记）。available 恒 true：
  * 无仓库时打开变更面板恰是空态引导卡片的入口（[8]），禁用反而挡住引导。
+ *
+ * **0.5.0（计划 v3 §3.7「命令面板/快捷键都改用会话版」）**：两条贡献的 run 都以
+ * `session.sessionId` 驱动——提交图地址由静态改为会话域（`gitGraphAddress`），与
+ * 变更面板同形。
  */
 export function gitCommandContributions(params: {
   labelOpenChanges: string
   labelOpenGraph: string
   openChanges(sessionId: string): void
-  openGraph(): void
+  openGraph(sessionId: string): void
 }): CommandContributionFace[] {
   return [
     {
@@ -121,7 +125,8 @@ export function gitCommandContributions(params: {
       available: () => true,
       ui: {
         kind: 'action',
-        run: () => { params.openGraph() },
+        // 0.5.0：提交图会话域地址——以命令所在会话驱动（与 openChanges 同形）。
+        run: (session) => { params.openGraph(session.sessionId) },
       },
     },
   ]
@@ -133,6 +138,9 @@ export const GIT_SHORTCUT_IDS = {
   openGraph: 'git.graph.open',
 } as const
 
+/** ShortcutCommand.resolve 的返回形状（handled / blocked / pass 联合——镜像面的类型抽取）。 */
+type ShortcutResolution = ReturnType<ShortcutCommandFace['resolve']>
+
 /**
  * 全局快捷键清单装配（纯函数）。defaults = desktop 三 profile + web:macos/windows
  * 五 profile（**web:linux 缺省省略**——dsh 注册器对六 profile 无条件校验、web:linux
@@ -140,21 +148,29 @@ export const GIT_SHORTCUT_IDS = {
  * KeyE/KeyG + primary+shift：逐 profile 过 `shortcutDefaultIssue` 镜像校验
  * （保留键/浏览器规则/既有命令重叠三类——tests/commands-face.spec 断言空 issues）。
  * regions 含 'editable'（输入框聚焦时仍可打开面板）；modals 空（无模态内触发面）。
- * resolve 的 no-session 分支：changes 面板地址是会话域（无会话无从打开）⇒ blocked；
- * graph 地址静态 ⇒ 无会话也可打开。
+ * resolve 的 no-session 分支（0.5.0 两条命令同口径）：变更面板与提交图的地址都是
+ * 会话域（提交图 0.5.0 起由静态地址改会话版——计划 v3 §3.7）⇒ 无活跃会话一律
+ * blocked。
  */
 export function gitShortcutCommands(params: {
   labelOpenChanges: string
   labelOpenGraph: string
   blockedNoSession: string
-  /** 打开变更面板（apply 半已解析 active session；null = 无会话）。 */
-  openChanges(sessionId: string | null): void
-  openGraph(): void
+  /** 打开变更面板（resolve 已解析 active session——回调只在有会话时被调）。 */
+  openChanges(sessionId: string): void
+  /** 打开提交图（0.5.0 会话版——与 openChanges 同形）。 */
+  openGraph(sessionId: string): void
   /** 活跃会话解析（apply 半注入——activeSessionId 消费 ctx.sessions 快照）。 */
   activeSessionId(): string | null
 }): ShortcutCommandFace[] {
   const changesDefaults = { code: 'KeyE', modifiers: ['primary', 'shift'] } as const
   const graphDefaults = { code: 'KeyG', modifiers: ['primary', 'shift'] } as const
+  /** 无活跃会话 ⇒ blocked；有会话 ⇒ handled 并以该会话运行（两条命令共用骨架）。 */
+  const resolveIn = (open: (sessionId: string) => void) => (): ShortcutResolution => {
+    const sessionId = params.activeSessionId()
+    if (sessionId === null) return { status: 'blocked', reason: params.blockedNoSession }
+    return { status: 'handled', run: () => { open(sessionId) } }
+  }
   return [
     {
       id: GIT_SHORTCUT_IDS.openChanges,
@@ -169,11 +185,7 @@ export function gitShortcutCommands(params: {
       },
       regions: ['page', 'editable'],
       modals: [],
-      resolve: () => {
-        const sessionId = params.activeSessionId()
-        if (sessionId === null) return { status: 'blocked', reason: params.blockedNoSession }
-        return { status: 'handled', run: () => { params.openChanges(sessionId) } }
-      },
+      resolve: resolveIn(params.openChanges),
     },
     {
       id: GIT_SHORTCUT_IDS.openGraph,
@@ -188,7 +200,7 @@ export function gitShortcutCommands(params: {
       },
       regions: ['page', 'editable'],
       modals: [],
-      resolve: () => ({ status: 'handled', run: () => { params.openGraph() } }),
+      resolve: resolveIn(params.openGraph),
     },
   ]
 }

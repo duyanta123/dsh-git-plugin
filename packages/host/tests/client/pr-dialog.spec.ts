@@ -1,13 +1,28 @@
 /**
  * PR 对话框与 [69] 关联展示纯视图模型测试（V2 批次四 [46][69]；plan §6.7「PR 对话框
  * 视图模型（校验 / draft / danger 闸）」）。
+ *
+ * **0.5.0 会话级改造**（提交序列 7；计划 v3 §3.7 / 风险 R6）：错误条带动作位——
+ * `git/scope-unavailable`（会话归档后打开中的对话框）/ `gateway/service-unavailable`
+ * 的 retry 重放最近失败的步骤（refs 拉取 / AI 生成 / 创建本体）。文件末两层断言：
+ * 组件静态渲染冒烟 + 接线锚（交互半无渲染基建——push-dialog.spec 同款的诚实登记）。
  */
 
-import { describe, expect, it } from 'vitest'
+import { readFile } from 'node:fs/promises'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PrLinkResult, RefInfo } from 'dsh-gitkit/types'
+import { GitPrDialog } from '../../src/client/components/GitPrDialog.tsx'
+import { createGitPrFace } from '../../src/client/pr-face.ts'
 import {
   prBaseChoices, prDialogView, prLinkView, prUrlNumber,
 } from '../../src/client/pr-view-model.ts'
+import type { GitRpcFace } from '../../src/client/remote/mount.ts'
+import { FakePoolRpc, zhT } from './support.ts'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => (await import('./support.ts')).uiPrimitivesStub())
 
 function ref(partial: Partial<RefInfo> & Pick<RefInfo, 'type' | 'shortName'>): RefInfo {
   return { fullName: `refs/x/${partial.shortName}`, oid: 'a'.repeat(40), upstreamTrack: null, ...partial }
@@ -122,5 +137,39 @@ describe('prLinkView — [69] 静默降级', () => {
       number: 12,
       state: 'OPEN',
     })
+  })
+})
+
+// ── 0.5.0 错误条动作位（提交序列 7；计划 v3 §3.7 / 风险 R6）──────────────────────────
+
+describe('0.5.0 — PR 对话框错误条 retry：组件静态渲染冒烟 + 接线锚', () => {
+  it('静态渲染冒烟：开框可渲染（会话池条目的 PR 面 + zh 词典），不抛', () => {
+    const rpc = new FakePoolRpc()
+    const face = createGitPrFace(rpc as unknown as GitRpcFace, 'sess-1')
+    const html = renderToStaticMarkup(createElement(GitPrDialog, {
+      open: true,
+      t: zhT as unknown as TranslateNS<'git'>,
+      face,
+      head: 'feature/x',
+      onDone: () => {},
+      onClose: () => {},
+    }))
+    expect(html).toContain('data-git-pr-dialog')
+    expect(html).toContain('data-git-pr-confirm')
+    // 静态渲染不跑 effect：开框的 refs 拉取尚未发生（渲染期零 rpc）。
+    expect(rpc.calls).toEqual([])
+  })
+
+  it('接线锚：错误条传 onAction={runErrorAction}；三个失败步骤标记（refs / generate / create）与重载在位', async () => {
+    const source = await readFile(new URL('../../src/client/components/GitPrDialog.tsx', import.meta.url), 'utf8')
+    expect(source).toContain('<GitErrorNotice error={error} t={t} onAction={runErrorAction} />')
+    for (const step of ["'refs'", "'generate'", "'create'"]) {
+      expect(source, `失败步骤标记 ${step}`).toContain(`failedStepRef.current = ${step}`)
+    }
+    const handler = source.slice(source.indexOf('const runErrorAction = (action: ErrorAction): void => {'))
+    const body = handler.slice(0, handler.indexOf('\n  }'))
+    expect(body).toContain("failedStepRef.current === 'refs') reloadRefs()")
+    expect(body).toContain("failedStepRef.current === 'generate') applyGenerate()")
+    expect(body).toContain("failedStepRef.current === 'create') void run()")
   })
 })

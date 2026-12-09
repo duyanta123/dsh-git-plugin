@@ -5,6 +5,7 @@
  * spec §6 的纯函数单测纪律：分支名/角标/detached/unborn/禁用态不依赖 DOM 即可断言。
  */
 
+import { isUnavailableCode } from './error-map.js'
 import type { GitLocaleKey } from './locales.js'
 import type { GitStatusSourceState } from './store/git-status-source.js'
 
@@ -28,9 +29,6 @@ export interface HeaderView {
   actionsEnabled: boolean
 }
 
-/** 不可用类域码（header 空态 [清单 54] 的判据；与状态源的 repo 投影同口径）。 */
-const UNAVAILABLE_CODES = new Set(['git/no-repository', 'git/session-workspace-unresolved'])
-
 /**
  * 快照 → 角标数：四组（staged/unstaged/untracked/conflicted）出现过的**去重路径**数。
  * spec §3.1 口径为「staged+unstaged+untracked+conflicted 总数」，ZCode `main ●3` 形态；
@@ -53,8 +51,11 @@ export function badgeCount(snapshot: {
 export function headerViewModel(state: GitStatusSourceState): HeaderView {
   const snapshot = state.status
   if (snapshot === null) {
-    // 快照未就绪：域错误不可用类（no-repository 等）⇒ 无仓库空态；否则按「检查中」。
-    const unavailable = state.statusError !== null && UNAVAILABLE_CODES.has(state.statusError.code)
+    // 快照未就绪：域错误不可用类 ⇒ 无仓库空态；否则按「检查中」。不可用判据的权威表在
+    // error-map.UNAVAILABLE_CODES（与状态源的 repo 投影同口径——0.5.0 起 scope-unavailable
+    // 与 session-workspace-unresolved 同列：会话/目录不可解析时 header 落「无仓库」空态
+    // 而非永驻「检查中」，计划 v3 §3.7 错误映射行）。
+    const unavailable = state.statusError !== null && isUnavailableCode(state.statusError.code)
     return {
       kind: unavailable ? 'no-repo' : 'checking',
       labelKey: unavailable ? 'header.noRepo' : 'header.checking',
@@ -302,9 +303,9 @@ export function confirmButtonEnabled(severity: 'normal' | 'danger', checkboxChec
 }
 
 /**
- * 仓库绑定视图（0.4.1 Phase 0——计划 v3 §3.8 可观测性：header tooltip + 变更 tab
- * 顶栏显示绑定仓库）。**0.4.1 读数可能仍旧**：status 快照来自全局单管线（最近会话），
- * 不保证是本会话的仓库——但写入已被 fail-closed 挡住，用户至少能看见绑定值。
+ * 仓库绑定视图（计划 v3 §3.8 可观测性：header tooltip + 变更 tab 顶栏显示绑定仓库）。
+ * **0.5.0 起读数即本会话的**：status 快照来自会话池条目（本会话 followStatus 分片流）
+ * ——0.4.x「全局单管线、读数可能是别的会话的仓库」的注记随会话池化不再成立。
  * 纯函数（tests/ui-model.spec 断言）；截断保尾部（路径尾段信息量最大），完整路径
  * 由消费方放进 title/tooltip。
  */

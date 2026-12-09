@@ -5,13 +5,19 @@
  *     pendingToken 会被不同区间并发互相覆盖、同键判等失效导致重复 RPC）；不同区间
  *     并发互不遮蔽、各自完成、结果都归并；reset 后在途写回被 no-op 拦下；
  *   - 覆盖簿记：已覆盖/倒序 no-op；窗口越界钳到文件尾。
+ *
+ * **0.5.0 会话池化**（提交序列 7；计划 v3 §7.2「会话池隔离」）：store 每会话一实例
+ * （会话池铸造；窄 rpc 面会话无关，绑定在池闭包）——文件末经真实池验证两会话槽位
+ * 互不串与 resetAll 逐条目清。
  */
 
 import { describe, expect, it } from 'vitest'
 import type { BlameOptions, BlameResult } from 'dsh-gitkit/types'
-import type { RemoteResult } from '../../src/client/remote/mount.ts'
+import type { GitRpcFace, RemoteResult } from '../../src/client/remote/mount.ts'
+import { createSessionPool } from '../../src/client/session-pool.ts'
 import { createGitBlameStore } from '../../src/client/store/git-blame-store.ts'
 import type { GitBlameRpcFace } from '../../src/client/store/git-blame-store.ts'
+import { FakePoolRpc } from './support.ts'
 
 type Responder = (options: BlameOptions) => Promise<RemoteResult<BlameResult>>
 
@@ -219,5 +225,55 @@ describe('ensureRange — 区间级在途簿记（评审修复钉子）', () => 
     await flight
     expect(store.store.getSnapshot().byPath).toEqual({})
     expect(rpc.calls).toHaveLength(2)
+  })
+})
+
+// ── 0.5.0 会话池化（提交序列 7；计划 v3 §7.2「会话池隔离」）────────────────────────
+// store 的窄 rpc 面（GitBlameRpcFace：blame(options)）保持会话无关；会话绑定落在池闭包
+// （session-pool.ts：`rpc.blame(sessionId, o)`）——经真实池验证。
+
+describe('0.5.0 — 会话池隔离（两会话各自的 blame 槽位互不串）', () => {
+  /** 按会话应答：两仓的同名文件，历史不同（oid 带会话名）。 */
+  function setupPool() {
+    const rpc = new FakePoolRpc()
+    const oidOf = (sessionId: string) => sessionId.slice(-1).repeat(40) // 'A'×40 / 'B'×40
+    rpc.on('blame', (sessionId: string, options: BlameOptions) => ({
+      ok: true,
+      value: { path: options.path, ref: null, truncated: false, ranges: [range(1, 3, oidOf(sessionId))], commits: [] },
+    }))
+    const pool = createSessionPool(rpc as unknown as GitRpcFace, { onOpenFailed: () => {} })
+    const a = pool.acquire('sess-A')
+    const b = pool.acquire('sess-B')
+    return { rpc, pool, a, b }
+  }
+
+  it('blame 带 sessionId 首参；同名文件两会话各自槽位，内容各归其会话', async () => {
+    const { rpc, pool, a, b } = setupPool()
+    await a.blame.ensure('f.txt')
+    await b.blame.ensure('f.txt')
+    expect(rpc.callsOf('blame')).toEqual([
+      ['sess-A', { path: 'f.txt', ref: null, range: null }],
+      ['sess-B', { path: 'f.txt', ref: null, range: null }],
+    ])
+    expect(a.blame.store.getSnapshot().byPath['f.txt']?.runs[0]?.oid).toBe('A'.repeat(40))
+    expect(b.blame.store.getSnapshot().byPath['f.txt']?.runs[0]?.oid).toBe('B'.repeat(40))
+    // 缓存命中不重发：各自的槽位独立。
+    await a.blame.ensure('f.txt')
+    expect(rpc.callsOf('blame')).toHaveLength(2)
+    pool.disposeAll()
+  })
+
+  it('resetAll 逐条目清两会的槽位（条目不出池）；一会话 release 不动另一会话', async () => {
+    const { pool, a, b } = setupPool()
+    await a.blame.ensure('f.txt')
+    await b.blame.ensure('f.txt')
+    pool.resetAll()
+    expect(a.blame.store.getSnapshot().byPath).toEqual({})
+    expect(b.blame.store.getSnapshot().byPath).toEqual({})
+    expect(pool.peek('sess-A')).toBe(a)
+    await b.blame.ensure('f.txt')
+    pool.release(a)
+    expect(b.blame.store.getSnapshot().byPath['f.txt']?.state).toBe('ready')
+    pool.disposeAll()
   })
 })

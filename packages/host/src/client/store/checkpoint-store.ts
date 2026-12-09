@@ -4,7 +4,8 @@
  * 常驻轮询）」的 client 半）。
  *
  * **范式 A**：裸 `createSnapshotStore` observable，工厂函数（模块级句柄禁止——map
- * §3.4）；root 作用域（apply 顶层创建 + ctx.effect 清理；git-changes-store 同款）。
+ * §3.4）；每会话一实例（0.5.0 会话池条目——session-pool acquire 铸造，归零 dispose；
+ * git-changes-store 同款）。
  *
  * 三段数据：
  *  - `timeline`（checkpointList 环内条目）：**打开折叠区才拉**——组件在 open 且相位
@@ -83,9 +84,9 @@ export interface GitCheckpointStore {
   /** 懒加载一个回合文件的 diff（缓存命中不重发；error 态可重试；in-flight 去重）。
    *  sessionId = wire 判别半（多会话 seq 碰撞防歧义——批次四评审收口）。 */
   loadDiff(seq: number, index: number, sessionId?: string): Promise<void>
-  /** connection/reset：清全部段 + 代际递增（在途响应丢弃）。 */
+  /** connection/reset：清全部段 + 代际递增（在途响应丢弃）（会话池 resetAll 逐条目调）。 */
   reset(): void
-  /** 终结：退订状态源 + 代际递增（ctx.effect 清理半）。 */
+  /** 终结：退订状态源 + 代际递增（会话池 release 归零 / disposeAll 清理半）。 */
   dispose(): void
 }
 

@@ -24,6 +24,7 @@ import type { PrResult } from 'dsh-gitkit/types'
 import type { RefInfo } from 'dsh-gitkit/types'
 import type { NS } from '../locales.js'
 import type { GitPrFace } from '../pr-face.js'
+import type { ErrorAction } from '../error-map.js'
 import { prBaseChoices, prDialogView, prLinkView } from '../pr-view-model.js'
 import { useDialogAction } from '../hooks/useDialogAction.js'
 import { GitConfirmDialog } from './GitConfirmDialog.js'
@@ -34,7 +35,7 @@ export interface GitPrDialogProps {
   open: boolean
   /** 词典 t（拉起方 bind 后传入——本组件不直接注册 locale）。 */
   t: TranslateNS<typeof NS>
-  /** PR 业务面（listRefs/generateDescription/createPr；apply 顶层单例闭包）。 */
+  /** PR 业务面（listRefs/generateDescription/createPr；会话池条目闭包，每会话一实例）。 */
   face: GitPrFace
   /** 当前分支短名（PR 的 head；null = 分支不可用——detached/unborn，创建禁用）。 */
   head: string | null
@@ -59,6 +60,11 @@ export function GitPrDialog(props: GitPrDialogProps): ReactNode {
   const [createdUrl, setCreatedUrl] = useState<string | null>(null)
   // runCreate 点击时组装的终态入参（useDialogAction 的 run 闭包经 ref 读取）。
   const prOptionsRef = useRef<Parameters<GitPrFace['createPr']>[0] | null>(null)
+  // 最近一次失败的步骤（错误条 retry 的重放目标——GitCommitDialog lastFailureRef 同款）：
+  // 'refs' = 开框 refs 拉取；'generate' = AI 描述生成；'create' = 创建本体。0.5.0（计划
+  // v3 §3.7 / 风险 R6）：会话归档后打开中的对话框收到 git/scope-unavailable——错误条给
+  // 重试位，重放该步，会话恢复后即成功。
+  const failedStepRef = useRef<'refs' | 'generate' | 'create' | null>(null)
 
   // pending/error 的 open 重置（false→true 边沿清陈旧错误）+ 防重入 + 「先置
   // pending=false 再调 onDone」时序收敛到 useDialogAction；AI 生成的错误面与
@@ -89,7 +95,10 @@ export function GitPrDialog(props: GitPrDialogProps): ReactNode {
     void face.listRefs().then((result) => {
       if (cancelled) return
       if (result.ok) setRefs(result.value)
-      else setError(result.error)
+      else {
+        failedStepRef.current = 'refs'
+        setError(result.error)
+      }
     })
     return () => { cancelled = true }
   }, [open, face])
@@ -105,6 +114,7 @@ export function GitPrDialog(props: GitPrDialogProps): ReactNode {
   const applyGenerate = (signal?: AbortSignal): void => {
     setGenerating(true)
     setError(null)
+    failedStepRef.current = 'generate'
     void face.generateDescription(signal).then((result) => {
       setGenerating(false)
       if (!result.ok) {
@@ -114,6 +124,30 @@ export function GitPrDialog(props: GitPrDialogProps): ReactNode {
       setTitle(result.value.title)
       setBody(result.value.body)
     })
+  }
+
+  /** refs 重拉（retry 目标 'refs'；与开框拉取同形但不重置表单，成功清错误条）。 */
+  const reloadRefs = (): void => {
+    void face.listRefs().then((result) => {
+      if (result.ok) {
+        setRefs(result.value)
+        setError(null)
+        return
+      }
+      setError(result.error)
+    })
+  }
+
+  /**
+   * 错误条动作（0.5.0）：retry 重放最近失败的步骤（refs 拉取 / AI 生成 / 创建本体）。
+   * PR 面的可达码里只有 `git/scope-unavailable` 与 `gateway/service-unavailable` 带动作
+   * （都是 retry——pr-create-failed / pr-tool-missing 等无动作），其余动作不可达。
+   */
+  const runErrorAction = (action: ErrorAction): void => {
+    if (action !== 'retry') return
+    if (failedStepRef.current === 'refs') reloadRefs()
+    else if (failedStepRef.current === 'generate') applyGenerate()
+    else if (failedStepRef.current === 'create') void run()
   }
 
   const onGenerate = (): void => {
@@ -131,6 +165,7 @@ export function GitPrDialog(props: GitPrDialogProps): ReactNode {
     const final = prDialogView({ title, body, base: effectiveBase, head, draft, acked: true, pending: false }, baseChoices)
     if (final.options === null) return
     prOptionsRef.current = final.options
+    failedStepRef.current = 'create'
     void run()
   }
 
@@ -181,7 +216,8 @@ export function GitPrDialog(props: GitPrDialogProps): ReactNode {
         )}
       >
         <div className='dsh-git-pr-dialog' data-git-pr-dialog=''>
-          {error !== null && <GitErrorNotice error={error} t={t} />}
+          {/* 错误条带动作位（0.5.0）：scope-unavailable / service-unavailable 的 retry 重放失败步骤。 */}
+          {error !== null && <GitErrorNotice error={error} t={t} onAction={runErrorAction} />}
           {createdUrl !== null ? (
             <div className='dsh-git-pr-dialog__success' data-git-pr-success=''>
               <p className='dsh-git-pr-dialog__success-line'>{t('pr.success')}</p>

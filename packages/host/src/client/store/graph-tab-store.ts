@@ -4,8 +4,9 @@
  *
  * **范式 B**：`defineStore` draft mutator（map §3.4 槽位 UI 状态；changes-tab-store
  * 同构）。经 tab body 注册的 `store: createGraphTabStore()` 声明为排他 store——
- * 框架按「注册项 × 会话」铸实例，随槽位生命周期；图数据缓存在 root 作用域
- * （git-graph-store 范式 A），本 store 只持选择态。
+ * 框架按「注册项 × 会话」铸实例，随槽位生命周期（0.5.0 起即「每会话实例化」的
+ * 既有落地，零改动）；图数据缓存在**会话池条目**（git-graph-store 范式 A，
+ * session-pool.ts），本 store 只持选择态。
  */
 
 import { defineStore } from '@deepseek-ai/dsh-client-store'

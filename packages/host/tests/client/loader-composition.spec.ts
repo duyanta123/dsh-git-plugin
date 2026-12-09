@@ -17,6 +17,12 @@
  * 包编译面把 `dsh-gitkit/remote`、`dsh-gitkit/types` 解析为同包 self-reference，根 tsconfig
  * 无 paths 表，locales.ts 的 declare module 增补也只在包程序内合法——包级组合测试是对账层
  * 的自然归属）。
+ *
+ * **0.5.0 会话级改造**（提交序列 7；计划 v3 §7.2「三方法表 + scope 首参；错误码常量」）：
+ * 三方对账升到 scope 面——host 50 个 scope 方法 ⇄ 生成描述符 lookup 首参方法集（三元组
+ * `gitRepoScope` / `gitRepoScopeId` / `gitRepoScope`）⇄ client `GIT_SCOPE_METHODS`；豁免六
+ * 方法 ⇄ `GIT_SCOPE_EXEMPT_METHODS`。实参表整体加 sessionId 首参；装配文本断言改为会话池
+ * 形态（动作面由 session-pool 铸造，apply 顶层零根级 store）。
  */
 
 import { readdir, readFile } from 'node:fs/promises'
@@ -25,11 +31,14 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import gitRemote from 'dsh-gitkit/remote'
 import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
-import { GIT_NAMESPACE_METHODS, createGitRpcClient } from '../../src/client/remote/mount.ts'
+import {
+  GATEWAY_UNAVAILABLE, GIT_NAMESPACE_METHODS, GIT_SCOPE_EXEMPT_METHODS, GIT_SCOPE_METHODS,
+  createGitRpcClient,
+} from '../../src/client/remote/mount.ts'
+import { ERROR_MAP, GATEWAY_MAP, REFRESH_HINT_CODES, UNAVAILABLE_CODES, errorMapEntry } from '../../src/client/error-map.ts'
 import { headerMenuItems, headerViewModel } from '../../src/client/ui-model.ts'
 import type { GitStatusSourceState } from '../../src/client/store/git-status-source.ts'
 import type { GitStatusSnapshot } from 'dsh-gitkit/types'
-import { GATEWAY_UNAVAILABLE } from '../../src/client/remote/mount.ts'
 
 import type { GitRemoteContext } from '../../src/client/remote/mount.ts'
 
@@ -90,6 +99,80 @@ describe('M10 模块表三方对账（host REMOTE_METHODS ⇄ 生成描述符 �
 })
 
 // =====================================================================
+// 0.5.0 scope 首参三方对账 + 错误码常量（计划 v3 §7.2）。生成描述符的 lookup 首参
+// 是 wire 面权威：client 面的 sessionId 首参方法清单（GIT_SCOPE_METHODS）必须与它
+// 逐名相等——多一个 = client 对豁免方法多传了 scope（host 端参数错位）；少一个 =
+// 漏传 scope（host 端 lookup 解析不到，git/scope-required 歧义硬拒）。
+// =====================================================================
+
+/** 生成描述符的最小结构投影（只读 parameters 首参——三方对账面）。 */
+interface DescriptorShape { parameters?: Array<Record<string, unknown>> }
+
+const descriptors = gitRemote.methods as unknown as Record<string, DescriptorShape>
+
+/** 描述符带 lookup 首参（source:'lookup'）的方法名（去 'git/' 前缀，升序）。 */
+function lookupFirstMethods(): string[] {
+  return Object.entries(descriptors)
+    .filter(([, descriptor]) => descriptor.parameters?.[0]?.source === 'lookup')
+    .map(([key]) => key.replace(/^git\//, ''))
+    .sort()
+}
+
+describe('0.5.0 scope 首参三方对账（host REMOTE_METHODS ⇄ 描述符 lookup 首参 ⇄ client 面）', () => {
+  it('描述符 lookup 首参方法集 = GIT_SCOPE_METHODS（50）；其余清单方法 = GIT_SCOPE_EXEMPT_METHODS（6）', async () => {
+    const declared = (await remoteMethodsOfSource()).sort()
+    const lookupFirst = lookupFirstMethods()
+    // 账面：50 + 6 = 56 = host REMOTE_METHODS 全长（两表互斥、并集 = 全集）。
+    expect(lookupFirst).toEqual([...GIT_SCOPE_METHODS].sort())
+    expect(declared.filter((name) => !lookupFirst.includes(name))).toEqual([...GIT_SCOPE_EXEMPT_METHODS].sort())
+    expect(GIT_SCOPE_METHODS).toHaveLength(50)
+    expect(GIT_SCOPE_EXEMPT_METHODS).toHaveLength(6)
+    for (const name of GIT_SCOPE_EXEMPT_METHODS) expect(GIT_SCOPE_METHODS).not.toContain(name)
+  })
+
+  it('lookup 首参三元组逐方法钉死：name=gitRepoScope / wire=gitRepoScopeId / lookup=gitRepoScope（计划 v3 §3.2 S1 结论的 symbol 值）', () => {
+    for (const name of GIT_SCOPE_METHODS) {
+      const first = descriptors[`git/${name}`]?.parameters?.[0]
+      expect(first?.name, `${name} 的 lookup 首参 name`).toBe('gitRepoScope')
+      expect(first?.wire, `${name} 的 lookup 首参 wire`).toBe('gitRepoScopeId')
+      expect(first?.source, `${name} 的 lookup 首参 source`).toBe('lookup')
+      expect(first?.lookup, `${name} 的 lookup 首参 lookup`).toBe('gitRepoScope')
+    }
+  })
+
+  it('豁免六方法的描述符全无 lookup 参数（首参豁免 = wire 面不出现 gitRepoScope）', () => {
+    for (const name of GIT_SCOPE_EXEMPT_METHODS) {
+      const parameters = descriptors[`git/${name}`]?.parameters ?? []
+      expect(parameters.some((parameter) => parameter.source === 'lookup'), `${name} 不得有 lookup 参数`).toBe(false)
+      expect(parameters.some((parameter) => parameter.wire === 'gitRepoScopeId'), `${name} 不得有 gitRepoScopeId`).toBe(false)
+    }
+  })
+
+  it('错误码常量：GATEWAY_MAP 含 REFRESH_HINT_CODES 四码（统一 refresh.hint、无动作）；ERROR_MAP 含两个 scope 域码（scope-unavailable 可重试）', () => {
+    expect([...REFRESH_HINT_CODES]).toEqual([
+      'gateway/arguments-invalid', 'gateway/lookup-unavailable', 'gateway/lookup-not-found', 'gateway/provider-mismatch',
+    ])
+    for (const code of REFRESH_HINT_CODES) {
+      expect(GATEWAY_MAP[code], `${code} → 刷新提示`).toEqual({ key: 'refresh.hint' })
+      expect(errorMapEntry(code)).toEqual({ key: 'refresh.hint' })
+    }
+    // 既有 gateway 保留码的条目不变（service-unavailable 可重试）。
+    expect(GATEWAY_MAP['gateway/service-unavailable']).toEqual({ key: 'error.gateway-service-unavailable', actions: ['retry'] })
+    // scope 两域码在 ERROR_MAP（Record 穷尽由编译面保证；这里钉运行期条目）。
+    expect(errorMapEntry('git/scope-required')?.key).toBe('error.scope-required')
+    expect(errorMapEntry('git/scope-unavailable')).toEqual({
+      key: 'error.scope-unavailable', params: expect.any(Function), actions: ['retry'],
+    })
+    expect(Object.keys(ERROR_MAP)).toEqual(expect.arrayContaining(['git/scope-required', 'git/scope-unavailable']))
+    // 不可用类域码三码同列（状态源投影 / header 视图模型 / 变更面板同一口径）。
+    expect([...UNAVAILABLE_CODES]).toEqual(['git/no-repository', 'git/session-workspace-unresolved', 'git/scope-unavailable'])
+    // 域码与 gateway 码分表（互不越界——errorMapEntry 按 'git/' 前缀路由）。
+    for (const code of REFRESH_HINT_CODES) expect(ERROR_MAP as Record<string, unknown>).not.toHaveProperty(code)
+    expect(GATEWAY_MAP as Record<string, unknown>).not.toHaveProperty('git/scope-unavailable')
+  })
+})
+
+// =====================================================================
 // 单包合并身份守卫（docs/single-package-merge.workflow.yaml）：client 半并入
 // dsh-gitkit 后，client bundle 的注册 id 必须等于包名（client-modules
 // manifest.ts：entry id 即包名；bundle 以该 id 经 window.__ModuleLoader__.load
@@ -132,12 +215,39 @@ describe('单包合并身份（client bundle id = 包名 dsh-gitkit；源码树�
 })
 
 describe('M10 提交链路 UI 桩接线（无未加载桩行，ask ①/②）', () => {
-  it('装配面：createCommitDialogFace 已接线，openCommitDialog no-op 占位已移除', async () => {
+  it('装配面：提交对话框动作面接线进会话池条目（createCommitDialogFace 持本会话 sessionId），openCommitDialog no-op 占位已移除', async () => {
     const assembly = await readText(clientSrc('index.ts'))
-    expect(assembly).toContain('createCommitDialogFace')
-    expect(assembly).toContain('commitDialog: commitDialogFace')
+    const pool = await readText(clientSrc('session-pool.ts'))
+    // 0.5.0：动作面不再在 apply 顶层铸单例——由会话池 acquire 时按 sessionId 铸造
+    // （index.ts 持池、session-pool.ts 持铸造）。
+    expect(assembly).toContain('createSessionPool(rpc,')
+    expect(pool).toContain('commitDialog: createCommitDialogFace(rpc, sessionId)')
     expect(assembly).not.toContain('占位：GitCommitDialog')
     expect(assembly).not.toContain('openCommitDialog')
+    expect(pool).not.toContain('openCommitDialog')
+  })
+
+  it('apply 顶层零根级 store（计划 v3 §3.7：六个 store 全部每会话实例化，会话池是唯一铸造点）', async () => {
+    const assembly = await readText(clientSrc('index.ts'))
+    for (const factory of [
+      'createGitStatusSource(', 'createGitChangesStore(', 'createGitGraphStore(',
+      'createGitCompareStore(', 'createGitBlameStore(', 'createCheckpointStore(',
+    ]) {
+      expect(assembly, `index.ts 不得在顶层铸 ${factory}`).not.toContain(factory)
+    }
+    // 会话池是六个 store 与四个动作面的唯一铸造点。
+    const pool = await readText(clientSrc('session-pool.ts'))
+    for (const factory of [
+      'createGitStatusSource(', 'createGitChangesStore(', 'createGitGraphStore(',
+      'createGitCompareStore(', 'createGitBlameStore(', 'createCheckpointStore(',
+    ]) {
+      expect(pool, `session-pool.ts 必须铸 ${factory}`).toContain(factory)
+    }
+    // 「当前会话选择」设想已废：不存在 bindSession / selectSession 形态的会话切换面。
+    expect(assembly).not.toContain('bindSession')
+    expect(assembly).not.toContain('selectSession')
+    expect(pool).not.toContain('bindSession')
+    expect(pool).not.toContain('selectSession')
   })
 
   it('两个拉起方均引用 GitCommitDialog（header 菜单 / 变更面板底部按钮）', async () => {
@@ -178,6 +288,20 @@ describe('M10 提交链路 UI 桩接线（无未加载桩行，ask ①/②）', 
     expect(guardBody).toContain('try')
     expect(guardBody).toContain('catch')
     expect(guardBody).toContain('ctx.logger.warn')
+  })
+
+  it('会话池生命周期接线（计划 v3 §3.7/风险 R4）：connection/reset 逐条目 reset + 清意图；apply 清理 effect disposeAll', async () => {
+    const assembly = await readText(clientSrc('index.ts'))
+    // 锚真实注册行（文件头注释也提到 'connection/reset'——带 `, () => {` 的才是代码）。
+    const start = assembly.indexOf("ctx.on('connection/reset', () => {")
+    expect(start, 'index.ts 必须注册 connection/reset').toBeGreaterThan(-1)
+    const resetBody = assembly.slice(start, assembly.indexOf('ctx.effect(', start))
+    expect(resetBody).toContain('pool.resetAll()')
+    expect(resetBody).toContain('graphIntent.consume()')
+    expect(assembly).toContain('pool.disposeAll()')
+    // mount 失败的恢复口：状态源开流失败钩子 → retryMount；失败投影广播到全部条目。
+    expect(assembly).toContain('onOpenFailed: () => { void retryMount() }')
+    expect(assembly).toContain('pool.projectAll(')
   })
 
   it('菜单行已加载：仓库可用时 v1 四动作可点、sync 占位已拆为推送/拉取/获取三真行 + 管理面扩行（V2 批次一）+ 创建 PR 行（批次四）', () => {
@@ -235,14 +359,19 @@ describe('M10 提交链路 UI 桩接线（无未加载桩行，ask ①/②）', 
 
 // =====================================================================
 // Phase 2·client 前置 — RPC 装配对账（GIT_NAMESPACE_METHODS 逐方法可用）。
-// 锁定现状：当前 createGitRpcClient 是 mount.ts 的**手写逐方法包装**（每方法
-// `await (await namespace()).<name>(…, signal)`），本节循环断言清单每键在产物上
-// 存在、调用穿透命名空间、返回 RemoteResult（followStatus 直返流句柄——不是
-// TypeError）；并断言 AbortSignal 以**同一实例**透传为命名空间调用的末位实参。
+// 当前 createGitRpcClient 的非流方法是 GIT_NAMESPACE_METHODS 循环装配的 rest 透传
+// 包装（`await ready` → 按名分发 → try/await/catch→unavailableResult 折叠），
+// `followStatus` 是唯一显式实现；本节循环断言清单每键在产物上存在、调用穿透命名
+// 空间、返回 RemoteResult（followStatus 直返流句柄——不是 TypeError）；并断言 scope
+// 方法的 sessionId 以**同一实例**透传为首位实参、AbortSignal 以**同一实例**透传为
+// 末位实参（0.5.0 实参表整体加 sessionId 首参）。
 // =====================================================================
 
 /** blame/cherry-pick/revert/getCommitDetail 夹具 oid（形状占位——替身不读内容）。 */
 const OID = 'a'.repeat(40)
+
+/** 0.5.0：实参表的 sessionId 首参（scope 方法——lookup 参数 gitRepoScopeId）。 */
+const SESSION = 'sess-1'
 
 /** 命名空间替身的一次调用记录（method + 透传实参——passthrough 断言用）。 */
 interface RecordedNamespaceCall {
@@ -272,72 +401,73 @@ function recordingNamespaceFace(
 }
 
 /**
- * 产物逐方法的调用实参表（末位恒为同一 AbortSignal 实例——与手写包装签名
- * `(…, signal)` 同 arity；漏行/多行在编译面由 Record<字面量联合> 键穷举拒绝）。
+ * 产物逐方法的调用实参表（scope 方法首位恒为同一 SESSION 实例、末位恒为同一
+ * AbortSignal 实例；豁免六方法无 SESSION——arity 不变；漏行/多行在编译面由
+ * Record<字面量联合> 键穷举拒绝）。
  */
 function callArgs(signal: AbortSignal): Record<(typeof GIT_NAMESPACE_METHODS)[number], unknown[]> {
   return {
     ping: [signal],
-    identity: ['merged', signal],
-    status: [signal],
-    diff: ['worktree', null, signal],
-    followStatus: [signal],
-    stage: [['a.txt'], signal],
-    unstage: [['a.txt'], signal],
-    discard: [{ paths: ['a.txt'], acknowledged: true, baseRevision: null }, signal],
-    commit: [{ message: 'feat: snap', amend: false, skipHooks: false }, signal],
-    push: [{ setUpstream: true }, signal],
-    pull: [signal],
-    fetch: [{ remote: null }, signal],
-    generateCommitMessage: [signal],
-    log: [{ limit: 5, skip: 0 }, signal],
-    refs: [signal],
-    getCommitDetail: [{ oid: OID, path: null }, signal],
-    blame: [{ path: 'a.txt' }, signal],
-    compareBranches: [{ base: 'main', compare: 'side' }, signal],
-    cherryPick: [{ oid: OID, acknowledged: true, baseRevision: null }, signal],
-    revert: [{ oid: OID, acknowledged: true, baseRevision: null }, signal],
-    reset: [{ kind: 'mixed', target: null, acknowledged: true, baseRevision: null }, signal],
-    abortOperation: [signal],
-    branchCreate: [{ name: 'feature' }, signal],
-    branchSwitch: ['feature', signal],
-    branchDelete: [{ name: 'feature' }, signal],
-    tagCreate: [{ name: 'v1' }, signal],
-    tagDelete: ['v1', signal],
-    remoteList: [signal],
-    worktreeList: [signal],
-    worktreeAdd: [{ path: 'C:/repo/.wt', newBranch: 'wtb' }, signal],
-    worktreeRemove: [{ path: 'C:/repo/.wt' }, signal],
-    stagePatch: [{ path: 'a.txt', patch: '' }, signal],
-    stashPush: [{ includeUntracked: true }, signal],
-    stashList: [signal],
-    stashPop: [{ index: 0 }, signal],
-    stashDrop: [{ index: 0, acknowledged: true }, signal],
-    scanStaged: [signal],
-    repoDiagnostics: [signal],
-    initRepository: [signal],
-    submoduleStatus: [signal],
+    identity: [SESSION, 'merged', signal],
+    status: [SESSION, signal],
+    diff: [SESSION, 'worktree', null, signal],
+    followStatus: [SESSION, signal],
+    stage: [SESSION, ['a.txt'], signal],
+    unstage: [SESSION, ['a.txt'], signal],
+    discard: [SESSION, { paths: ['a.txt'], acknowledged: true, baseRevision: null }, signal],
+    commit: [SESSION, { message: 'feat: snap', amend: false, skipHooks: false }, signal],
+    push: [SESSION, { setUpstream: true }, signal],
+    pull: [SESSION, signal],
+    fetch: [SESSION, { remote: null }, signal],
+    generateCommitMessage: [SESSION, signal],
+    log: [SESSION, { limit: 5, skip: 0 }, signal],
+    refs: [SESSION, signal],
+    getCommitDetail: [SESSION, { oid: OID, path: null }, signal],
+    blame: [SESSION, { path: 'a.txt' }, signal],
+    compareBranches: [SESSION, { base: 'main', compare: 'side' }, signal],
+    cherryPick: [SESSION, { oid: OID, acknowledged: true, baseRevision: null }, signal],
+    revert: [SESSION, { oid: OID, acknowledged: true, baseRevision: null }, signal],
+    reset: [SESSION, { kind: 'mixed', target: null, acknowledged: true, baseRevision: null }, signal],
+    abortOperation: [SESSION, signal],
+    branchCreate: [SESSION, { name: 'feature' }, signal],
+    branchSwitch: [SESSION, 'feature', signal],
+    branchDelete: [SESSION, { name: 'feature' }, signal],
+    tagCreate: [SESSION, { name: 'v1' }, signal],
+    tagDelete: [SESSION, 'v1', signal],
+    remoteList: [SESSION, signal],
+    worktreeList: [SESSION, signal],
+    worktreeAdd: [SESSION, { path: 'C:/repo/.wt', newBranch: 'wtb' }, signal],
+    worktreeRemove: [SESSION, { path: 'C:/repo/.wt' }, signal],
+    stagePatch: [SESSION, { path: 'a.txt', patch: '' }, signal],
+    stashPush: [SESSION, { includeUntracked: true }, signal],
+    stashList: [SESSION, signal],
+    stashPop: [SESSION, { index: 0 }, signal],
+    stashDrop: [SESSION, { index: 0, acknowledged: true }, signal],
+    scanStaged: [SESSION, signal],
+    repoDiagnostics: [SESSION, signal],
+    initRepository: [SESSION, signal],
+    submoduleStatus: [SESSION, signal],
     auditLog: [{}, signal],
-    generatePrDescription: [signal],
-    createPr: [{ title: 't', body: 'b', acknowledged: true }, signal],
-    prForBranch: ['main', signal],
-    conflictList: [signal],
-    conflictResolve: [{ choices: [{ path: 'a.txt', resolution: 'ours' }] }, signal],
-    conflictMarkResolved: [{ paths: ['a.txt'] }, signal],
-    operationContinue: [signal],
-    branchMerge: [{ branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: null }, signal],
-    rebase: [{ upstream: 'main', acknowledged: true, baseRevision: null }, signal],
+    generatePrDescription: [SESSION, signal],
+    createPr: [SESSION, { title: 't', body: 'b', acknowledged: true }, signal],
+    prForBranch: [SESSION, 'main', signal],
+    conflictList: [SESSION, signal],
+    conflictResolve: [SESSION, { choices: [{ path: 'a.txt', resolution: 'ours' }] }, signal],
+    conflictMarkResolved: [SESSION, { paths: ['a.txt'] }, signal],
+    operationContinue: [SESSION, signal],
+    branchMerge: [SESSION, { branch: 'side', fastForward: 'auto', acknowledged: true, baseRevision: null }, signal],
+    rebase: [SESSION, { upstream: 'main', acknowledged: true, baseRevision: null }, signal],
     agentToolsStatus: [signal],
     checkpointList: [null, signal],
     checkpointDiff: [{ seq: 1, index: 0 }, signal],
-    checkpointRestore: [{ seq: 1, acknowledged: true, baseRevision: null }, signal],
-    attributionGet: [signal],
+    checkpointRestore: [SESSION, { seq: 1, acknowledged: true, baseRevision: null }, signal],
+    attributionGet: [SESSION, signal],
     automationStatus: [signal],
   }
 }
 
-describe('Phase 2·client 前置 — RPC 装配对账（GIT_NAMESPACE_METHODS 逐方法可用，锁定手写包装现状）', () => {
-  it('循环：清单每键在产物上存在、调用穿透命名空间、返回 RemoteResult 而非 TypeError（followStatus 直返流句柄）；AbortSignal 逐一以同一实例透传为末位实参', async () => {
+describe('Phase 2·client 前置 — RPC 装配对账（GIT_NAMESPACE_METHODS 逐方法可用；0.5.0 scope 首参 + AbortSignal 同实例透传）', () => {
+  it('循环：清单每键在产物上存在、调用穿透命名空间、返回 RemoteResult 而非 TypeError（followStatus 直返流句柄）；sessionId（scope 方法首位）与 AbortSignal（末位）逐一以同一实例透传', async () => {
     const calls: RecordedNamespaceCall[] = []
     const remote = { $mount: async () => async () => {}, git: recordingNamespaceFace(calls) } as unknown as TypertClientRemote
     const rpc = createGitRpcClient(fakeGitContext(remote), Promise.resolve())
@@ -345,6 +475,13 @@ describe('Phase 2·client 前置 — RPC 装配对账（GIT_NAMESPACE_METHODS �
     const argsTable = callArgs(signal)
     // 实参表先对账：覆盖清单全键、无多余行（与编译面 Record<字面量联合> 键穷举双保险）。
     expect(Object.keys(argsTable).sort()).toEqual([...GIT_NAMESPACE_METHODS].sort())
+    // 实参表的 scope 形状先对账：scope 方法首位 = SESSION；豁免方法实参表里不出现 SESSION。
+    // （以清单字面量联合为索引键——GIT_SCOPE_METHODS 是 readonly string[]，不可直接索引。）
+    for (const name of GIT_NAMESPACE_METHODS) {
+      const args = argsTable[name]
+      if (GIT_SCOPE_METHODS.includes(name)) expect(args[0], `${name} 实参表首位 = SESSION`).toBe(SESSION)
+      else expect(args.includes(SESSION), `${name} 实参表不含 sessionId`).toBe(false)
+    }
     const produced = rpc as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>
     for (const name of GIT_NAMESPACE_METHODS) {
       expect(typeof produced[name], `${name} 必须是产物上的函数键`).toBe('function')
@@ -362,35 +499,40 @@ describe('Phase 2·client 前置 — RPC 装配对账（GIT_NAMESPACE_METHODS �
       const forwarded = received[0]!.args
       expect(forwarded.slice(0, -1), `${name} 前置实参逐位透传`).toEqual(argsTable[name].slice(0, -1))
       expect(forwarded.at(-1), `${name} 的 AbortSignal 以同一实例透传为末位实参`).toBe(signal)
+      if (GIT_SCOPE_METHODS.includes(name)) {
+        expect(forwarded[0], `${name} 的 sessionId 以同一实例透传为首位实参`).toBe(SESSION)
+      }
     }
     // 全量穿透对账：每个方法各一次、无遗漏无重复（56 = GIT_NAMESPACE_METHODS.length）。
     expect(calls).toHaveLength(GIT_NAMESPACE_METHODS.length)
     expect(calls.map((call) => call.method).sort()).toEqual([...GIT_NAMESPACE_METHODS].sort())
   })
 
-  it('AbortSignal 透传（代表性两方法，类型面直调）：status（signal-only 形）与 fetch（options+signal 形）的 signal 以同一实例抵达命名空间', async () => {
+  it('AbortSignal 透传（代表性两方法，类型面直调）：status（sessionId+signal 形）与 fetch（sessionId+options+signal 形）的 sessionId / signal 以同一实例抵达命名空间', async () => {
     const calls: RecordedNamespaceCall[] = []
     const remote = { $mount: async () => async () => {}, git: recordingNamespaceFace(calls) } as unknown as TypertClientRemote
     const rpc = createGitRpcClient(fakeGitContext(remote), Promise.resolve())
     const controller = new AbortController()
     // 类型面直调（rpc: GitRpcFace）——签名声明即行为：signal 缺席/换实例在此即红。
-    await rpc.status(controller.signal)
-    await rpc.fetch({ remote: null }, controller.signal)
+    await rpc.status('sess-7', controller.signal)
+    await rpc.fetch('sess-7', { remote: null }, controller.signal)
     const statusCall = calls.find((call) => call.method === 'status')
     expect(statusCall).toBeDefined()
-    expect(statusCall!.args).toHaveLength(1)
-    expect(statusCall!.args[0]).toBe(controller.signal)
+    expect(statusCall!.args).toHaveLength(2)
+    expect(statusCall!.args[0]).toBe('sess-7')
+    expect(statusCall!.args[1]).toBe(controller.signal)
     const fetchCall = calls.find((call) => call.method === 'fetch')
     expect(fetchCall).toBeDefined()
-    expect(fetchCall!.args[0]).toEqual({ remote: null })
-    expect(fetchCall!.args[1]).toBe(controller.signal)
+    expect(fetchCall!.args[0]).toBe('sess-7')
+    expect(fetchCall!.args[1]).toEqual({ remote: null })
+    expect(fetchCall!.args[2]).toBe(controller.signal)
   })
 
   it('载波失败折叠（现状锁定）：命名空间方法 reject ⇒ 产物 resolve 为 {ok:false, error.code=gateway/service-unavailable}（不 reject、不 TypeError）', async () => {
     const calls: RecordedNamespaceCall[] = []
     const remote = { $mount: async () => async () => {}, git: recordingNamespaceFace(calls, new Set(['status'])) } as unknown as TypertClientRemote
     const rpc = createGitRpcClient(fakeGitContext(remote), Promise.resolve())
-    const result = await rpc.status(new AbortController().signal)
+    const result = await rpc.status('sess-1', new AbortController().signal)
     expect(result).toEqual({
       ok: false,
       error: { code: GATEWAY_UNAVAILABLE, message: expect.stringContaining('fake carrier failure: status') },

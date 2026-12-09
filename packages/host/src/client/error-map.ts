@@ -10,9 +10,11 @@
  * 键 → 词典 `error.*` 键（spec §4：`error.<code 去 'git/' 前缀>`）；动作按 spec §3.4
  * 的清单：service-unavailable → retry；no-upstream → set-upstream；diverged →
  * fetch/pull；pull-diverged / auth-failed → 仅说明文案。gateway 保留码单列
- * （gateway/service-unavailable → retry；其余 gateway/* → 通用条目）；陌生 code
- * 由 lookup 返回 null，GitErrorNotice 回落透传 `error.message`（client 容忍陌生码，
- * map §2.4）。
+ * （gateway/service-unavailable → retry；两个通用码 → 通用条目；**0.5.0 lookup 面四码
+ * → 统一「刷新页面以加载新插件」`refresh.hint`，无动作**——计划 v3 §3.7 错误映射行）；
+ * 陌生 code 由 lookup 返回 null，GitErrorNotice 回落透传 `error.message`（client 容忍
+ * 陌生码，map §2.4）。`git/session-workspace-unresolved` 在 0.5.0 只剩 override 失效
+ * 一种来源（host scope.ts 规则 1 的 realpath 失败）——归入 override 失效提示（词典文案）。
  */
 
 import type {} from 'dsh-gitkit/errors'
@@ -43,14 +45,38 @@ export interface ErrorMapEntry {
   actions?: readonly ErrorAction[]
 }
 
-/** gateway 保留码（client 会遇到的三个：spec §1.0.1/§3.4）。 */
-export type GatewayCode = 'gateway/service-unavailable' | 'gateway/cancelled' | 'gateway/input-invalid'
+/** gateway 保留码（spec §1.0.1/§3.4 三个 + 0.5.0 lookup 面四个）。 */
+export type GatewayCode =
+  | 'gateway/service-unavailable' | 'gateway/cancelled' | 'gateway/input-invalid'
+  | 'gateway/arguments-invalid' | 'gateway/lookup-unavailable' | 'gateway/lookup-not-found' | 'gateway/provider-mismatch'
 
-/** gateway 保留码条目（client 会遇到的三个：spec §1.0.1/§3.4）。 */
+/**
+ * 0.5.0「刷新页面以加载新插件」统一提示的码域（计划 v3 §3.2/§3.7/§3.9：旧浏览器缓存
+ * 的 client 半对新 host）。四个都是网关 lookup 面的**装配错配**——重试 RPC 修不好，
+ * 只有硬刷新换上新 bundle / 对上 provider 才行：
+ *  - `gateway/arguments-invalid`：旧 bundle 的描述符缺 lookup 参数（`gitRepoScopeId`）；
+ *  - `gateway/lookup-unavailable`：lookup provider 未注册；
+ *  - `gateway/lookup-not-found`：provider 解析返回 undefined；
+ *  - `gateway/provider-mismatch`：provider 的 wireTypeSymbol 与描述符 codec 不一致。
+ * 码字符串以 DSH gateway 源码为准（packages/api/gateway/src/remote-error-codes.ts 实读）。
+ */
+export const REFRESH_HINT_CODES = [
+  'gateway/arguments-invalid',
+  'gateway/lookup-unavailable',
+  'gateway/lookup-not-found',
+  'gateway/provider-mismatch',
+] as const satisfies readonly GatewayCode[]
+
+/** gateway 保留码条目（service-unavailable → 重试；两个通用码 → 原码插值；lookup 面四码 → 刷新提示，无动作）。 */
 export const GATEWAY_MAP: Record<GatewayCode, ErrorMapEntry> = {
   'gateway/service-unavailable': { key: 'error.gateway-service-unavailable', actions: ['retry'] },
   'gateway/cancelled': { key: 'error.gateway', params: (details) => ({ code: codeOf(details) }) },
   'gateway/input-invalid': { key: 'error.gateway', params: (details) => ({ code: codeOf(details) }) },
+  // 0.5.0 lookup 面四码（REFRESH_HINT_CODES）——统一刷新提示，无动作（重试修不好装配错配）。
+  'gateway/arguments-invalid': { key: 'refresh.hint' },
+  'gateway/lookup-unavailable': { key: 'refresh.hint' },
+  'gateway/lookup-not-found': { key: 'refresh.hint' },
+  'gateway/provider-mismatch': { key: 'refresh.hint' },
 }
 
 /**
@@ -60,6 +86,8 @@ export const GATEWAY_MAP: Record<GatewayCode, ErrorMapEntry> = {
  */
 export const ERROR_MAP: Record<GitCode, ErrorMapEntry> = {
   'git/no-repository': { key: 'error.no-repository' },
+  // 0.5.0：语义收窄为「override 失效」（计划 v3 §3.7——host scope.ts 规则 1 的 realpath
+  // 失败保留旧码）；词典文案随之改为配置目录不可用的提示。
   'git/session-workspace-unresolved': { key: 'error.session-workspace-unresolved' },
   'git/identity-missing': {
     key: 'error.identity-missing',
@@ -237,9 +265,12 @@ export const ERROR_MAP: Record<GitCode, ErrorMapEntry> = {
     params: (details) => ({ seq: num((details as { seq?: unknown }).seq) }),
   },
   // 0.4.1 Phase 0 fail-closed 两码（host error-codes.ts；docs/dsh-gitkit-会话级改造
-  // 计划-v3.md §4 条目 2）。scope-required = 写作用域无法确定的主文案「多工作区，
-  // 写入已停用」+ reason token 原样插值（agentTools {mode} 同款配置 token 词条纪律）；
-  // scope-unavailable = 会话作用域不可解析（0.4.1 无持久化回退的如实说明，无动作可给）。
+  // 计划-v3.md §4 条目 2）。scope-required = 写作用域无法确定（歧义 'ambiguous-session-
+  // workspace' / 无会话上下文 'no-session-context'）的主文案「多工作区，写入已停用」+
+  // reason token 原样插值（agentTools {mode} 同款配置 token 词条纪律）；
+  // scope-unavailable = 会话/目录不可解析（details.sessionId 如实说明）。
+  // 0.5.0（计划 v3 §3.7/§3.9）：scope-unavailable 是**可重试**错误——会话归档/恢复后
+  // 仍打开的动作收到它时给重试入口（重试 = 重解析 scope；会话恢复后即成功）。
   'git/scope-required': {
     key: 'error.scope-required',
     params: (details) => ({ reason: text((details as { reason?: unknown }).reason) }),
@@ -247,6 +278,7 @@ export const ERROR_MAP: Record<GitCode, ErrorMapEntry> = {
   'git/scope-unavailable': {
     key: 'error.scope-unavailable',
     params: (details) => ({ sessionId: text((details as { sessionId?: unknown }).sessionId) }),
+    actions: ['retry'],
   },
 }
 
@@ -256,6 +288,26 @@ export function errorMapEntry(code: string): ErrorMapEntry | null {
     return (ERROR_MAP as Record<string, ErrorMapEntry>)[code] ?? null
   }
   return (GATEWAY_MAP as Record<string, ErrorMapEntry>)[code] ?? null
+}
+
+/**
+ * 不可用类域码（「仓库不可用」投影的唯一权威——状态源 git-status-source 的错误帧 /
+ * 流终止两路与 header 视图模型 ui-model 同口径消费）。三码同列（0.5.0 计划 v3 §3.7
+ * 错误映射行）：目标目录不是仓库 / override 失效 / 会话·目录不可解析。
+ */
+export const UNAVAILABLE_CODES = [
+  'git/no-repository',
+  'git/session-workspace-unresolved',
+  'git/scope-unavailable',
+] as const satisfies readonly GitCode[]
+
+/**
+ * 域错误码是否投影为「仓库不可用」（{@link UNAVAILABLE_CODES} 的判别面）。
+ * @param code - 域错误码（任意字符串——陌生码安全判 false）。
+ * @returns 属不可用类 ⇒ true。
+ */
+export function isUnavailableCode(code: string): boolean {
+  return (UNAVAILABLE_CODES as readonly string[]).includes(code)
 }
 
 /** GitErrorNotice 的纯视图模型（组件只做 t/渲染；tests/error-map.spec 断言）。 */
