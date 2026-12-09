@@ -126,14 +126,19 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     // —— 0.4.1 Phase 0 fail-closed 两码（docs/dsh-gitkit-会话级改造计划-v3.md §4 条目 2）——
     /**
      * 写作用域无法确定（fail-closed 拒绝写）。reason 二值：
-     *   - 'ambiguous-session-workspace'：多个不同目录的活跃会话在场，全局解析无法
-     *     唯一确定写目标（index.ts writeGuard=ambiguity 的 withWrite 入口闸）——或
-     *     agent 工具的会话目录与服务工作区不一致（agent-tools.ts 零命令守卫）；
      *   - 'no-session-context'：工具运行上下文无 agent 身份（GitToolRunContext.agent
-     *     缺失——模型侧裸调写工具，绝不猜目录）。
+     *     缺失——模型侧裸调工具，绝不猜目录）——0.5.0 起本码的**唯一**产生点
+     *     （agent-tools.ts toolScope，零命令拒绝）；
+     *   - 'ambiguous-session-workspace'：0.4.1 进程级写守卫（index.ts writeGuard）的码位，
+     *     0.5.0 收口随守卫删除——类型与客户端文案面保留（历史形状冻结），当前 host
+     *     无产生点。
      */
     'git/scope-required': { reason: 'ambiguous-session-workspace' | 'no-session-context' }
-    /** 会话作用域不可解析（0.4.1 只解析 live 会话——无持久化回退）。sessionId = 请求解析的会话 id。 */
+    /**
+     * 会话作用域不可解析（ScopeResolver 解析链全失败：会话无目录 / 目录已消失 /
+     * 归档读不到）。override 目录失效走 `git/session-workspace-unresolved`。
+     * sessionId = 请求解析的会话 id。
+     */
     'git/scope-unavailable': { sessionId: string }
   }
 }

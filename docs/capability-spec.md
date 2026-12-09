@@ -164,13 +164,12 @@ export interface Config {
   /** diff/getCommitDetail 单次调用 patch 总预算（字节），超过截断（opencode patchBudget 语义，SOURCES.md:68） */
   diffTotalPatchMaxBytes?: number        // 默认 2_097_152；step(1) min 1
   /**
-   * 工作区钉死（绝对目录）。空串 = 自动：最近顶层会话回合的 `session.header.cwd`
-   * （`turn/start` 时机记忆、realpath 规范化，workspace.ts:100-105）。
-   * 都没有 ⇒ `git/session-workspace-unresolved`。**无 process.cwd 回落**（v1.3 归真——
-   * 原「repoRoot，空串对宿主进程 cwd 自动发现」语义废弃：解析链只有两级，workspace.ts:113-135）。
+   * 工作区钉死（绝对目录）。空串 = 自动：每请求的 `GitRepoScope` 由 ScopeResolver 按
+   * sessionId 解析（scope.ts——live workingDirectory → header.cwd → 归档持久化+投影缓存 →
+   * 工具路径 allowParent 上溯）。override 非空时忽略会话一律解析到该目录，目录失效 ⇒
+   * `git/session-workspace-unresolved`。**无 process.cwd 回落**。
    */
   workspaceOverride?: string             // 默认 ''
-  writeGuard?: 'ambiguity' | 'off'       // 默认 'ambiguity'——0.4.1 Phase 0 多工作区写守卫档位（'off' 启动 warn 一次；**0.5.0 删除该键**——计划 v3 §4 条目 3/D5：override 非空放行、活跃会话不同目录 ≤1 放行、否则写方法抛 git/scope-required；autoFetch 在 override 空时暂停）
   /** fs 事件防抖（ZCode DEBOUNCE_MS=150，SOURCES.md:36） */
   debounceMs?: number                    // 默认 150；step(1) min 0 max 60_000
   /** 兜底轮询间隔（ZCode useGitAutoRefresh 60s，SOURCES.md:40）。**必需项**：宿主 watch depth:0 不递归，嵌套目录编辑只有轮询能捕获（index.ts:123-127） */
@@ -414,7 +413,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'git/llm-route-unresolved': Record<string, never>
     'git/llm-failed':        { stage: 'trim' | 'call' | 'parse'; reason: string }
     // —— v1.3 补录七码（权威键集 = packages/host/src/error-codes.ts:41-69 RemoteErrorDetailsMap；目录 14→21）——
-    'git/session-workspace-unresolved': Record<string, never>                // workspaceOverride 与 session cwd 都解析不出（workspace.ts:113-135）
+    'git/session-workspace-unresolved': Record<string, never>                // 仅 scope.ts 规则 1：`workspaceOverride` 非空但 realpath 失败（override 失效，不回落会话解析）；规则 2-5 的全部失败走 git/scope-unavailable
     'git/no-paths':          { op: string }                                  // stage/unstage/discard 空路径数组——拒绝整仓副作用（mutations.ts:236）
     'git/bad-request':       {                                               // 守卫失败（mutations.ts:211-225 + v2 批次一 refs-admin/remote-ops + v2 批次二 graph.ts）
       reason: 'unacknowledged' | 'stale-base-revision' | 'not-discardable' | 'force-unacknowledged' | 'invalid-options' | 'follow-without-path'
@@ -465,8 +464,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'git/checkpoint-unavailable': { seq: number }                 // checkpointDiff/Restore 对无记录/歧义/封顶 seq 的显式硬拒绝（批次四 [39] fail-closed 防误恢复；批次五评审收口后 restore-all 于封顶记录同落此码）
     // —— 0.4.1 Phase 0 fail-closed 补录两码（2026-11-28；权威键集 = packages/host/src/error-codes.ts
     //    RemoteErrorDetailsMap 的 git/* 键集，目录 38→40；docs/dsh-gitkit-会话级改造计划-v3.md §4 条目 2）——
-    'git/scope-required':       { reason: 'ambiguous-session-workspace' | 'no-session-context' }  // 写作用域无法确定的 fail-closed 拒绝：ambiguous = writeGuard=ambiguity 下活跃会话不同目录 > 1（index.ts withWrite 入口，零命令）或 agent 写工具的会话目录与服务工作区不一致（agent-tools.ts 零命令守卫）；no-session-context = 工具运行上下文无 agent 身份（GitToolRunContext.agent 缺失——绝不猜目录）。**过渡面**：0.5.0 scope 首参落地后语义并入 resolver 域错误
-    'git/scope-unavailable':    { sessionId: string }                       // 会话作用域不可解析（0.4.1 只认 live 会话——workspaceOfSession 无持久化回退；automation 比对半与 agent 工具守卫透传）
+    'git/scope-required':       { reason: 'ambiguous-session-workspace' | 'no-session-context' }  // 写作用域无法确定的 fail-closed 拒绝：no-session-context = 工具运行上下文无 agent 身份（GitToolRunContext.agent 缺失——绝不猜目录；agent-tools.ts toolScope 零命令，0.5.0 起本码唯一产生点）；ambiguous-session-workspace = 0.4.1 进程级写守卫的码位，0.5.0 收口随 writeGuard 键删除——类型与客户端文案面保留，host 无产生点
+    'git/scope-unavailable':    { sessionId: string }                       // 会话作用域不可解析（ScopeResolver 解析链全失败：会话无目录 / 目录已消失 / 归档读不到；override 目录失效走 session-workspace-unresolved）
     // —— v3 既有码的联合/形状扩值（零新码，随批回填）——
     // bad-request reason 联合 v3 批次一扩值：'path-not-conflicted'（conflictResolve/conflictMarkResolved
     // 的路径不在当前 unmerged 集——零命令守卫）+ 'conflicts-remaining'（operationContinue 仍有 unmerged）。
@@ -492,7 +491,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
 - 全部命令 env：`GIT_CONFIG_COUNT=0`、`GIT_TERMINAL_PROMPT=0`、`LC_ALL=C` + 15 项 ambient `GIT_*` tombstone + `GIT_NO_LAZY_FETCH=1` + `GIT_OPTIONAL_LOCKS=0` + **`GIT_LITERAL_PATHSPECS=1`**（v1.3 补录后两项；GIT_ENV 全表 `git-runner.ts:41-54`；forge `GIT_ENV`，`host-capability-map.md:283`）；Codex `safe.bareRepository=explicit` 注入为 `-c` 参数且为**全部实例共用**（`SAFE_BARE_PREFIX` `git-runner.ts:56-61`；SOURCES.md:52）。**四实例装配**（v1.3 补录）：readonly（READONLY_PREFIX + fastTimeoutMs）/ write（WRITE_PREFIX + fast）/ commit（WRITE_PREFIX + commit）/ network（WRITE_PREFIX + network）——写/提交/网络实例不套 hooksPath 禁用与 `--no-optional-locks`（`git-runner.ts:64-79`、`index.ts:199-206`）。
 - argv 数组注入，绝不 shell；路径字面量以 env `GIT_LITERAL_PATHSPECS=1` 承载（v1.3 归真——`git-runner.ts:52`，dsh workspace-changes git.ts:195 同款；`--literal-pathspecs` 写在**子命令位**对 `git diff` 实测非法 exit 129，`diff.ts:15-17`；mutations 另在 **git 全局位**（`git --literal-pathspecs add --`）加挂旗标双保险，`mutations.ts:23-25,43-44`）；超时 `AbortSignal.any(caller, AbortSignal.timeout(cfg))`；stdout 溢出保尾部 + truncated；Windows 终止走 `taskkill /PID /T /F`（`host-capability-map.md:276-279`）。
 - git 发现：`ctx.subprocess.resolveExecutable('git', undefined, signal)`（`host-capability-map.md:289`）；失败 → `git/git-error`（op='resolve-git'）+ UI 友好提示（[清单 54]）。
-- repo 发现（v1.3 归真）：工作区解析两级链——`Config.workspaceOverride`（非空 ⇒ 钉死；路径不存在 = 解析失败，不回落）→ 最近顶层会话 `session.header.cwd`（`turn/start` 时机记忆，realpath 规范化）→ 都没有 ⇒ `git/session-workspace-unresolved`（`workspace.ts:113-135`）——**无 process.cwd 回落**（原「repoRoot || process.cwd()」语义废弃）；"exit 128 + not a git repository" 范式（forge git.ts:99-103，`host-capability-map.md:287`）仍适用，命中 ⇒ 各方法抛 `git/no-repository`（commit 先显式探测，`commit.ts:89-97`）。
+- repo 发现（0.5.0 会话级作用域，计划 v3 §3.1）：作用域由请求显式携带（`GitRepoScope`，typert lookup `gitRepoScope`），解析链全在 `scope.ts` ScopeResolver——`Config.workspaceOverride`（非空 ⇒ 钉死，realpath 失败 = `git/session-workspace-unresolved`，不回落）→ live 会话 `workingDirectory.get` 投影 → `header.cwd` → 归档会话 `sessionPersistence.stat` + `sessionProjectionCache.cachedSnapshot` → 工具路径（`allowParent: true`）沿 `header.parentSession` 上溯 → 全部失败 ⇒ `git/scope-unavailable { sessionId }`（失败不缓存、不回落任何其他会话；UI 路径不上溯）——**无 process.cwd 回落**；"exit 128 + not a git repository" 范式（forge git.ts:99-103，`host-capability-map.md:287`）仍适用，命中 ⇒ 各方法抛 `git/no-repository`（commit 先显式探测，`commit.ts:89-97`）。
 - 已知风险：`GIT_TERMINAL_PROMPT=0` 下 Windows Git Credential Manager 仍可能弹 GUI 窗口（【前次】:23）——写进 push/fetch 错误路径的 UI 提示文案。
 
 ---

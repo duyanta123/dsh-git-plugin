@@ -27,7 +27,7 @@
  *   current() 首参改 `scope: GitRepoScope`（signal 顺延第二位）：工作区由请求显式
  *   scope 携带（不变量 2——每请求显式、服务内不隐式猜测），内部 WorkspaceResolver
  *   依赖删除（scan 起点与缓存键直接消费 scope.workspaceRoot）；「已固定」徽标改
- *   scope.source 判定（与 overrideConfig 直读在可达路径上等价，scan 内注释登记）。
+ *   scope.source 判定（与 override 非空判定在可达路径上等价，scan 内注释登记）。
  *   2026-11-28（0.5.0 提交序列 3，计划 v3 §3.4）—— 缓存改 `Map<workspaceRoot,
  *   { at, state }>`（容量 8，LRU 近似：命中触新、溢出逐出 Map 迭代序最旧条目）；
  *   invalidate(scope) 只删 scope.workspaceRoot 条目（在飞去重表同样按键删），失效

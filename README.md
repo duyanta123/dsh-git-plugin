@@ -5,7 +5,7 @@ dsh（DeepSeek Harness）的 **Git 插件** —— 让 dsh 会话「看清工作
 
 **v0.4.1 变更（0.4.1 release note；docs/dsh-gitkit-会话级改造计划-v3.md §4 Phase 0）**：
 
-- **多工作区写保护（fail-closed）**：`workspaceOverride` 为空且存在多个不同目录的活跃会话时，全部写方法（30 个 @Remote 写入口）在执行**前**拒绝（`git/scope-required`，reason `ambiguous-session-workspace`，零 git 命令、审计环有据可查）；单会话/同目录多会话/override 钉死照常放行。`Config.writeGuard: 'ambiguity' | 'off'`（默认 `ambiguity`；`off` 启动 warn 一次——**过渡配置，0.5.0 随逐请求 scope 落地删除该键**）。
+- **多工作区写保护（fail-closed）**：`workspaceOverride` 为空且存在多个不同目录的活跃会话时，全部写方法（30 个 @Remote 写入口）在执行**前**拒绝（`git/scope-required`，reason `ambiguous-session-workspace`，零 git 命令、审计环有据可查）；单会话/同目录多会话/override 钉死照常放行。`Config.writeGuard: 'ambiguity' | 'off'`（默认 `ambiguity`；`off` 启动 warn 一次——**过渡配置，0.5.0 随逐请求 scope 落地删除该键**；该键与守卫已在 0.5.0 收口删除，本段为 0.4.1 的历史记录）。
 - **autoFetch 暂停（release note 重点）**：`workspaceOverride` 为空时定时后台 fetch 直接跳过（debug 一次）——后台写（remote-tracking 引用面）的落点跟随「最近会话」全局解析，多工作区下可能落到别家仓库。override 钉死时照常。**0.5.0 重新设计（计划 R7）**。
 - **后台写者不串仓**：automation auto-commit 追加会话目录比对（解析目录 ≠ 触发会话目录 ⇒ 跳过 + audit）；Agent 工具三个写工具（git_stage/git_unstage/git_commit）前置会话作用域守卫——无 `agent` 上下文或会话目录与服务工作区不一致 ⇒ 零命令拒绝。
 - **面板显示绑定仓库（读数可能仍旧）**：header 按钮 tooltip 与变更 tab 顶栏显示绑定 `repoRoot`（截断）+ 会话短码 + `workspaceOverride`「已固定」徽标。**0.4.1 的状态读数仍可能是旧值**（快照仍是全局单管线、跟随最近会话）——本版目标是写入被挡且用户能看见绑定值；逐会话状态/读写同源在 0.5.0 闭合。
@@ -296,7 +296,7 @@ DSH_BIN=<dsh包根>/lib/bin.js node scripts/verify-install.mjs       # 现成可
   AI 生成 PR 描述（`generatePrDescription`，批次四）走同一路由，限制相同。
 - **事件传输 = 轮询 + 写后失效**：dsh 对出树插件无事件广播（spec §②），变更高峰期角标
   与 tab 数据的更新粒度受轮询间隔影响。
-- **多 session 单仓库口径与 0.4.1 写保护**：状态面仍是单管线（全局最近会话的快照——**读数可能仍旧**，见头部 v0.4.1 release note）；写入面自 0.4.1 起 fail-closed：多个不同目录的活跃会话在场时写方法拒绝（`git/scope-required`，`writeGuard` 默认 `ambiguity`——按**活跃**会话判歧义，`session/disposed` 逐出，避免「开过两个仓库后永久禁写」）；`autoFetch` 在 override 空时暂停。逐会话状态/读写同源在 0.5.0 闭合（计划 v3 §4）。子模块仓库不展开。
+- **多 session 单仓库口径与写保护**：0.5.0 起读写同源——每个请求显式携带会话作用域（wire `gitRepoScopeId` → ScopeResolver 解析），状态面按会话分片、面板跟随在屏会话；写作用域缺失或不可解析时 fail-closed 拒绝（工具无 agent 上下文 ⇒ `git/scope-required` no-session-context；会话/目录不可解析 ⇒ `git/scope-unavailable`）。0.4.1 的进程级写守卫（`writeGuard`）已删除——逐请求 scope 下无歧义可守，保留会误拒多会话写。`autoFetch` 仍在 override 空时暂停（按活跃会话重设计归 Phase 3）。子模块仓库不展开。
 - **命令面板/全局快捷键**（清单 51）：**已交付客户端半**——'/' 菜单贡献「打开变更面板」「提交图」
   （纯 UI 动作，`ctx.commandUi.register`）+ 全局快捷键 `Ctrl/Cmd+Shift+E` / `Ctrl/Cmd+Shift+G`
   （`ctx.shortcuts.register`；可在 dsh 设置 → 快捷键改键，命令自动进快捷键参考页）。仍存的限制：

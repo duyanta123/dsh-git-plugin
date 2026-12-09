@@ -36,6 +36,7 @@ import type { SubprocessFace } from '../src/git-runner.ts'
 import type { GitChangesSummaryFace, GitWorkspaceChangesFace } from '../src/session-watch.ts'
 import type { AuditEntry, CheckpointFileDiff, GitRepoScope } from '../src/types.ts'
 import { git, localSubprocess, makeGitService, scopeOf, scratchDir, scratchRepo } from './support.ts'
+import type { SpawnRecord } from './support.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -1140,6 +1141,24 @@ describe('特例形态 — autoFetchOnce（[清单 58]：后台任务永不向 U
     await expect(service.autoFetchOnce()).resolves.toBeUndefined()
     expectFailEntry(await addedEntry(service, before), 'autoFetch', 'git/session-workspace-unresolved')
     expectFailOrder(probe, mark, 'autoFetch', 'git/session-workspace-unresolved')
+  })
+
+  it('override 为空（自动解析）⇒ override-only 门短路：零 git 命令、零审计入环、零 warn（0.5.0 收口——门改读 workspaceOverride 字段）', async () => {
+    const record: SpawnRecord[] = []
+    const service = makeGitService('', {
+      commitTimeoutMs: 15_000,
+      networkTimeoutMs: 20_000,
+      autoFetchIntervalMs: 0,
+      record,
+    }).service
+    const probe = installProbes(service)
+    const before = await auditCount(service)
+    const mark = probe.mark()
+    await expect(service.autoFetchOnce()).resolves.toBeUndefined()
+    // 门在 scope 解析与 withWrite 之前返回：不落任何 git 子进程、不入审计环、不发 warn/info。
+    expect(record).toEqual([])
+    expect(await auditCount(service)).toBe(before)
+    expect(probe.events.slice(mark)).toEqual([])
   })
 })
 

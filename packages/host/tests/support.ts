@@ -357,8 +357,6 @@ export interface GitServiceTestConfig extends Config {
   subprocess?: SubprocessFace | undefined
   /** 构造前按序注入的额外 face（agent-tools 的 tools / message-gen 的 llm / checkpoints 的 workspaceChanges / 0.4.1 的 sessions）。 */
   provides?: ReadonlyArray<readonly [string, unknown]> | undefined
-  /** 构造前对 ctx 赋值的 logger 替身（cordis 内置 logger 不吃 provide——构造期 warn 断言用；write-guard.spec）。 */
-  logger?: unknown | undefined
 }
 
 /**
@@ -376,14 +374,11 @@ export interface GitServiceTestConfig extends Config {
  *     （subprocess → provides → 构造）。
  */
 export function makeGitService(repo: string, config: GitServiceTestConfig = {}): GitServiceHarness {
-  const { record, subprocess, provides, logger, ...overrides } = config
+  const { record, subprocess, provides, ...overrides } = config
   const ctx = new Context() as never
-  const face = ctx as { provide(name: string, value: unknown): void; logger?: unknown }
+  const face = ctx as { provide(name: string, value: unknown): void }
   face.provide('subprocess', subprocess ?? localSubprocess(record))
   for (const [name, value] of provides ?? []) face.provide(name, value)
-  // 构造期 logger 替身（cordis ctx.logger 是可赋值属性、不吃 provide——GitService
-  // 构造读 (ctx as {logger}).logger，构造前赋值才能拦到启动期 warn）。
-  if (logger !== undefined) face.logger = logger
   const service = new GitService(ctx, {
     gitCommand: 'git', fastTimeoutMs: 15_000, workspaceOverride: repo, ...overrides,
   })
