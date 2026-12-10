@@ -14,6 +14,10 @@
  *   - DSH_SPEC 命中 NEGATIVE_SPECS（@deepseek-ai/dsh@0.1.7-rc.2 / @deepseek-ai/dsh@0.2.1-rc.2）
  *     = 声明下限外观测列：KNOWN-UNSUPPORTED（exit 0，纯记录式）或 PASS-UNEXPECTED
  *     （exit 1）双结局合法——宿主不强制校验（0.1.x 实证 grep -c engines=0），不写「预期拒绝」。
+ *     0.5.0 起两条均低于本包 `engines.dsh` 下限 ⇒ 由 engines 下限闸接管
+ *     （SKIPPED-ENGINES-FLOOR：不安装不启动、exit 0、永不记 pass、DSH_VERIFY_ALLOW_SKIP 不适用）。
+ *     同闸 fail-closed 分支：DSH_SPEC 未钉精确版本（dist-tag/区间/无版本）⇒ 装前无法判定下限，
+ *     同样不安装不启动，记 SKIPPED-FLOOR-UNVERIFIED（exit 0、永不记 pass）。
  *   - `DSH_BIN=<pkgRoot>/lib/bin.js` = 现成可执行列（放宽面同 npm 列）。
  *   - 退出码纪律：0=pass / 1=fail / 2=skip（npm 列 npm-cli.js 缺失或 view|install 失败，
  *     且未设 DSH_VERIFY_ALLOW_SKIP=1；设 ALLOW 时 exit 0 但 RESULT 行
@@ -50,7 +54,9 @@
  *      （official-bundles/src/bundles.ts:43-44），此为 profile 层用户文件补齐，
  *      与 verify-load 同一处理）；
  *   ⑤ workspaceOverride 经 profile 层 cordis.patch.yml 钉到临时真仓库 →
- *      `git/status` RPC 断言 ready（wire 形状注记：git/status 返回裸
+ *      `git/status` RPC 断言 ready（0.5.0 会话级作用域：首参 `gitRepoScope` 是
+ *      typert lookup，wire 传 `gitRepoScopeId`；override 钉死 ⇒ 合成 sessionId 即可。
+ *      wire 形状注记：git/status 返回裸
  *      GitStatusSnapshot，无 {kind:'ready'} 包装——{kind} 只在 followStatus 帧与
  *      host 引擎内部 StatusAvailability 'ready'（status.ts:50）；本脚本按实形断言
  *      ok:true + born 分支全量字段，语义等价「仓库就绪」，与 verify-load 头注同口径）；
@@ -455,7 +461,7 @@ async function installFlow(repoRoot, phaseLabel) {
     assert(ping.ok === true && /^git version \S+/.test(ping.value?.gitVersion ?? ''),
       `git/ping failed: ${JSON.stringify(ping)}`)
     phaseStep(`ping RPC OK: ${ping.value.gitVersion}`)
-    const status = await rpcCall(base.origin, apiCookie, 'git/status', {}, rpcCallOptions)
+    const status = await rpcCall(base.origin, apiCookie, 'git/status', { gitRepoScopeId: 'verify-install-session' }, rpcCallOptions)
     assert(status.ok === true, `git/status failed: ${JSON.stringify(status)}`)
     const snapshot = status.value ?? {}
     const branch = snapshot.branch ?? {}
@@ -532,38 +538,55 @@ let npmPrefix = null // npm 列 --prefix 临时目录：try 内赋值、统一 f
 let second = null    // 干净 clone 目录（第二个临时目录）：try 内赋值、统一 finally 清理
 try {
   step(`verify target: ${target.label}${target.observation ? '（观测列：KNOWN-UNSUPPORTED / PASS-UNEXPECTED 双结局合法，纯记录式）' : ''}`)
-  if (target.kind === 'dev-tree') {
-    // binTs 断言仅 dev-tree 列执行（npm 发布包只有 lib/*.js，无 src —— P3 根因①）。
-    const binTs = join(target.cliCwd, 'apps', 'cli', 'src', 'bin.ts')
-    assert(existsSync(binTs), `dsh CLI entry missing: ${binTs}（env DSH_TREE 可改指向）`)
-  }
-  if (target.npmSpec) {
-    npmPrefix = mkdtempSync(join(process.env.TEMP ?? '/tmp', 'dshgit-install-npm-'))
-    step(`npm column: installing ${target.npmSpec} into prefix ${npmPrefix}`)
-    const installed = await npmInstallToPrefix(target.npmSpec, npmPrefix)
-    target.cli = installed.cli
-    target.cliArgs = installed.cliArgs
-    target.cliCwd = installed.cliCwd
-    step(`npm column ready: node ${installed.cliArgs[0]} (cwd=${installed.cliCwd}; npm view version → ${installed.viewVersion})`)
-  }
-  const first = await installFlow(REPO, 'working-copy')
-  outcome = first.outcome
-  exitCode = first.exit
-  // 观测列双结局落地（报告 §2.3）：全断言通过 = PASS-UNEXPECTED（exit 1）——声明下限
-  // 外的宿主意外可装载 = 兼容声明被现实证伪，必须显式失败而非静默记 PASS。
-  // remap 在 clone 相分支之前：观测列 remap 后 outcome!=='PASS'，自动不进 clone 相。
-  if (target.observation && outcome === 'PASS') {
-    console.warn('[verify-install] WARN: observation column passed all assertions — recorded as PASS-UNEXPECTED (exit 1)：声明下限外宿主意外可装载')
-    outcome = 'PASS-UNEXPECTED'
-    exitCode = EXIT_FAIL
-  }
-  if (outcome === 'PASS' && process.env.DSH_VERIFY_INSTALL_SKIP_CLONE === '1') {
-    console.warn('[verify-install] WARN: DSH_VERIFY_INSTALL_SKIP_CLONE=1 — clean clone phase skipped（CI verify 步显式设 1；本地发布门禁默认两相全跑）')
-  } else if (outcome === 'PASS') {
-    second = await prepareCleanClone(REPO)
-    const cloneRun = await installFlow(second, 'clean-clone')
-    outcome = cloneRun.outcome
-    exitCode = cloneRun.exit
+  if (target.enginesFloor || target.floorUnverified) {
+    // 0.5.0 engines 下限闸（计划 v3 §8）：低于声明下限的宿主不安装不启动、永不记 pass；
+    // 未钉精确版本（dist-tag/区间/无版本）时装前无法判定下限 ⇒ 同样拒绝（fail-closed）；
+    // DSH_VERIFY_ALLOW_SKIP 是 npm 不可达的 skip 纪律，不是下限豁免。
+    const floorSubject = target.npmSpec ?? target.label
+    const floorRemedy = target.npmSpec === null
+      ? '；请修正 <pkgRoot>/package.json 的 version 字段'
+      : '；请钉精确版本 DSH_SPEC=@deepseek-ai/dsh@<x.y.z[-pre]>'
+    const floorMessage = target.enginesFloor
+      ? `SKIPPED-ENGINES-FLOOR: ${floorSubject} 低于本包 engines.dsh >=${target.declaredFloor} 下限 —— 不安装不启动，永不记 pass（DSH_VERIFY_ALLOW_SKIP 不适用）`
+      : `SKIPPED-FLOOR-UNVERIFIED: ${floorSubject} 未钉精确版本（dist-tag/区间/无版本/版本不可解析），装前无法判定是否满足 engines.dsh >=${target.declaredFloor} —— 不安装不启动，永不记 pass（DSH_VERIFY_ALLOW_SKIP 不适用）${floorRemedy}`
+    console.warn(`[verify-install] ${floorMessage}`)
+    journal(floorMessage)
+    outcome = target.enginesFloor ? 'SKIPPED-ENGINES-FLOOR' : 'SKIPPED-FLOOR-UNVERIFIED'
+    exitCode = EXIT_PASS
+  } else {
+    if (target.kind === 'dev-tree') {
+      // binTs 断言仅 dev-tree 列执行（npm 发布包只有 lib/*.js，无 src —— P3 根因①）。
+      const binTs = join(target.cliCwd, 'apps', 'cli', 'src', 'bin.ts')
+      assert(existsSync(binTs), `dsh CLI entry missing: ${binTs}（env DSH_TREE 可改指向）`)
+    }
+    if (target.npmSpec) {
+      npmPrefix = mkdtempSync(join(process.env.TEMP ?? '/tmp', 'dshgit-install-npm-'))
+      step(`npm column: installing ${target.npmSpec} into prefix ${npmPrefix}`)
+      const installed = await npmInstallToPrefix(target.npmSpec, npmPrefix)
+      target.cli = installed.cli
+      target.cliArgs = installed.cliArgs
+      target.cliCwd = installed.cliCwd
+      step(`npm column ready: node ${installed.cliArgs[0]} (cwd=${installed.cliCwd}; npm view version → ${installed.viewVersion})`)
+    }
+    const first = await installFlow(REPO, 'working-copy')
+    outcome = first.outcome
+    exitCode = first.exit
+    // 观测列双结局落地（报告 §2.3）：全断言通过 = PASS-UNEXPECTED（exit 1）——声明下限
+    // 外的宿主意外可装载 = 兼容声明被现实证伪，必须显式失败而非静默记 PASS。
+    // remap 在 clone 相分支之前：观测列 remap 后 outcome!=='PASS'，自动不进 clone 相。
+    if (target.observation && outcome === 'PASS') {
+      console.warn('[verify-install] WARN: observation column passed all assertions — recorded as PASS-UNEXPECTED (exit 1)：声明下限外宿主意外可装载')
+      outcome = 'PASS-UNEXPECTED'
+      exitCode = EXIT_FAIL
+    }
+    if (outcome === 'PASS' && process.env.DSH_VERIFY_INSTALL_SKIP_CLONE === '1') {
+      console.warn('[verify-install] WARN: DSH_VERIFY_INSTALL_SKIP_CLONE=1 — clean clone phase skipped（CI verify 步显式设 1；本地发布门禁默认两相全跑）')
+    } else if (outcome === 'PASS') {
+      second = await prepareCleanClone(REPO)
+      const cloneRun = await installFlow(second, 'clean-clone')
+      outcome = cloneRun.outcome
+      exitCode = cloneRun.exit
+    }
   }
 } catch (error) {
   if (error instanceof SkipError) {

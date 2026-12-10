@@ -2,10 +2,10 @@
 
 | 项目 | 值 |
 |---|---|
-| 文档版本 | v3.0（2026-11-25），取代 v2（`dsh-gitkit-会话级改造计划-v2.md`） |
+| 文档版本 | v3.0（2026-11-25），**取代并作废 v2**（`dsh-gitkit-会话级改造计划-v2.md`）——该文件**不在本仓库内**，v2 的结论仅以本文 §0.1「与 v2 的关键差异」留档，任何施工一律以本文为准 |
 | 目标仓库 | `D:\deep seek harness\dsh-git-plugin`，0.4.0 单包 `dsh-gitkit`（Node host + Web client 同包） |
 | 运行环境 | DSH `0.2.3-alpha.2`，**源码构建**（`D:\DeepSeekHarness`，HEAD `4b399c3` = tag `dsh-v0.2.3-alpha.2`）；profile `web`，已装 `dsh-gitkit@0.4.0` |
-| 文档状态 | 已评审定案；**未实施** |
+| 文档状态 | 已评审定案；**0.5.0 提交序列 1–8 已实施（仅本地提交，未发布）**；验收（acceptance）门禁与 A1–A10 对照见 `docs/dsh-gitkit-会话级改造-workflow.yaml`；Phase 3（0.5.x 性能收敛）不在本次交付范围 |
 | 本版结论 | 不采用任何进程级会话绑定；`GitRepoScope` 随请求显式贯穿读、写、流；0.4.1 只做 fail-closed；0.5.0 一次闭合 wire + 引擎 + 客户端；worktree 变更即时跟随 |
 
 > 行号锚点基于 2026-11-25 的 0.4.0 工作树与 DSH 源码树实测；实施时以符号名重新定位。

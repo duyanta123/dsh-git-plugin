@@ -1,7 +1,16 @@
 # dsh-git-plugin
 
 dsh（DeepSeek Harness）的 **Git 插件** —— 让 dsh 会话「看清工作区改动 + 提交 + 推送 + 看提交图」。
-代码版本 **v0.4.1**（0.4.0 单包合并正式版的 fail-closed 止血版：host 与 web 两半仍在同一个 npm 包 `dsh-gitkit`；0.3.0 及更早为双包形态，需同时安装 `dsh-gitkit-ui`。含 v0.2.0 / v0.3.0 / v0.4.0 全部内容；门禁实跑口径见 §6）。
+代码版本 **v0.5.0**（会话级作用域版：单包 `dsh-gitkit` 双面形态不变；每请求显式携带 `GitRepoScope`，读、写、状态流同源。含 v0.2.0 / v0.3.0 / v0.4.0 / v0.4.1 全部内容；门禁实跑口径见 §6）。
+
+**v0.5.0 变更（会话级作用域；docs/dsh-gitkit-会话级改造计划-v3.md v3.0 全量落地）**：
+
+- **逐请求作用域（不变量 1/2）**：host 不再持有任何进程级会话记忆——`WorkspaceResolver` 与 0.4.1 的 `writeGuard` 守卫退役。50 个 `@Remote` 方法首参改为 typert lookup `gitRepoScope`（wire 只传 `gitRepoScopeId` = sessionId，host 侧由 `ScopeResolver` 解析为 `GitRepoScope { sessionId, workspaceRoot, source, delegated }`）；6 个不读仓库的方法豁免（`ping` / `agentToolsStatus` / `auditLog` / `automationStatus` / `checkpointList` / `checkpointDiff`）。方法总数不变（56）。
+- **解析即校验、失败不回落（不变量 3）**：`workspaceOverride`（钉死；realpath 失败 ⇒ `git/session-workspace-unresolved`）→ live 会话 `workingDirectory` → `header.cwd` → 归档持久化 + 投影缓存 → 工具路径沿 `parentSession` 上溯 → 全部失败 ⇒ `git/scope-unavailable { sessionId }`。失败不缓存、绝不回落别的会话、无 `process.cwd` 兜底。
+- **读、写、流同一 scope（不变量 4/5）**：`followStatus` 按会话分片（每帧重解析）；写操作作用域缺失或不可解析即零命令拒绝；`git/scope-required` 自本版起只剩 `no-session-context`（工具运行上下文无 agent 身份）一种来源。
+- **作用域只来自可信来源（不变量 6）**：UI 槽位 sessionId、`ToolRunContext.agent.id`、自动化事件 sessionId——**绝不接受模型参数里的 sessionId**。
+- **客户端每会话一份数据面**：会话池（状态源 + 6 store + 4 动作面）按 sessionId acquire/release，tab 地址会话域化（同 HEAD oid 的两仓天然隔离）；0.4.x 的静态图地址只读兼容一版。lookup 面四码（`gateway/arguments-invalid` / `lookup-unavailable` / `lookup-not-found` / `provider-mismatch`）统一提示「插件已更新，请刷新页面以加载新插件」。
+- **兼容性下限抬升**：`engines.dsh` 由 `>=0.2.1-rc.5` 抬到 `>=0.2.3-alpha.2`（口径见 §2）；peerDependencies 追加 0.2.3 线（旧区间保留，加法对齐）；verify 脚本对低于下限的宿主列记 `SKIPPED-ENGINES-FLOOR`（不安装不启动、永不记 pass）。
 
 **v0.4.1 变更（0.4.1 release note；docs/dsh-gitkit-会话级改造计划-v3.md §4 Phase 0）**：
 
@@ -16,11 +25,11 @@ npm 上已发布的 0.3.0 及更早版本仍是双包形态（`dsh-gitkit` + `ds
 
 | 落点 | npm 名 | 半 | 内容（接口权威 = `docs/capability-spec.md`） |
 |---|---|---|---|
-| `packages/host` | `dsh-gitkit` | node（宿主插件）+ web（client bundle）——单包双面 | **node 半**：TypertRemoteService `git` 命名空间：44 个 `@Remote` 方法（v1 十六：`status`/`followStatus`/`diff`/`stage`/`unstage`/`discard`/`commit`/`push`/`pull`/`fetch`/`generateCommitMessage`/`log`/`refs`/`getCommitDetail` + `ping`/`identity`；V2 四批二十八——批次一九：`branchCreate`/`branchSwitch`/`branchDelete`/`tagCreate`/`tagDelete`/`remoteList`/`worktreeList`/`worktreeAdd`/`worktreeRemove`、批次二六：`blame`/`compareBranches`/`cherryPick`/`revert`/`reset`/`abortOperation`、批次三七：`stagePatch`/`stashPush`/`stashList`/`stashPop`/`stashDrop`/`scanStaged`/`repoDiagnostics`、批次四六：`initRepository`/`submoduleStatus`/`auditLog`/`generatePrDescription`/`createPr`/`prForBranch`），GitRunner 执行底座（四实例两套安全前缀）+ StatusEngine 刷新（fs watch / 兜底轮询 / 写后失效）+ 域码错误体系 37 码（spec §①②）。**web 半**（`packages/host/src/client`，经 `exports["./client"]` + `dsh.client` 交付）：header 入口 + 变更审查 tab（暂存/撤销/提交对话框 + FileDiff 视图）+ 提交图 tab（自研 lane 布局纯函数 + SVG + 虚拟滚动 + 分页），HostReadStore 轮询缓存，zh/en locale（spec §③④） |
+| `packages/host` | `dsh-gitkit` | node（宿主插件）+ web（client bundle）——单包双面 | **node 半**：TypertRemoteService `git` 命名空间：56 个 `@Remote` 方法（0.5.0 起其中 50 个首参为 lookup `gitRepoScope`、6 个不读仓库的豁免；v1 十六：`status`/`followStatus`/`diff`/`stage`/`unstage`/`discard`/`commit`/`push`/`pull`/`fetch`/`generateCommitMessage`/`log`/`refs`/`getCommitDetail` + `ping`/`identity`；V2 四批二十八——批次一九：`branchCreate`/`branchSwitch`/`branchDelete`/`tagCreate`/`tagDelete`/`remoteList`/`worktreeList`/`worktreeAdd`/`worktreeRemove`、批次二六：`blame`/`compareBranches`/`cherryPick`/`revert`/`reset`/`abortOperation`、批次三七：`stagePatch`/`stashPush`/`stashList`/`stashPop`/`stashDrop`/`scanStaged`/`repoDiagnostics`、批次四六：`initRepository`/`submoduleStatus`/`auditLog`/`generatePrDescription`/`createPr`/`prForBranch`；V3 五批十二——批次一四：`conflictList`/`conflictResolve`/`conflictMarkResolved`/`operationContinue`、批次二二：`branchMerge`/`rebase`、批次三一：`agentToolsStatus`、批次四四：`checkpointList`/`checkpointDiff`/`checkpointRestore`/`attributionGet`、批次五一：`automationStatus`），GitRunner 执行底座（四实例两套安全前缀）+ StatusEngine 刷新（fs watch / 兜底轮询 / 写后失效）+ 域码错误体系 40 码（spec §①②）。**web 半**（`packages/host/src/client`，经 `exports["./client"]` + `dsh.client` 交付）：header 入口 + 变更审查 tab（暂存/撤销/提交对话框 + FileDiff 视图）+ 提交图 tab（自研 lane 布局纯函数 + SVG + 虚拟滚动 + 分页），HostReadStore 轮询缓存，zh/en locale（spec §③④） |
 | `packages/typert-protocol` | `@deepseek-ai/dsh-typert-protocol` | （不发布） | dsh MIT 包的未改动 vendored 副本，仅构建期/类型面使用 |
 
 v1 范围 = `docs/feature-checklist.md:105` 分期表约 35 项（用户确认边界：看清 + 提交 + 推送 + 图）；
-**多仓库口径：v1 单 session 单仓库**（spec §0.2-3）；dsh 插件事件广播不可用，v1 传输 = 轮询 + 写后失效（spec §②）。
+**多仓库口径：0.5.0 起每会话一个仓库作用域**——每请求显式携带 `GitRepoScope`（wire `gitRepoScopeId`），多会话/多仓库并存互不串（spec §1.0.8；v1 的「单 session 单仓库」口径为历史文本）；dsh 插件事件广播不可用，传输 = `followStatus` 流 + 写后失效（spec §②）。
 
 ## 1. 功能清单（v1 + V2 批次一～四 + V3 批次一～五）
 
@@ -99,40 +108,20 @@ v1 范围 = `docs/feature-checklist.md:105` 分期表约 35 项（用户确认�
 
 ## 2. 安装（用户形态）
 
-前提：dsh ≥ 0.2.1-rc.5（兼容性口径见下方专段）、git 在 PATH（本发布在 git 2.55.0.windows.2 实测）。
+前提：dsh ≥ 0.2.3-alpha.2（兼容性口径见下方专段）、git 在 PATH（本发布在 git 2.55.0.windows.2 实测）。
 **全新 clone 先构建再安装**：`lib/` 产物不入库，clone 后先在仓库根执行
 `pnpm install --frozen-lockfile && pnpm run build`（`--frozen-lockfile` 与 ci.yml/发布门禁同口径），再跑下方安装命令。
 
-**兼容性口径（v0.1.2 声明，engines/peer 字面值见四份 manifest）**：
+**兼容性口径（0.5.0 抬升下限；engines/peer 字面值见根与 `packages/host` 两份 manifest）**：
 
-- **声明下限 0.2.1-rc.5**：唯一做过逐符号**源码级对照**的已发布 dsh 版本（npm dist-tags latest；插件消费的
-  API 面零差异或纯增量）——对照是静态结论；0.2.1-rc.5 真机 profile 装载实测是**发版前置门禁**，完成前不宣称「实测支持」。
-- **0.2.1 线早于 rc.5 的预发布（rc.2～rc.4）明确拒绝**：未做 API 对照不放行（无 dist-tag 指向、存量极少）；
-  相比 0.1.1 的「名义放行」，这是声明修正而非回归，出路 = 升级 dsh ≥ 0.2.1-rc.5。
-- **两代宿主校验语义**：0.2.1 线起（rc.2 世代）宿主为 engines-first——manifest 声明 `engines.dsh` 时由它
-  单独裁决（`includePrerelease:true`），peerDependencies 不参与；0.2.0 及更早为 peer-only——忽略 engines、
-  按 peerDependencies 裁决，旧宿主上 **host 半拒载、UI 半照常载入**，识别特征 = 「Git 入口在、状态永远
-  『检查中』、所有 git/* RPC 失败」。出路：升级 dsh ≥ 0.2.1-rc.5，或 `dsh plugin allow-version` +
-  `--accept-risk` 豁免（风险自担：豁免只救 host 半装载，运行期行为未验证）。
-- **0.2.2 预发布线（alpha.2/alpha.3/rc.1）须分两种语义读**：宿主校验口径（`includePrerelease:true`）下
-  engines `>=0.2.1-rc.5` **匹配** 0.2.2 预发布线（这些宿主会放行装载）；npm 默认口径下 engines **不匹配**
-  任何 0.2.2 预发布（semver 实测 false）——alpha 线的安装期兼容由 peer 显式 OR 式承载（`^0.2.1-rc.5 ||
-  ^0.2.2-alpha.2` 在两口径下均匹配 alpha.2/alpha.3/rc.1）。其中 0.2.2-rc.1（npm next）与 0.2.2-alpha.3
-  已于 2026-11-07 各完成一轮逐符号快查，**均 pass**：消费面 = grep 派生插件 host/client src 全部
-  `@deepseek-ai/*` 导入（49 行 import：host 18 符号 + client 22 符号 + 6 个 type-only 模块面），两版各于系统
-  临时区 `npm install` 取证后逐符号读 `lib/types/*.d.ts` 对照——插件消费的全部符号在两版均存在且形状兼容
-  （含 `declare module` 合并面 RemoteErrorDetailsMap / LlmRequestPurposeMap / MessageSourceMap /
-  LocaleNamespaceMap / SlotMap / cordis Context；dsh-app-boot engines-first 实证——`engines.dsh` 在场即单独
-  裁决、peerDependencies 不参与，semver.satisfies('0.2.2-rc.1', '>=0.2.1-rc.5', {includePrerelease:true})
-  实测 true）。**未验证缺口（如实登记，不据此宣称运行期覆盖）**：① web shell 运行期注入面未证实——npm
-  产物无 PLATFORM_MODULES 静态表，dsh-client-store / dsh-client-ui-slots / dsh-client-ui-primitives 三包
-  不在 dsh 元包依赖树内（符号已从 registry 单装同版验证存在且同形），「运行期由 shell 提供这三包」未验证；
-  ② 未对插件跑对两版的整体 tsc 编译（`declare module` 合并兼容性系读两侧声明判定，非编译验证）；③ 插件
-  自生成的 `packages/typert-protocol` 再导出符号未普查（在 grep 派生范围外）。升级出路：0.2.2 线装载判定按
-  engines-first 放行，但运行期兼容的实测基准仍只有 0.2.1-rc.5——缺口证伪时出路 = 回退声明下限
-  0.2.1-rc.5，并以 verify 矩阵真机列复验后再放开。
-- **engines 不被 0.1.x 强制（上游缺口，如实登记）**：0.1.x 宿主不读 `engines.dsh`（已实证），声明收紧
-  对它们没有运行时强制力——低于下限的旧宿主可能静默装上插件、在装载期才拒载，只能靠本段口径自律。
+- **声明下限 `>=0.2.3-alpha.2`（0.5.0 抬升）**：0.5.0 的 wire 面新增 typert **lookup 参数面**（`gitRepoScope` 参数 / `gitRepoScopeId` wire 值 + hostTypeSymbol / wireTypeSymbol 契约），该面只在 0.2.3-alpha.2 线上做过**源码级逐符号核对**（`D:\DeepSeekHarness` HEAD `4b399c3` = tag `dsh-v0.2.3-alpha.2`）与 **S1 spike 实测**（lookup 解析、strict 描述符装载、域错误透传——2026-11-28 一次性 spike 脚本输出 `S1 lookup OK: resolver RemoteError passes through as git/scope-unavailable (details.sessionId kept)`；该 spike 不在库内，本仓脚本无法复现此行）。真机装载门禁（`verify:load` / `verify:install` dev-tree 列）结果以 §6 回填为准——未回填前不宣称「实测支持」。
+- **0.2.1-rc.5 与 0.2.2 线低于新下限**：engines-first 宿主按 `engines.dsh` 单独裁决 ⇒ 拒载；出路 = 升级 dsh ≥ 0.2.3-alpha.2（npm 上 0.4.1 及更早的插件版本仍可在旧宿主上使用，版本并存不冲突）。下限抬升是声明修正而非回归：0.5.0 的 lookup 面在旧宿主上无法工作。0.2.2 线（alpha.2/alpha.3/rc.1）在 0.4.x 时期做过逐符号快查（2026-11-07，两版 pass）并登记过未验证缺口——自 0.5.0 起该线低于下限不再放行，缺口登记随之失效。
+- **npm 上 0.2.3-alpha.2 已发布**（2026-11-28 `npm view @deepseek-ai/dsh versions`）⇒ CI 与 release 工作流的 npm 列钉 `DSH_SPEC=@deepseek-ai/dsh@0.2.3-alpha.2`，保持严格门。
+- **两代宿主校验语义（不变）**：0.2.1 线起（rc.2 世代）宿主为 engines-first——manifest 声明 `engines.dsh` 时由它单独裁决（`includePrerelease:true`），peerDependencies 不参与；0.2.0 及更早为 peer-only——忽略 engines、按 peerDependencies 裁决，旧宿主上 **host 半拒载、UI 半照常载入**，识别特征 = 「Git 入口在、状态永远『检查中』、所有 git/* RPC 失败」。出路：升级 dsh ≥ 0.2.3-alpha.2，或 `dsh plugin allow-version` + `--accept-risk` 豁免（风险自担：豁免只救 host 半装载，运行期行为未验证）。
+- **peer 加法对齐**：peerDependencies 追加 0.2.3 线（dsh-llm / dsh-timeout / dsh-typert-protocol：`^0.2.1-rc.5 || ^0.2.2-alpha.2 || ^0.2.3-alpha.2`；cordis：追加 `~4.2.0-alpha.1`），旧区间保留——engines 才是 engines-first 宿主的真实闸门，peer 只服务 peer-only 世代的安装期裁决，收窄区间没有 gate 覆盖。
+- **verify 下限闸（0.5.0 新增）**：低于声明下限的 `DSH_SPEC` 列**不安装不启动**，RESULT 记 `SKIPPED-ENGINES-FLOOR`、退出码 0、**永不记 pass**；`DSH_VERIFY_ALLOW_SKIP` 不适用（它是 npm 不可达的 skip 纪律，不是下限豁免）。同闸 fail-closed 分支：`DSH_SPEC` **未钉精确版本**（dist-tag / 区间 / 无版本，装前无法判定下限）时同样不安装不启动，记 `SKIPPED-FLOOR-UNVERIFIED`（exit 0、永不记 pass）——否则 `latest` 解析到下限之下会被静默安装并启动。
+- **devDeps 维持 0.2.2-alpha.2**（S1 结论）：0.2.2-alpha.2 的生成器已认 lookup（描述符产物实证），无需升级、无需重 vendored `packages/typert-protocol`。
+- **engines 不被 0.1.x 强制（上游缺口，如实登记）**：0.1.x 宿主不读 `engines.dsh`（已实证），声明收紧对它们没有运行时强制力——低于下限的旧宿主可能静默装上插件、在装载期才拒载，只能靠本段口径自律。
 
 ```bash
 # 仓库根目录执行；<repo> = 本仓库 dsh-git-plugin/ 的绝对路径
@@ -246,7 +235,7 @@ host 服务的 Config（schemastery；profile 层补丁示例）：
 pnpm --dir dsh-git-plugin install         # workspace 安装
 pnpm --dir dsh-git-plugin run typecheck   # host tsdown 构建（含 typert 生成产物）+ 根聚合 / host 面 / client 面 tsc
 pnpm --dir dsh-git-plugin run build       # host typert/remote 产物 + client bundle + 单包发布面一致性检查
-pnpm --dir dsh-git-plugin test            # vitest run（71 文件 = 32 host + 37 client（tests/client）+ 2 root；1147 用例，2026-11-23 单包合并终检实测——解析器快照、真仓库集成、合规守卫）
+pnpm --dir dsh-git-plugin test            # vitest run（73 文件 = 33 host + 38 client（tests/client）+ 2 root；1302 用例，0.5.0 实测——解析器快照、真仓库集成、合规守卫）
 pnpm --dir dsh-git-plugin run verify:load   # 全断言联调：构建 → 单包直装 → web 启动 → RPC 往返（status/commit 链路、strict 注册判别）
 pnpm --dir dsh-git-plugin run verify:install  # 发布门禁（两相）：working-copy 相——全新 DSH_HOME/profile → 单条 packages/host 安装 → dump-config 单行 insert → web → status() ready → HTML 含单包 client 条目；clean-clone 相——git clone 本仓库（取已提交 HEAD）→ pnpm install --frozen-lockfile + build → 同一断言链
 ```
@@ -255,17 +244,29 @@ verify 矩阵列（`verify:install` / `verify:load` 同构消费，列解析见 
 
 ```bash
 node scripts/verify-install.mjs                                    # 缺省 = dev-tree 列（被测 CLI = DSH_TREE 源码入口，断言面全严格）
-DSH_SPEC=@deepseek-ai/dsh@0.2.1-rc.5 node scripts/verify-install.mjs   # npm 列（npm view 探活 + 临时 prefix 安装后裸启动）
+DSH_SPEC=@deepseek-ai/dsh@0.2.3-alpha.2 node scripts/verify-install.mjs   # npm 列（npm view 探活 + 临时 prefix 安装后裸启动）
 DSH_BIN=<dsh包根>/lib/bin.js node scripts/verify-install.mjs       # 现成可执行列（与 DSH_SPEC 同设 → exit 1）
 ```
 
 - 退出码纪律：0=pass / 1=fail / 2=skip（npm 列 npm-cli.js 缺失或 view|install 失败且未设
   `DSH_VERIFY_ALLOW_SKIP=1`；设 ALLOW 时 exit 0 但 RESULT 行 outcome=SKIPPED-ALLOWED——skip 永不记 pass）。
-  声明下限外观测列（NEGATIVE_SPECS：0.1.7-rc.2、0.2.1 线 rc.2）双结局合法、纯记录式。
+- **`verify:load` 的流面降级（0.5.0）**：`followStatus` 流/上行相依赖运行时全局 WebSocket 的 `headers`
+  选项（Node ≥24 实测支持）；能力探针判定不支持时该相**未跑**，整体记 `outcome=PASS-DEGRADED`、
+  RESULT 行带 `stream=NOT-RUN`、默认 exit 1（仅 `DSH_VERIFY_ALLOW_SKIP=1` 时 exit 0）——**永不记 PASS**。
+- **engines 下限闸（0.5.0）**：`DSH_SPEC` 钉的版本**低于**本包 `engines.dsh` 下限（`>=0.2.3-alpha.2`）时，该列
+  **不安装不启动**，RESULT 行 outcome=`SKIPPED-ENGINES-FLOOR`、exit 0——**永不记 pass**，且
+  `DSH_VERIFY_ALLOW_SKIP` 不适用（那是 npm 不可达的 skip 纪律，不是下限豁免）。`DSH_SPEC` 未钉精确版本
+  （dist-tag / 区间 / 无版本）时装前无法判定下限 ⇒ 同闸 fail-closed 拒绝，outcome=`SKIPPED-FLOOR-UNVERIFIED`、
+  exit 0、永不记 pass。现成可执行列（`DSH_BIN`）同闸适用（宿主版本取 `<pkgRoot>/package.json` 的 `version`）；
+  **dev-tree 列不设下限闸**（残余缺口，如实登记：被测对象就是本机参照源码树，指向旧树时该列结果不可作为
+  「下限之上可装载」的证据）；下限本身不可解析（manifest 无 `>=` 形态）时 npm/bin 列 **fail-closed 抛错**
+  （exit 1）——闸门不可静默停用。两条既有观测列
+  （NEGATIVE_SPECS：`0.1.7-rc.2`、`0.2.1-rc.2`）均低于新下限 ⇒ 由本闸接管；观测列分支（KNOWN-UNSUPPORTED /
+  PASS-UNEXPECTED 双结局合法、纯记录式）保留给 **≥ 下限**的已知不支持形态。
 - **Windows shell 语法**：`VAR=… node …` 前缀式只在 Git Bash / POSIX shell 生效。PowerShell 用
-  `$env:DSH_SPEC='@deepseek-ai/dsh@0.2.1-rc.5'; node scripts/verify-install.mjs`（跑完
+  `$env:DSH_SPEC='@deepseek-ai/dsh@0.2.3-alpha.2'; node scripts/verify-install.mjs`（跑完
   `Remove-Item Env:DSH_SPEC` 清除，残留会让后续命令意外落入 npm 列）；cmd 用
-  `set "DSH_SPEC=@deepseek-ai/dsh@0.2.1-rc.5" && node scripts\verify-install.mjs`。
+  `set "DSH_SPEC=@deepseek-ai/dsh@0.2.3-alpha.2" && node scripts\verify-install.mjs`。
 
 - `verify:load`：开发者回归（覆盖深，跑得慢，装单包）；
 - `verify:install`：发布冒烟（用户安装形态，装一个包；**两相各一轮**——working-copy 相 + clean-clone 相，
@@ -294,8 +295,9 @@ DSH_BIN=<dsh包根>/lib/bin.js node scripts/verify-install.mjs       # 现成可
 - **AI 提交信息需配置 LLM 路由**：未配置 `llmProvider`/`llmModel`（且会话无模型捕获）时，
   `git/generateCommitMessage` 返回 `git/llm-route-unresolved`——端点已服务，属确定性域错误。
   AI 生成 PR 描述（`generatePrDescription`，批次四）走同一路由，限制相同。
-- **事件传输 = 轮询 + 写后失效**：dsh 对出树插件无事件广播（spec §②），变更高峰期角标
-  与 tab 数据的更新粒度受轮询间隔影响。
+- **事件传输 = `followStatus` 流 + 写后失效**：dsh 对出树插件无事件广播（spec §②），状态经 typert stream 推送
+  （`.git/index` / `.git/HEAD` / 仓库根 depth 0 的 fs watch + 150ms 防抖 + ≤60s 兜底轮询）——嵌套目录下的改动
+  只能由兜底轮询捕获。
 - **多 session 单仓库口径与写保护**：0.5.0 起读写同源——每个请求显式携带会话作用域（wire `gitRepoScopeId` → ScopeResolver 解析），状态面按会话分片、面板跟随在屏会话；写作用域缺失或不可解析时 fail-closed 拒绝（工具无 agent 上下文 ⇒ `git/scope-required` no-session-context；会话/目录不可解析 ⇒ `git/scope-unavailable`）。0.4.1 的进程级写守卫（`writeGuard`）已删除——逐请求 scope 下无歧义可守，保留会误拒多会话写。`autoFetch` 仍在 override 空时暂停（按活跃会话重设计归 Phase 3）。子模块仓库不展开。
 - **命令面板/全局快捷键**（清单 51）：**已交付客户端半**——'/' 菜单贡献「打开变更面板」「提交图」
   （纯 UI 动作，`ctx.commandUi.register`）+ 全局快捷键 `Ctrl/Cmd+Shift+E` / `Ctrl/Cmd+Shift+G`

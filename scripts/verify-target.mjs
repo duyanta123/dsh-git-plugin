@@ -20,6 +20,22 @@
  *     grep -c engines=0；0.2.1-rc.2~rc.4 是否校验未实证），不写「预期拒绝」——
  *     KNOWN-UNSUPPORTED（exit 0）或 PASS-UNEXPECTED（exit 1）双结局合法；
  *     KNOWN-UNSUPPORTED 行为纯记录式（记录实际失败形态，不预设失败形状）。
+ *   - 0.5.0 engines 下限闸（计划 v3 §8）：DSH_SPEC 钉的版本**低于**本包
+ *     `packages/host/package.json` 的 `engines.dsh` 下限时，该列**不安装不启动**，
+ *     记 `SKIPPED-ENGINES-FLOOR` 并 exit 0——永不记 pass，且不受
+ *     DSH_VERIFY_ALLOW_SKIP 影响（那是 npm 不可达的 skip 纪律，不是下限豁免）。
+ *     现有两条 NEGATIVE_SPECS 均低于 0.5.0 下限 ⇒ 由本闸接管（观测列分支保留给
+ *     ≥ 下限的已知不支持形态）。
+ *   - 同闸的 fail-closed 分支：DSH_SPEC **未钉精确版本**（dist-tag / 区间 / 无版本）时
+ *     装前无法判定下限 ⇒ 同样不安装不启动，记 `SKIPPED-FLOOR-UNVERIFIED` 并 exit 0
+ *     （永不记 pass）。否则 `latest` 解析到下限之下会被静默安装并启动。
+ *   - 现成可执行列（DSH_BIN）同闸适用：宿主版本取 `<pkgRoot>/package.json` 的 version，
+ *     低于下限或不解析 ⇒ 不启动、同样两个 outcome。
+ *   - 下限本身不可解析（manifest 的 `engines.dsh` 无 `>=` 形态）时，npm/bin 列
+ *     **fail-closed 抛错**（exit 1）——闸门不可静默停用；dev-tree 列不受影响。
+ *   - **dev-tree 列不设下限闸**（残余缺口，如实登记）：被测对象就是本机参照源码树
+ *     （默认 `D:\DeepSeekHarness`，可用 DSH_TREE 改指向），闸门会让主本地门禁不可用；
+ *     指向旧树时该列结果**不可**作为「下限之上可装载」的证据。
  *
  * npm 调用形态（修订②重做）：禁止 execFileSync('npm'/'npm.cmd') —— npm/npm.cmd shim
  * 双路在 win32 实测皆堵（ENOENT / EINVAL：CVE-2024-27980 修复后 Node ≥20.12.2/21.7.3
@@ -39,8 +55,9 @@
  * 宽松兜底形（宿主 boot 行形状可能随版本漂移）。
  */
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { assert, killTree } from './verify-rpc.mjs'
 
 export const EXIT_PASS = 0
@@ -48,13 +65,96 @@ export const EXIT_FAIL = 1
 export const EXIT_SKIP = 2
 
 /**
- * 声明下限外观测列（engines `>=0.2.1-rc.5` 之下的宿主形态）：双结局合法、纯记录式。
+ * 声明下限外观测列（engines 下限之下的宿主形态）：双结局合法、纯记录式。
  * 硬编码表需人工同步——漂移后果是显式失败而非静默（报告 P3 残余风险）。
+ * 0.5.0 起两条均低于 `engines.dsh` 下限 ⇒ 由 engines 下限闸接管（SKIPPED-ENGINES-FLOOR）。
  */
 export const NEGATIVE_SPECS = ['@deepseek-ai/dsh@0.1.7-rc.2', '@deepseek-ai/dsh@0.2.1-rc.2']
 
 const NPM_VIEW_TIMEOUT_MS = 120_000
 const NPM_INSTALL_TIMEOUT_MS = 600_000
+const here = dirname(fileURLToPath(import.meta.url))
+
+/** 本包声明的 dsh 下限（`packages/host/package.json` engines.dsh 的首个 `>=` 版本）。 */
+function declaredEnginesFloor() {
+  try {
+    const manifest = JSON.parse(readFileSync(join(here, '..', 'packages', 'host', 'package.json'), 'utf8'))
+    const range = manifest?.engines?.dsh
+    if (typeof range !== 'string') return null
+    const match = />=\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(range)
+    return match === null ? null : match[1]
+  } catch {
+    return null
+  }
+}
+
+/** 精确版本解析（major.minor.patch[-prerelease][+build]）；非精确版本（tag/区间）返回 null。 */
+function parseVersion(value) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(value)
+  if (match === null) return null
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    pre: match[4] === undefined ? [] : match[4].split('.').map((id) => (/^\d+$/.test(id) ? Number(id) : id)),
+  }
+}
+
+/** semver 序比较（预发布 < 正式版；数字标识 < 字母标识；前缀相同短者靠前）。 */
+function compareVersions(left, right) {
+  for (let index = 0; index < 3; index += 1) {
+    if (left.core[index] !== right.core[index]) return left.core[index] < right.core[index] ? -1 : 1
+  }
+  if (left.pre.length === 0 || right.pre.length === 0) {
+    if (left.pre.length === right.pre.length) return 0
+    return left.pre.length === 0 ? 1 : -1
+  }
+  const length = Math.max(left.pre.length, right.pre.length)
+  for (let index = 0; index < length; index += 1) {
+    const a = left.pre[index]
+    const b = right.pre[index]
+    if (a === undefined) return -1
+    if (b === undefined) return 1
+    if (a === b) continue
+    const aNumeric = typeof a === 'number'
+    const bNumeric = typeof b === 'number'
+    if (aNumeric !== bNumeric) return aNumeric ? -1 : 1
+    return a < b ? -1 : 1
+  }
+  return 0
+}
+
+/**
+ * 单个版本串相对声明下限的裁决（三态，fail-closed）：
+ *   'below'        精确版本低于下限 ⇒ 不安装不启动（SKIPPED-ENGINES-FLOOR）；
+ *   'unverifiable' 版本串缺失或不是精确版本（dist-tag / 区间）⇒ 装前无法判定，
+ *                  同样不安装不启动（SKIPPED-FLOOR-UNVERIFIED）——否则 `latest` 之类
+ *                  解析到下限之下时会被静默安装并启动，违反「低于下限不安装不启动」；
+ *   'ok' / 'no-floor' 正常列 / 下限不可解析——npm 与 bin 列 fail-closed 抛错（闸门不可
+ *                  静默停用），dev-tree 列不设闸。
+ */
+function versionFloorGate(version, floor) {
+  if (floor === null) return 'no-floor'
+  const declared = parseVersion(floor)
+  if (declared === null) return 'no-floor'
+  const pinned = parseVersion(typeof version === 'string' ? version : '')
+  if (pinned === null) return 'unverifiable'
+  return compareVersions(pinned, declared) < 0 ? 'below' : 'ok'
+}
+
+/** DSH_SPEC 相对声明下限的裁决：`@scope/pkg@<ver>` 取最后一个 `@` 之后的版本部分。 */
+function specFloorGate(spec, floor) {
+  const at = spec.lastIndexOf('@')
+  return versionFloorGate(at > 0 ? spec.slice(at + 1) : '', floor)
+}
+
+/** 现成可执行列的宿主版本：`<pkgRoot>/package.json` 的 version（缺失/不可解析 ⇒ null）。 */
+function readPackageVersion(pkgRoot) {
+  try {
+    const manifest = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8'))
+    return typeof manifest?.version === 'string' ? manifest.version : null
+  } catch {
+    return null
+  }
+}
 
 // assert / killTree 收口至 ./verify-rpc.mjs（verify 系公共助手单源；resolveTarget 的
 // 存在性断言与 npmInstallToPrefix/runProcess 的超时 kill 两道防线消费同一实现）。
@@ -109,10 +209,28 @@ export function resolveTarget(env = process.env) {
     assert(existsSync(binPath), `DSH_BIN does not exist: ${binPath}（期望 <pkgRoot>/lib/bin.js）`)
     assert(existsSync(join(pkgRoot, 'package.json')),
       `DSH_BIN package root has no package.json: ${pkgRoot}（cliCwd = resolve(DSH_BIN,'..','..')）`)
+    // 下限闸同构适用：现成可执行列的宿主版本取 <pkgRoot>/package.json 的 version。
+    const declaredFloor = declaredEnginesFloor()
+    const gate = versionFloorGate(readPackageVersion(pkgRoot), declaredFloor)
+    const belowFloor = gate === 'below'
+    const floorUnverified = gate === 'unverifiable'
+    if (gate === 'no-floor') {
+      throw new Error('packages/host/package.json engines.dsh has no parsable `>=` floor — the engines floor gate cannot be enforced for the DSH_BIN column (fail-closed; fix the manifest or use the dev-tree column)')
+    }
+    if (floorUnverified) {
+      console.warn(`[verify-target] WARN: DSH_BIN=${binPath} has no parsable version in ${join(pkgRoot, 'package.json')} — the engines floor (>=${declaredFloor}) cannot be checked, so this column is refused`)
+    }
     return {
-      kind: 'bin',
-      label: `bin: ${binPath}`,
+      kind: belowFloor ? 'bin-below-floor' : floorUnverified ? 'bin-floor-unverified' : 'bin',
+      label: belowFloor
+        ? `bin-below-floor: ${binPath} (< engines.dsh >=${declaredFloor})`
+        : floorUnverified
+          ? `bin-floor-unverified: ${binPath} (no parsable version — engines.dsh >=${declaredFloor} unverifiable)`
+          : `bin: ${binPath}`,
       observation: false,
+      enginesFloor: belowFloor,
+      floorUnverified,
+      declaredFloor,
       strictLayerLabel: false,
       strictBootLine: false,
       strictActivationMarker: false,
@@ -125,11 +243,29 @@ export function resolveTarget(env = process.env) {
   }
 
   if (spec) {
-    const observation = NEGATIVE_SPECS.includes(spec)
+    const declaredFloor = declaredEnginesFloor()
+    const gate = specFloorGate(spec, declaredFloor)
+    const belowFloor = gate === 'below'
+    const floorUnverified = gate === 'unverifiable'
+    if (gate === 'no-floor') {
+      throw new Error('packages/host/package.json engines.dsh has no parsable `>=` floor — the engines floor gate cannot be enforced for the npm column (fail-closed; fix the manifest or use the dev-tree column)')
+    }
+    if (floorUnverified) {
+      console.warn(`[verify-target] WARN: DSH_SPEC=${spec} pins no exact version (dist-tag / range / no version) — the engines floor (>=${declaredFloor}) cannot be checked before install, so this column is refused`)
+    }
+    // 下限闸先于观测列：低于声明下限（或装前无法判定）的宿主不安装不启动。
+    const observation = !belowFloor && !floorUnverified && NEGATIVE_SPECS.includes(spec)
     return {
-      kind: observation ? 'npm-observation' : 'npm',
-      label: observation ? `npm-observation: ${spec}` : `npm: ${spec}`,
+      kind: belowFloor ? 'npm-below-floor' : floorUnverified ? 'npm-floor-unverified' : observation ? 'npm-observation' : 'npm',
+      label: belowFloor
+        ? `npm-below-floor: ${spec} (< engines.dsh >=${declaredFloor})`
+        : floorUnverified
+          ? `npm-floor-unverified: ${spec} (no exact version — engines.dsh >=${declaredFloor} unverifiable before install)`
+          : observation ? `npm-observation: ${spec}` : `npm: ${spec}`,
       observation,
+      enginesFloor: belowFloor,
+      floorUnverified,
+      declaredFloor,
       strictLayerLabel: false,
       strictBootLine: false,
       strictActivationMarker: false,
@@ -147,6 +283,9 @@ export function resolveTarget(env = process.env) {
     kind: 'dev-tree',
     label: `dev-tree: ${tree}`,
     observation: false,
+    enginesFloor: false,
+    floorUnverified: false,
+    declaredFloor: declaredEnginesFloor(),
     strictLayerLabel: true,
     strictBootLine: true,
     strictActivationMarker: true,

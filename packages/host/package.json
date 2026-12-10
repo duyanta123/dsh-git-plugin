@@ -1,6 +1,6 @@
 {
   "name": "dsh-gitkit",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "dsh Git 插件（DeepSeek Harness）——单包双面：Node 侧 RPC 服务（status/diff/stage/commit/push/log/...）+ Web 侧界面（header 入口 / 变更审查 tab / 提交图 tab）；接口权威 = docs/capability-spec.md §①§③",
   "type": "module",
   "license": "Apache-2.0",
@@ -70,17 +70,17 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.1-rc.5"
+    "dsh": ">=0.2.3-alpha.2"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.5",
     "zod": "4.4.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.5 || ^4.0.6-alpha.1",
-    "@deepseek-ai/dsh-llm": "^0.2.1-rc.5 || ^0.2.2-alpha.2",
-    "@deepseek-ai/dsh-timeout": "^0.2.1-rc.5 || ^0.2.2-alpha.2",
-    "@deepseek-ai/dsh-typert-protocol": "^0.2.1-rc.5 || ^0.2.2-alpha.2"
+    "@deepseek-ai/cordis": "^4.0.5 || ^4.0.6-alpha.1 || ~4.2.0-alpha.1",
+    "@deepseek-ai/dsh-llm": "^0.2.1-rc.5 || ^0.2.2-alpha.2 || ^0.2.3-alpha.2",
+    "@deepseek-ai/dsh-timeout": "^0.2.1-rc.5 || ^0.2.2-alpha.2 || ^0.2.3-alpha.2",
+    "@deepseek-ai/dsh-typert-protocol": "^0.2.1-rc.5 || ^0.2.2-alpha.2 || ^0.2.3-alpha.2"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.6-alpha.1",
