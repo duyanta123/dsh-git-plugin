@@ -5,7 +5,7 @@
 | 文档版本 | v3.0（2026-11-25），**取代并作废 v2**（`dsh-gitkit-会话级改造计划-v2.md`）——该文件**不在本仓库内**，v2 的结论仅以本文 §0.1「与 v2 的关键差异」留档，任何施工一律以本文为准 |
 | 目标仓库 | `D:\deep seek harness\dsh-git-plugin`，0.4.0 单包 `dsh-gitkit`（Node host + Web client 同包） |
 | 运行环境 | DSH `0.2.3-alpha.2`，**源码构建**（`D:\DeepSeekHarness`，HEAD `4b399c3` = tag `dsh-v0.2.3-alpha.2`）；profile `web`，已装 `dsh-gitkit@0.4.0` |
-| 文档状态 | 已评审定案；**0.5.0 提交序列 1–8 已实施（仅本地提交，未发布）**；验收（acceptance）门禁与 A1–A10 对照见 `docs/dsh-gitkit-会话级改造-workflow.yaml`；Phase 3（0.5.x 性能收敛）不在本次交付范围 |
+| 文档状态 | 已评审定案；**0.5.0 提交序列 1–8 已实施（仅本地提交，未发布）**；提交序列与验收定义见 `docs/dsh-gitkit-会话级改造-workflow.yaml`；**验收门禁 2026-12-10 实跑通过（dev-tree 列），A1–A10 自动化对照与 §7.4 未执行项如实登记于 §10.1**；Phase 3（0.5.x 性能收敛）不在本次交付范围 |
 | 本版结论 | 不采用任何进程级会话绑定；`GitRepoScope` 随请求显式贯穿读、写、流；0.4.1 只做 fail-closed；0.5.0 一次闭合 wire + 引擎 + 客户端；worktree 变更即时跟随 |
 
 > 行号锚点基于 2026-11-25 的 0.4.0 工作树与 DSH 源码树实测；实施时以符号名重新定位。
@@ -539,10 +539,46 @@ private shards = new Map<string, RepoShard>()
 
 - [x] S1 结论落纸（B1 确认），两个 symbol 值写回 §3.2（`dsh-gitkit/types#GitRepoScope` / `dsh-gitkit/types#GitRepoScopeId`，2026-11-28）
 - [ ] 0.4.1：活跃会话歧义守卫；automation/工具不串仓；面板显示 repo；发布
-- [ ] 0.5.0：51 方法 scope 首参；lookup 注册；watcher 分片 + 即时跟随；客户端会话池；`message-gen` 路由；audit sessionId
+      —— 前三项已实施（`2ac3a4a` + `38def0c`）；**「发布」未做**（无 `v0.4.1` 标签、未 push / 未 publish——本次交付禁止发布）
+- [x] 0.5.0：scope 首参（**实测 50 个 @Remote 方法 lookup 首参 + 6 豁免 = 56**；本文「51 方法」的口径 = 51 个 scope 消费面 = 50 个 @Remote 首参 + `autoFetchOnce`（非 wire 后台面），见 `packages/host/src/index.ts` 的 `REMOTE_METHODS` 权威注释）；lookup 注册；watcher 分片 + 即时跟随；客户端会话池；`message-gen` 路由；audit sessionId（提交 `d5d0f48`…`17fe861`，仅本地）
 - [ ] A1–A10 全过；§7.4 手工矩阵全过
-- [ ] `typecheck`/`test`/`build`/`verify:load`/`verify:install` 通过
-- [ ] 文档（capability-spec/README/AGENTS/CLAUDE）同步；v2 标注作废
+      —— 自动化证据与逐项判定见 §10.1；**§7.4 九场景手测未执行**，A4 两窗口并发 / A7 界面走查 / A8 ≤1s 计时 / A10 会话 fork 与旧浏览器缓存真机未覆盖，故不勾选
+- [x] `typecheck`/`test`/`build`/`verify:load`/`verify:install` 通过（2026-12-10 实跑；verify:install 为 dev-tree 两相含 clean-clone；**npm 列本机未跑**，不记 pass）
+- [x] 文档（capability-spec/README/AGENTS/CLAUDE）同步；v2 标注作废
+
+### 10.1 验收记录（2026-12-10，本机 dev-tree 列；仅本地提交，未 push / 未发布）
+
+**门禁实跑**（门禁链一次跑通，**npm 列除外**；完整表见 `README.md` §6「0.5.0 会话级改造验收实跑」）：
+
+| 门禁 | 结果 |
+|---|---|
+| `pnpm run typecheck` | exit 0（typert 生成 + 三 tsc） |
+| `pnpm test` | exit 0 — 73 文件 / **1302 用例全过**（165.97 s） |
+| `pnpm run build` | exit 0 — 落盘 `packages/host/lib/client.js` 831438 bytes；单包发布面 fail-closed 通过（`dsh-gitkit@0.5.0`） |
+| `pnpm run check:locale` | exit 0 — 381 键 zh 权威 / en aligned / 29 tsx 无裸串 |
+| `pnpm run verify:load` | `RESULT: outcome=PASS`（dev-tree `D:\DeepSeekHarness`；stream 面真跑 ⇒ 非 `PASS-DEGRADED`） |
+| `pnpm run verify:install` | `RESULT: outcome=PASS exit=0`（working-copy 相 served 831505 bytes + clean-clone 相 served 831531 bytes；served 长度与落盘 `lib/client.js` 字节数、两相 26 bytes 差均未逐字节比对——非门禁项） |
+| verify:install npm 列 | **完整两相未跑**（本机不跑；CI / release 钉 `@deepseek-ai/dsh@0.2.3-alpha.2` 严格门；下一行只是装前短路探针，不构成 npm 列通过） |
+| engines 下限闸行为（`engines.dsh >=0.2.3-alpha.2`） | `0.2.1-rc.2` / `0.1.7-rc.2` ⇒ `SKIPPED-ENGINES-FLOOR`；`@latest` / 无版本 ⇒ `SKIPPED-FLOOR-UNVERIFIED`；四者均装前短路（不安装不启动）、exit 0、永不记 pass，`DSH_VERIFY_ALLOW_SKIP=1` 不改变结局 |
+
+**A1–A10 对照**（自动化证据为实跑；未执行项不记 pass）：
+
+| ID | 判定 | 证据 |
+|---|---|---|
+| A1 | 通过（自动化） | `packages/host/tests/workspace.spec.ts` 解析规则表驱动用例：`:114` override 优先（先于会话校验）、`:128` live 用 workingDirectory、`:148`/`:163` 缺席与读失败回退 header.cwd、`:184` 归档持久化 + 投影缓存、`:204`/`:224` 投影缺席/null 回退、`:243` 工具 allowParent 上溯、`:288` 委托自己的目录优先、`:318` override 失效、`:330` UI 路径拒绝、`:345` 目录消失不借机上溯、`:361`/`:371` 全失败 `git/scope-unavailable`；`:410`「纯函数无记忆：同一 deps 连续两次解析结果一致（不变量 3）」；`:425` `resolveForWire` 只抛 `RemoteError` |
+| A2 | 通过（自动化，等价覆盖） | 引擎不再持有 `WorkspaceResolver`，扫描世界只来自调用点 scope（`status.spec.ts:52`、`diff.spec.ts:54`）；双仓「写只落 A」（`mutations.spec.ts:376`、`commit.spec.ts:408`、`refs-admin.spec.ts:626`、`stash.spec.ts:287`、`merge-rebase.spec.ts:574`、`admin-repo.spec.ts:290`）与双仓「读只落 A」（`status.spec.ts:383`、`diff.spec.ts:506`、`blame.spec.ts:108`、`checkpoints.spec.ts:710`、`conflicts.spec.ts:611`）；全仓 21 份 host spec 含双仓隔离用例（19 处 `describe(…双仓…)` + `status.spec.ts:383` / `diff.spec.ts:506` 两处不套 describe 标题的 `it`；`automation.spec.ts:468` 的 A/B 用例另计于 A3）；`audit-snapshot.spec.ts` 全链 `stage`→`commit`→world 重读同一 scope。注：无「同一调用链 status/diff 与写方法 repoRoot 字面相等」的单一断言，以双仓隔离 + 单 scope 全链等价覆盖（已登记于下方未执行清单） |
+| A3 | 通过（自动化，host 侧） | `automation.spec.ts:452`（describe「A 的 turn/end 只提交 A（G4/A3；解析失败 fail-closed）」）`:468`「A turn/end + B（不同目录）在场 ⇒ 只提交 A、B 零动作」+ `:501` 会话不在 live 表 ⇒ 跳过 + audit `git/scope-unavailable`；工具面 `agent-tools.spec.ts:697`「写只落 agent 会话自己的仓库（G4——另一仓库零动作）」。「B 面板在场」的界面走查未执行 |
+| A4 | **未完成** | watcher 单测在（`watcher.spec.ts` 双分片 + scope 帧）；**两窗口 A/B 并发手测未执行** |
+| A5 | 通过（自动化；委托口径按 D4） | `agent-tools.spec.ts:652` describe：`:653` 三写工具无 agent 上下文 ⇒ `git/scope-required` + 零 git 命令 + 审计失败出口 `sessionId=null`；`:674` 读工具同样 fail-closed 零命令；`:713` 会话不在 live 表 ⇒ `git/scope-unavailable` 透传；`verify:load` phase-3（scope-unavailable 读拒 + 写拒零审计 + 豁免 `git/ping` 仍服务）。委托会话按 D4：工具面 allowParent 上溯（`:684`），UI 面拒绝（`workspace.spec.ts:330`）——A5 原文「委托会话无自己的目录 ⇒ 域码 + 零写命令」在工具面按 D4 改判 |
+| A6 | 通过 | `packages/host/tests/client/loader-composition.spec.ts:121`（描述符 lookup 首参方法集 = `GIT_SCOPE_METHODS`(50)，其余 = 豁免 6）+ `:133` 三元组 `gitRepoScope`/`gitRepoScopeId`/`gitRepoScope` 逐方法钉死；`verify:load` strict 往返（`gateway/input-invalid (field=gitRepoScopeId)`、旧客户端 `gateway/arguments-invalid`、`diffScope` 改名往返、followStatus R1 首帧 + R5 上行 `refresh`） |
+| A7 | 部分通过 | `packages/host/tests/client/session-pool.spec.ts:218`（describe「每会话独立数据面（A7：同 HEAD oid 两仓互不串）」；用例 `:219` 两会话各自开流 / `:251` A 的 revision 抖动只清 A 且 R5 只打 A / `:283` 动作面闭包持 sessionId）+ `:406` 会话域地址；**界面走查（图 tab 切换后重载）未执行** |
+| A8 | 部分通过 | `watcher.spec.ts:821-840`：`workspace-root/change` ⇒ 分片重解析 + `reason='scope'` 帧无条件通告（`:821-829`）+ 三目标重定位（`:833-840`）；**「≤1s」实测未做**（单测用 10 s 等待窗，非计时断言） |
+| A9 | 通过（自动化） | `audit-snapshot.spec.ts:1169`（条目级 `sessionId`，字段子集断言不破 R14）+ `packages/host/tests/client/ui-model.spec.ts:350`（`repoRoot` 透传 + 会话短码 + `workspaceOverride` 钉死态）；面板目视未走查 |
+| A10 | **未完成** | 已覆盖：归档/恢复（`workspace.spec.ts:184`/`:204`/`:224`）、子代理（`automation.spec.ts:341` 子代理会话不触发；`workspace.spec.ts:288` 委托自己的目录优先 / `:243` 工具上溯）、无提交仓库（`admin-repo.spec.ts:88`/`:158`、`commit.spec.ts:138`）、非仓库目录（`admin-repo.spec.ts:118`、`audit-snapshot.spec.ts:941`）、旧缓存提示映射（`packages/host/tests/client/error-map.spec.ts:154`/`:230`「刷新页面」）。**未覆盖：会话 fork、旧浏览器缓存真机走查、子代理会话页面目视** |
+
+**§7.4 手工回归矩阵：本次未执行**（9 场景全部未手测——会话 A/B 交替、两仓同 oid、目录不是仓库、`worktree enter/exit` ≤1s、归档 → 恢复、子代理会话页面、两窗口 A/B 并发、`workspaceOverride`、旧浏览器缓存）。因此 §10 的「A1–A10 全过；§7.4 手工矩阵全过」保持未勾选。
+
+**未过闸 / 未执行清单（如实登记）**：§7.4 九场景手测；A4 两窗口并发；A7 界面走查；A8 ≤1s 计时；A10 会话 fork、旧浏览器缓存真机、子代理会话页面目视；A2 无字面「同一调用链 status/diff 与写方法 repoRoot 相等」断言（以双仓隔离 + 单 scope 全链等价覆盖）；verify:install npm 列完整两相（本机未跑）；served bundle 长度与落盘 `lib/client.js` 字节数、两相 26 bytes 差未逐字节比对（非门禁项）；0.4.1 与 0.5.0 的发布（无 `v0.4.1` / `v0.5.0` 标签、未 push、未 publish——本次交付禁止发布）。
 
 ---
 

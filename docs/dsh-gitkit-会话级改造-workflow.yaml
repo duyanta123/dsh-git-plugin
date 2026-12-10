@@ -76,3 +76,10 @@ steps:
     depends: [0.5.0-commit-8-scripts-docs]
     task: typecheck / 全量 vitest / build / verify:load / verify:install（含 clean-clone）；A1–A10 对照；本地提交收口
     gates: [A1-A10, typecheck, vitest, build, verify:load, verify:install]
+
+# 执行记录（2026-12-10）：
+# - baseline … 0.5.0-commit-8-scripts-docs 已按序实施，本地提交 d5d0f48 … 17fe861（未 push / 未发布）。
+# - acceptance 门禁已实跑通过（dev-tree 列，verify:install 含 clean-clone 两相）；npm 列本机未跑。
+# - A1–A10 自动化对照与 §7.4 手工矩阵「未执行」的如实登记见计划 §10.1；§7.4 未执行故 A1-A10 闸不记全过。
+# - 服务面实测 56 个 @Remote 方法 = 50 lookup 首参 + 6 豁免；本文件与计划中的「51 方法」= 51 个 scope 消费面
+#   （50 个 @Remote 首参 + autoFetchOnce 非 wire 后台面，见 packages/host/src/index.ts 的 REMOTE_METHODS 权威注释）。

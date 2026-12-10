@@ -404,6 +404,23 @@ DSH_BIN=<dsh包根>/lib/bin.js node scripts/verify-install.mjs       # 现成可
 | verify:install | `pnpm run verify:install` | **dev-tree 列两相 PASS**（working-copy + clean-clone；dump-config 插入行位于 `# == dsh-gitkit` 层下，无退役行） |
 | verify:install（npm 列） | `$env:DSH_SPEC='@deepseek-ai/dsh@0.2.1-rc.5'; node scripts/verify-install.mjs` | **npm 列两相 PASS**（未设 `DSH_VERIFY_INSTALL_SKIP_CLONE` / `DSH_VERIFY_ALLOW_SKIP`；该宿主版本的 dump-config 不带层标签，按列降级为全文 id 行判据） |
 
+**0.5.0 会话级改造验收实跑（2026-12-10，本机 dev-tree 列；仅本地提交，未 push / 未发布）**：
+
+| 门禁 | 命令 | 结果 |
+|---|---|---|
+| typecheck | `pnpm run typecheck` | **exit 0**（typert 生成 + 三 tsc） |
+| test | `pnpm test` | **exit 0，1302 用例全过**（73 文件 = 33 host + 38 client + 2 root；165.97 s） |
+| build | `pnpm run build` | **exit 0**（落盘 `packages/host/lib/client.js` 831438 bytes；单包发布面 fail-closed 检查通过，dsh-gitkit@0.5.0，host + client 两面、一条 insert 行、许可三件在场） |
+| check:locale | `pnpm run check:locale` | **exit 0**（381 键 zh 权威，en aligned；29 tsx 无裸串） |
+| verify:load | `pnpm run verify:load` | **RESULT: outcome=PASS**（dev-tree 列 `D:\DeepSeekHarness`；lookup 严格描述符 `gateway/input-invalid (field=gitRepoScopeId)`、旧客户端 `gateway/arguments-invalid`、`diffScope` 改名往返、followStatus R1 首帧 + R5 上行 `refresh`、scope-unavailable 读拒 + 写拒零审计 + 豁免 `git/ping` 仍可服务；stream 面真跑 ⇒ 非 `PASS-DEGRADED`；`checkpointList entries=[]` 与 `automationStatus lastActions=[]` 两处 WARN 为 `docs/v3-implementation-plan.md` §7.6 预登记的 status-only 降级口径，非失败） |
+| verify:install | `pnpm run verify:install` | **dev-tree 列两相 PASS**（working-copy 相 served client bundle 831505 bytes；clean-clone 相 831531 bytes，clone 内 `pnpm install --frozen-lockfile` + `pnpm run build` 后走同一断言链；dump-config 插入行位于 `# == dsh-gitkit` 层下，无退役行；`RESULT: outcome=PASS exit=0`。注：脚本报的是 **served body 长度**，与 build 行的落盘 `lib/client.js` 字节数、以及两相之间 26 bytes 的差，均未逐字节比对——非门禁项） |
+| verify:install（npm 列） | — | **完整两相未跑**（本机不跑 npm 列；CI / release 钉 `@deepseek-ai/dsh@0.2.3-alpha.2` 严格门，未过闸不记 pass；下一行只是装前短路的下限闸探针，不构成 npm 列通过） |
+| engines 下限闸行为 | `DSH_SPEC=@deepseek-ai/dsh@0.2.1-rc.2` / `@0.1.7-rc.2` / `@latest` / 无版本 + `node scripts/verify-install.mjs` | 前两项 **SKIPPED-ENGINES-FLOOR**（低于 `engines.dsh >=0.2.3-alpha.2`），后两项 **SKIPPED-FLOOR-UNVERIFIED**（未钉精确版本、装前不可判定）——四者均在装前短路（不安装不启动）、exit 0、永不记 pass，`DSH_VERIFY_ALLOW_SKIP=1` 不改变结局 |
+
+**验收对照（A1–A10）**：自动化证据与 §7.4 手工矩阵的如实状态登记在
+`docs/dsh-gitkit-会话级改造计划-v3.md` §10.1——其中 **A4 两窗口并发、A7 界面走查、A8 ≤1 s 计时、
+A10 / §7.4 九场景手工矩阵本次未执行**，不记 pass。
+
 ## 7. 许可
 
 本项目以 **Apache-2.0** 分发（`Copyright 2026 dsh-git-plugin contributors`，见 `LICENSE`）。
