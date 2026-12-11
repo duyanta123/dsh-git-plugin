@@ -83,3 +83,13 @@ steps:
 # - A1–A10 自动化对照与 §7.4 手工矩阵「未执行」的如实登记见计划 §10.1；§7.4 未执行故 A1-A10 闸不记全过。
 # - 服务面实测 56 个 @Remote 方法 = 50 lookup 首参 + 6 豁免；本文件与计划中的「51 方法」= 51 个 scope 消费面
 #   （50 个 @Remote 首参 + autoFetchOnce 非 wire 后台面，见 packages/host/src/index.ts 的 REMOTE_METHODS 权威注释）。
+#
+# 执行记录（2026-12-11）：
+# - acceptance 补跑：§7.4 宿主侧 RPC 实跑 6/9 通过（场景 1/2/3/5/7/8）；场景 4（worktree enter/exit）、
+#   6（子代理会话页面）、9（旧浏览器缓存）未执行；面板目视未走查。
+# - 本地补强两项：mutations.spec.ts:402 新增 A2「同一调用链 status/diff/写方法 repoRoot 字面相等」断言；
+#   verify-install.mjs 增加 served bundle 与落盘 lib/client.js 的逐字节比对（combo trailer 重建 + 首差偏移诊断）。
+# - verify:install npm 列（DSH_SPEC=@deepseek-ai/dsh@0.2.3-alpha.2）本机两相通过；dev-tree 两相 served 与落盘逐字节一致。
+# - A8 ≤1s 本机 Windows 实测未达标（改动→帧 ≈1.81 s；根因 = 平台 subprocess-local 每 spawn ≈0.75 s），遗留至 Phase 3。
+# - A10 会话 fork 探针：session/fork-unavailable（无已完成 turn；临时 profile 无凭证）⇒ 仍未覆盖。
+# - 全部仅本地提交，未 push / 未打标签 / 未 publish。

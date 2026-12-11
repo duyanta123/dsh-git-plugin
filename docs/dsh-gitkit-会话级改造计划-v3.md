@@ -497,6 +497,22 @@ private shards = new Map<string, RepoShard>()
 | `workspaceOverride` | 固定目录；切会话不变；面板「已固定」 |
 | 旧浏览器缓存 | 提示刷新；刷新后正常 |
 
+**实跑记录（2026-12-11，本机临时宿主 + 真 git 夹具，宿主 RPC 层；不含界面目视）**：
+
+| 场景 | 判定 | 证据（宿主侧） |
+|---|---|---|
+| 会话 A / B 交替 | 通过 | A（`repo-a`）/ B（`repo-b`）交替 `status`/`log`/`stage`/`commit`；写只落当前会话，world 重读确认另一仓零改动 |
+| 两仓同 HEAD oid / 都 unborn | 通过 | A/B 同 oid 下 `worktreeList` 判别（A=2 / B=1）；`repo-unborn-1`/`repo-unborn-2` 两个无提交仓各自 unborn、`log` 为空、互不串 |
+| 目录不是仓库 | 通过 | `plain-dir`：`status`/`stage`/`commit` 均 `git/no-repository`（`details.probed` = 会话目录，目录内未生成 `.git`）；正向路径 `initRepository` → unborn |
+| `worktree enter/exit` ≤1s | **未执行** | 只有 agent 工具能改会话目录；临时 profile 无 DeepSeek 凭证，无法驱动 enter/exit |
+| 归档 → 恢复 | 通过 | `workspace/archiveSession` 后 `status` 仍解析 `repo-a`（归档持久化 + 投影缓存）；`unarchiveSession` 后一致 |
+| 子代理会话页面 | **未执行** | 临时 profile 无子代理 bundle，无法起子代理会话 |
+| 两连接 A / B 并发 | 通过（宿主侧） | 两个独立 cookie + 两个会话 + 两条 `followStatus` 流：A 改动 → 只出 A 帧（1762 ms，`reason=change`）、B 静默；反向只出 B 帧（1864 ms）。**浏览器两窗口目视未执行** |
+| `workspaceOverride` | 通过 | override 钉 `override-repo`：cwd 分别为 repo-a / repo-b 的 A、B 均解析到 override；`status.workspaceOverride=true`；`identity.workspaceSource=workspace-override`；不存在的 sessionId 亦解析到 override（规则 1 先于会话校验）；world HEAD `904ade7` 与 status 一致 |
+| 旧浏览器缓存 | **未执行** | 需真实浏览器持旧 bundle 缓存；本轮只有宿主侧 |
+
+口径：以上为宿主 RPC 层实跑（临时 profile + 临时仓库夹具 + world 重读），**面板目视（跟随 / 初始化卡片 / 「已固定」徽标）未走查**；探针脚本为一次性临时脚本，未入库。
+
 ---
 
 ## 8. 发布与部署
@@ -542,23 +558,23 @@ private shards = new Map<string, RepoShard>()
       —— 前三项已实施（`2ac3a4a` + `38def0c`）；**「发布」未做**（无 `v0.4.1` 标签、未 push / 未 publish——本次交付禁止发布）
 - [x] 0.5.0：scope 首参（**实测 50 个 @Remote 方法 lookup 首参 + 6 豁免 = 56**；本文「51 方法」的口径 = 51 个 scope 消费面 = 50 个 @Remote 首参 + `autoFetchOnce`（非 wire 后台面），见 `packages/host/src/index.ts` 的 `REMOTE_METHODS` 权威注释）；lookup 注册；watcher 分片 + 即时跟随；客户端会话池；`message-gen` 路由；audit sessionId（提交 `d5d0f48`…`17fe861`，仅本地）
 - [ ] A1–A10 全过；§7.4 手工矩阵全过
-      —— 自动化证据与逐项判定见 §10.1；**§7.4 九场景手测未执行**，A4 两窗口并发 / A7 界面走查 / A8 ≤1s 计时 / A10 会话 fork 与旧浏览器缓存真机未覆盖，故不勾选
-- [x] `typecheck`/`test`/`build`/`verify:load`/`verify:install` 通过（2026-12-10 实跑；verify:install 为 dev-tree 两相含 clean-clone；**npm 列本机未跑**，不记 pass）
+      —— 自动化证据与逐项判定见 §10.1；§7.4 宿主侧实跑 **6/9 通过**（场景 4 / 6 / 9 未执行，见 §7.4 实跑记录），界面目视、A4 两窗口、A7 图 tab 走查、A10 会话 fork 未覆盖，A8 ≤1s 本机实测未达标，故不勾选
+- [x] `typecheck`/`test`/`build`/`verify:load`/`verify:install` 通过（typecheck / test / check:locale / build 2026-12-11 复跑；`verify:load` 为 2026-12-10 实跑；`verify:install` dev-tree 两相含 clean-clone + **npm 列 `DSH_SPEC=@deepseek-ai/dsh@0.2.3-alpha.2` 两相** 均 2026-12-11 通过）
 - [x] 文档（capability-spec/README/AGENTS/CLAUDE）同步；v2 标注作废
 
-### 10.1 验收记录（2026-12-10，本机 dev-tree 列；仅本地提交，未 push / 未发布）
+### 10.1 验收记录（2026-12-11 门禁复跑 + §7.4 宿主侧补跑；本机；仅本地提交，未 push / 未发布）
 
-**门禁实跑**（门禁链一次跑通，**npm 列除外**；完整表见 `README.md` §6「0.5.0 会话级改造验收实跑」）：
+**门禁实跑**（dev-tree 列门禁链一次跑通；npm 列 2026-12-11 本机补跑两相通过；完整表见 `README.md` §6「0.5.0 会话级改造验收实跑」）：
 
 | 门禁 | 结果 |
 |---|---|
 | `pnpm run typecheck` | exit 0（typert 生成 + 三 tsc） |
-| `pnpm test` | exit 0 — 73 文件 / **1302 用例全过**（165.97 s） |
-| `pnpm run build` | exit 0 — 落盘 `packages/host/lib/client.js` 831438 bytes；单包发布面 fail-closed 通过（`dsh-gitkit@0.5.0`） |
+| `pnpm test` | exit 0 — 73 文件 / **1303 用例全过**（2026-12-11 复跑 279.38 s；含 A2 新断言） |
+| `pnpm run build` | exit 0 — 落盘 `packages/host/lib/client.js` **929357 bytes**（脚本打印的 `831438 bytes` 是字符数口径，非字节数）；单包发布面 fail-closed 通过（`dsh-gitkit@0.5.0`） |
 | `pnpm run check:locale` | exit 0 — 381 键 zh 权威 / en aligned / 29 tsx 无裸串 |
-| `pnpm run verify:load` | `RESULT: outcome=PASS`（dev-tree `D:\DeepSeekHarness`；stream 面真跑 ⇒ 非 `PASS-DEGRADED`） |
-| `pnpm run verify:install` | `RESULT: outcome=PASS exit=0`（working-copy 相 served 831505 bytes + clean-clone 相 served 831531 bytes；served 长度与落盘 `lib/client.js` 字节数、两相 26 bytes 差均未逐字节比对——非门禁项） |
-| verify:install npm 列 | **完整两相未跑**（本机不跑；CI / release 钉 `@deepseek-ai/dsh@0.2.3-alpha.2` 严格门；下一行只是装前短路探针，不构成 npm 列通过） |
+| `pnpm run verify:load` | `RESULT: outcome=PASS`（dev-tree `D:\DeepSeekHarness`；stream 面真跑 ⇒ 非 `PASS-DEGRADED`；2026-12-10 实跑，本轮改动仅测试文件与 verify-install 脚本、未触及 host/client 源，未复跑） |
+| `pnpm run verify:install` | `RESULT: outcome=PASS exit=0 target=dev-tree: D:\DeepSeekHarness`（2026-12-11 两相：working-copy served **929424** bytes = 落盘 929357 + 67 combo trailer，rev `fc24b87cabd3`；clean-clone served **929450** bytes，rev `f27c36f4d80d`；两相均 **served 与落盘逐字节相等** 断言通过） |
+| verify:install npm 列 | `RESULT: outcome=PASS exit=0 target=npm: @deepseek-ai/dsh@0.2.3-alpha.2`（2026-12-11 本机两相；未设 `DSH_VERIFY_INSTALL_SKIP_CLONE` / `DSH_VERIFY_ALLOW_SKIP`；working-copy served 929424 / clean-clone served 929450，均逐字节断言通过，无 WARN） |
 | engines 下限闸行为（`engines.dsh >=0.2.3-alpha.2`） | `0.2.1-rc.2` / `0.1.7-rc.2` ⇒ `SKIPPED-ENGINES-FLOOR`；`@latest` / 无版本 ⇒ `SKIPPED-FLOOR-UNVERIFIED`；四者均装前短路（不安装不启动）、exit 0、永不记 pass，`DSH_VERIFY_ALLOW_SKIP=1` 不改变结局 |
 
 **A1–A10 对照**（自动化证据为实跑；未执行项不记 pass）：
@@ -566,19 +582,19 @@ private shards = new Map<string, RepoShard>()
 | ID | 判定 | 证据 |
 |---|---|---|
 | A1 | 通过（自动化） | `packages/host/tests/workspace.spec.ts` 解析规则表驱动用例：`:114` override 优先（先于会话校验）、`:128` live 用 workingDirectory、`:148`/`:163` 缺席与读失败回退 header.cwd、`:184` 归档持久化 + 投影缓存、`:204`/`:224` 投影缺席/null 回退、`:243` 工具 allowParent 上溯、`:288` 委托自己的目录优先、`:318` override 失效、`:330` UI 路径拒绝、`:345` 目录消失不借机上溯、`:361`/`:371` 全失败 `git/scope-unavailable`；`:410`「纯函数无记忆：同一 deps 连续两次解析结果一致（不变量 3）」；`:425` `resolveForWire` 只抛 `RemoteError` |
-| A2 | 通过（自动化，等价覆盖） | 引擎不再持有 `WorkspaceResolver`，扫描世界只来自调用点 scope（`status.spec.ts:52`、`diff.spec.ts:54`）；双仓「写只落 A」（`mutations.spec.ts:376`、`commit.spec.ts:408`、`refs-admin.spec.ts:626`、`stash.spec.ts:287`、`merge-rebase.spec.ts:574`、`admin-repo.spec.ts:290`）与双仓「读只落 A」（`status.spec.ts:383`、`diff.spec.ts:506`、`blame.spec.ts:108`、`checkpoints.spec.ts:710`、`conflicts.spec.ts:611`）；全仓 21 份 host spec 含双仓隔离用例（19 处 `describe(…双仓…)` + `status.spec.ts:383` / `diff.spec.ts:506` 两处不套 describe 标题的 `it`；`automation.spec.ts:468` 的 A/B 用例另计于 A3）；`audit-snapshot.spec.ts` 全链 `stage`→`commit`→world 重读同一 scope。注：无「同一调用链 status/diff 与写方法 repoRoot 字面相等」的单一断言，以双仓隔离 + 单 scope 全链等价覆盖（已登记于下方未执行清单） |
+| A2 | 通过（自动化） | 引擎不再持有 `WorkspaceResolver`，扫描世界只来自调用点 scope（`status.spec.ts:52`、`diff.spec.ts:54`）；双仓「写只落 A」（`mutations.spec.ts:376`、`commit.spec.ts:408`、`refs-admin.spec.ts:626`、`stash.spec.ts:287`、`merge-rebase.spec.ts:574`、`admin-repo.spec.ts:290`）与双仓「读只落 A」（`status.spec.ts:383`、`diff.spec.ts:506`、`blame.spec.ts:108`、`checkpoints.spec.ts:710`、`conflicts.spec.ts:611`）；全仓 21 份 host spec 含双仓隔离用例（19 处 `describe(…双仓…)` + `status.spec.ts:383` / `diff.spec.ts:506` 两处不套 describe 标题的 `it`；`automation.spec.ts:468` 的 A/B 用例另计于 A3）；`audit-snapshot.spec.ts` 全链 `stage`→`commit`→world 重读同一 scope。2026-12-11 补强：`mutations.spec.ts:402`（describe「0.5.0 A2 — 同一调用链 status/diff/写方法的 repoRoot 字面相等」）——同一 scope 对象链上 status→diff→stage 三次返回的 `repoRoot` 字面相等（含子目录探针），另一仓零 spawn + world 重读；原「无字面断言」缺口已闭合 |
 | A3 | 通过（自动化，host 侧） | `automation.spec.ts:452`（describe「A 的 turn/end 只提交 A（G4/A3；解析失败 fail-closed）」）`:468`「A turn/end + B（不同目录）在场 ⇒ 只提交 A、B 零动作」+ `:501` 会话不在 live 表 ⇒ 跳过 + audit `git/scope-unavailable`；工具面 `agent-tools.spec.ts:697`「写只落 agent 会话自己的仓库（G4——另一仓库零动作）」。「B 面板在场」的界面走查未执行 |
-| A4 | **未完成** | watcher 单测在（`watcher.spec.ts` 双分片 + scope 帧）；**两窗口 A/B 并发手测未执行** |
+| A4 | 部分通过（宿主侧并发已实跑） | watcher 单测在（`watcher.spec.ts` 双分片 + scope 帧）；2026-12-11 宿主侧实跑（§7.4 场景 7）：两个独立 cookie + 两个会话 + 两条 `followStatus` 流——A 改动只出 A 帧（1762 ms，`reason=change`）、B 静默，反向只出 B 帧（1864 ms）；**浏览器两窗口目视未执行** |
 | A5 | 通过（自动化；委托口径按 D4） | `agent-tools.spec.ts:652` describe：`:653` 三写工具无 agent 上下文 ⇒ `git/scope-required` + 零 git 命令 + 审计失败出口 `sessionId=null`；`:674` 读工具同样 fail-closed 零命令；`:713` 会话不在 live 表 ⇒ `git/scope-unavailable` 透传；`verify:load` phase-3（scope-unavailable 读拒 + 写拒零审计 + 豁免 `git/ping` 仍服务）。委托会话按 D4：工具面 allowParent 上溯（`:684`），UI 面拒绝（`workspace.spec.ts:330`）——A5 原文「委托会话无自己的目录 ⇒ 域码 + 零写命令」在工具面按 D4 改判 |
 | A6 | 通过 | `packages/host/tests/client/loader-composition.spec.ts:121`（描述符 lookup 首参方法集 = `GIT_SCOPE_METHODS`(50)，其余 = 豁免 6）+ `:133` 三元组 `gitRepoScope`/`gitRepoScopeId`/`gitRepoScope` 逐方法钉死；`verify:load` strict 往返（`gateway/input-invalid (field=gitRepoScopeId)`、旧客户端 `gateway/arguments-invalid`、`diffScope` 改名往返、followStatus R1 首帧 + R5 上行 `refresh`） |
 | A7 | 部分通过 | `packages/host/tests/client/session-pool.spec.ts:218`（describe「每会话独立数据面（A7：同 HEAD oid 两仓互不串）」；用例 `:219` 两会话各自开流 / `:251` A 的 revision 抖动只清 A 且 R5 只打 A / `:283` 动作面闭包持 sessionId）+ `:406` 会话域地址；**界面走查（图 tab 切换后重载）未执行** |
-| A8 | 部分通过 | `watcher.spec.ts:821-840`：`workspace-root/change` ⇒ 分片重解析 + `reason='scope'` 帧无条件通告（`:821-829`）+ 三目标重定位（`:833-840`）；**「≤1s」实测未做**（单测用 10 s 等待窗，非计时断言） |
+| A8 | **未达标（本机 Windows 实测）** | `watcher.spec.ts:821-840`：`workspace-root/change` ⇒ 分片重解析 + `reason='scope'` 帧无条件通告（`:821-829`）+ 三目标重定位（`:833-840`）。2026-12-11 计时：改动 → 帧到达 `[1766, 1809, 1849, 1897]` ms（另有一次轮询兜底 642 ms），中位 ≈1.81 s，**未达 ≤1 s**；归因 = Windows `subprocess-local` 每次 spawn 起独立 runner 进程（≈0.75 s/spawn，见 `D:\DeepSeekHarness\packages\subprocess\subprocess-local\src\runner-launch.ts:111-147`），world 侧 git 仅 50–75 ms、平台 `session/state` 6–22 ms、bogus-session 解析 27 ms——平台级开销，非插件回归；本轮不修（Phase 3 / 0.5.x 性能），登记为遗留 |
 | A9 | 通过（自动化） | `audit-snapshot.spec.ts:1169`（条目级 `sessionId`，字段子集断言不破 R14）+ `packages/host/tests/client/ui-model.spec.ts:350`（`repoRoot` 透传 + 会话短码 + `workspaceOverride` 钉死态）；面板目视未走查 |
-| A10 | **未完成** | 已覆盖：归档/恢复（`workspace.spec.ts:184`/`:204`/`:224`）、子代理（`automation.spec.ts:341` 子代理会话不触发；`workspace.spec.ts:288` 委托自己的目录优先 / `:243` 工具上溯）、无提交仓库（`admin-repo.spec.ts:88`/`:158`、`commit.spec.ts:138`）、非仓库目录（`admin-repo.spec.ts:118`、`audit-snapshot.spec.ts:941`）、旧缓存提示映射（`packages/host/tests/client/error-map.spec.ts:154`/`:230`「刷新页面」）。**未覆盖：会话 fork、旧浏览器缓存真机走查、子代理会话页面目视** |
+| A10 | **未完成** | 已覆盖：归档/恢复（`workspace.spec.ts:184`/`:204`/`:224`）、子代理（`automation.spec.ts:341` 子代理会话不触发；`workspace.spec.ts:288` 委托自己的目录优先 / `:243` 工具上溯）、无提交仓库（`admin-repo.spec.ts:88`/`:158`、`commit.spec.ts:138`）、非仓库目录（`admin-repo.spec.ts:118`、`audit-snapshot.spec.ts:941`）、旧缓存提示映射（`packages/host/tests/client/error-map.spec.ts:154`/`:230`「刷新页面」）。2026-12-11 fork 探针：`session/fork` ⇒ `session/fork-unavailable`（`has no completed turn to fork from`）——临时 profile 无 DeepSeek 凭证、产生不了已完成 turn，**会话 fork 仍未覆盖**；旧浏览器缓存真机走查、子代理会话页面目视同样未覆盖 |
 
-**§7.4 手工回归矩阵：本次未执行**（9 场景全部未手测——会话 A/B 交替、两仓同 oid、目录不是仓库、`worktree enter/exit` ≤1s、归档 → 恢复、子代理会话页面、两窗口 A/B 并发、`workspaceOverride`、旧浏览器缓存）。因此 §10 的「A1–A10 全过；§7.4 手工矩阵全过」保持未勾选。
+**§7.4 手工回归矩阵（2026-12-11 宿主侧实跑）：6/9 通过**——会话 A/B 交替、两仓同 oid / 都 unborn、目录不是仓库、归档 → 恢复、两连接 A/B 并发、`workspaceOverride`；**未执行**：`worktree enter/exit`（无凭证驱动 agent 工具）、子代理会话页面（临时 profile 无子代理 bundle）、旧浏览器缓存（需真实浏览器持旧 bundle）。逐场景证据见 §7.4 实跑记录表。全部为宿主 RPC 层，**面板目视未走查**；因此 §10 的「A1–A10 全过；§7.4 手工矩阵全过」保持未勾选。
 
-**未过闸 / 未执行清单（如实登记）**：§7.4 九场景手测；A4 两窗口并发；A7 界面走查；A8 ≤1s 计时；A10 会话 fork、旧浏览器缓存真机、子代理会话页面目视；A2 无字面「同一调用链 status/diff 与写方法 repoRoot 相等」断言（以双仓隔离 + 单 scope 全链等价覆盖）；verify:install npm 列完整两相（本机未跑）；served bundle 长度与落盘 `lib/client.js` 字节数、两相 26 bytes 差未逐字节比对（非门禁项）；0.4.1 与 0.5.0 的发布（无 `v0.4.1` / `v0.5.0` 标签、未 push、未 publish——本次交付禁止发布）。
+**未过闸 / 未执行清单（如实登记）**：§7.4 场景 4（`worktree enter/exit`）、场景 6（子代理会话页面）、场景 9（旧浏览器缓存）未执行；§7.4 与 A4 / A7 / A9 的面板目视未走查；A4 浏览器两窗口并发未走查（宿主侧并发已实跑）；A7 图 tab 走查未执行；A8 ≤1 s 本机 Windows 实测**未达标**（≈1.81 s，根因 = 平台 runner 每 spawn ≈0.75 s，遗留至 Phase 3）；A10 会话 fork（`session/fork-unavailable`，需真实 turn）、旧浏览器缓存真机、子代理会话页面目视未覆盖；0.4.1 与 0.5.0 的发布（无 `v0.4.1` / `v0.5.0` 标签、未 push、未 publish——本次交付禁止发布）。本轮已闭合：A2 字面 `repoRoot` 相等断言、verify:install served 与落盘 bundle 逐字节比对、verify:install npm 列完整两相。
 
 ---
 
