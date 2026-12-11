@@ -19,7 +19,7 @@ import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GitService } from '../src/index.ts'
 import { isOldGitRestore, MutationEngine } from '../src/mutations.ts'
-import { git, makeGitService, scratchRepo, localSubprocess, scopeOf, twinRepos } from './support.ts'
+import { git, makeGitService, scratchRepo, localSubprocess, scopeOf, twinRepos, type SpawnRecord } from './support.ts'
 import { createGitRunners, DEFAULT_OUTPUT_MAX_BYTES } from '../src/git-runner.ts'
 import { StatusEngine } from '../src/status.ts'
 
@@ -390,6 +390,48 @@ describe('mutations — 双仓同 oid（scope 隔离）', () => {
     const result = await engine.unstage(scopeOf(a), ['seed.txt'])
     expect(result.unstaged).toBe(1)
     expect(execFileSync('git', ['status', '--porcelain'], { cwd: a, encoding: 'utf8' })).toContain(' M seed.txt')
+    expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
+    expect(git(b, 'status', '--porcelain')).toBe('')
+  })
+})
+
+// ── 0.5.0 验收补强（计划 §10.1 A2 登记缺口）：同一调用链的 repoRoot 字面相等 ──
+// 缺口原文：无「同一调用链 status/diff 与写方法 repoRoot 字面相等」的单一断言。
+// 同一个 scope 对象串 status → diff → stage 三面，三面 repoRoot 必须逐字相等且恒为 A；
+// 探测起点取子目录（workspaceRoot ≠ repoRoot），使「全员同一 cwd」的退化无法蒙混。
+describe('0.5.0 A2 — 同一调用链 status/diff/写方法的 repoRoot 字面相等', () => {
+  it('同一 scope 对象串 status→diff→stage：三面 repoRoot 逐字相等且恒为 A；B 零 spawn', async () => {
+    const { a, b, oid } = await twinRepos('dshgit-mu-chain-', cleanups)
+    const sub = join(a, 'sub')
+    await mkdir(sub, { recursive: true })
+    await writeFile(join(a, 'seed.txt'), 'chain in A\n', 'utf8')
+    const record: SpawnRecord[] = []
+    const { service } = makeGitService(a, { record, commitTimeoutMs: 15_000, outputMaxBytes: 1_048_576 })
+    const scope = scopeOf(sub)
+
+    const statusMark = record.length
+    const snapshot = await service.status(scope)
+    const statusSpawns = record.slice(statusMark)
+
+    const diffMark = record.length
+    await service.diff(scope, 'worktree', null)
+    const diffSpawns = record.slice(diffMark)
+
+    const writeMark = record.length
+    await service.stage(scope, ['seed.txt'])
+    const writeSpawns = record.slice(writeMark)
+
+    // 探测确实从 workspaceRoot（子目录）发起——否则下面的过滤会掩盖退化。
+    expect(statusSpawns.some((spawn) => spawn.cwd === sub)).toBe(true)
+    const repoRootsOf = (spawns: SpawnRecord[]): string[] =>
+      [...new Set(spawns.map((spawn) => spawn.cwd).filter((cwd) => cwd !== sub))]
+
+    expect(snapshot.repoRoot).toBe(a)
+    expect(repoRootsOf(statusSpawns)).toEqual([snapshot.repoRoot])
+    expect(repoRootsOf(diffSpawns)).toEqual([snapshot.repoRoot])
+    expect(repoRootsOf(writeSpawns)).toEqual([snapshot.repoRoot])
+
+    expect(record.some((spawn) => spawn.cwd === b || spawn.cwd.startsWith(b))).toBe(false)
     expect(git(b, 'rev-parse', 'HEAD').trim()).toBe(oid)
     expect(git(b, 'status', '--porcelain')).toBe('')
   })
