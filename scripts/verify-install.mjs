@@ -111,6 +111,21 @@ const HOST_ENTRY_ID = 'dsh-plugin-git'
 // 已退役的双包身份：任何一处出现 = 迁移不完整或旧安装残留。
 const RETIRED_NAMES = ['dsh-gitkit-ui', 'dsh-gitkit-bundle']
 const RETIRED_ENTRY_IDS = ['dsh-plugin-client-ui-git']
+// dsh client-modules 的 combo 变换（packages/client/modules/src/index.ts:217-219,367-381,469-473）：
+// serve 前先剥 EOF 的 sourceURL/sourceMappingURL 尾部并补尾换行，再逐条目追加 `;\n`，
+// 最后追加一行 sourceMappingURL。served bundle 与落盘产物的唯一合法差异就是它。
+const SOURCE_MAP_TRAILER = /(?:\r?\n)?\/\/# sourceMappingURL=[^\r\n]*(?:\r?\n)?$/
+const SOURCE_URL_TRAILER = /(?:\r?\n)?\/\/# sourceURL=([^\r\n]+)(?:\r?\n)?$/
+const COMBO_REFERENCE_RE = /\?\?([^&]+)&rev=([0-9a-f]{12})\b/
+
+/** 首个不同字节的偏移（两缓冲等长时返回 min(length)）。 */
+function firstDiffOffset(left, right) {
+  const limit = Math.min(left.length, right.length)
+  for (let index = 0; index < limit; index += 1) {
+    if (left[index] !== right[index]) return index
+  }
+  return limit
+}
 
 // 运行日志（法医通道，第 2 轮 verify:install 空输出失败后增设）：step/phaseStep/fail/
 // RESULT 同步 append 落盘——runGate 的 tail 取 stderr 优先（stdout 可能整段被丢弃），
@@ -453,7 +468,28 @@ async function installFlow(repoRoot, phaseLabel) {
     assert(bundleResponse.status === 200, `client bundle fetch ${clientEntry.url} → ${bundleResponse.status}`)
     const bundleBody = await bundleResponse.text()
     assert(bundleBody.includes('__ModuleLoader__'), 'served client bundle lacks the closure-factory marker')
-    phaseStep(`served HTML carries the ${PKG_NAME} client entry; client bundle served (${bundleBody.length} bytes, closure factory)`)
+    // served bundle 必须恰为「落盘产物 + combo 变换」，逐字节比对（char 数 ≠ 字节数：
+    // bundle 内联中文 locale，Buffer 才是发布面口径）。
+    const comboMatch = COMBO_REFERENCE_RE.exec(clientEntry.url)
+    assert(comboMatch !== null, `client entry url is not a combo reference (??<ids>&rev=<12hex>): ${clientEntry.url}`)
+    const comboIds = comboMatch[1].split(',').map((entry) => entry.replace(/\/client\.js$/, ''))
+    assert(comboIds.length === 1 && comboIds[0] === PKG_NAME,
+      `combo must carry exactly the ${PKG_NAME} entry: ${JSON.stringify(comboIds)}`)
+    const comboRev = comboMatch[2]
+    const diskBundle = readFileSync(clientLib)
+    let prepared = diskBundle.toString('utf8').replace(SOURCE_URL_TRAILER, '').replace(SOURCE_MAP_TRAILER, '')
+    if (!prepared.endsWith('\n')) prepared += '\n'
+    const sourceMapUrl = `??${comboIds.map((id) => `${id}/client.js.map`).join(',')}&rev=${comboRev}`
+    const expectedBundle = Buffer.from(`${prepared};\n//# sourceMappingURL=${sourceMapUrl}\n`, 'utf8')
+    const servedBundle = Buffer.from(bundleBody, 'utf8')
+    if (!servedBundle.equals(expectedBundle)) {
+      const at = firstDiffOffset(servedBundle, expectedBundle)
+      const around = (buffer) => JSON.stringify(buffer.subarray(Math.max(0, at - 40), at + 40).toString('utf8'))
+      assert(false,
+        `served client bundle is not the on-disk ${clientLib} + combo trailer: served ${servedBundle.length} bytes vs expected ${expectedBundle.length} bytes (disk ${diskBundle.length}); first diff at byte ${at}; served≈${around(servedBundle)} expected≈${around(expectedBundle)}`)
+    }
+    phaseStep(`served HTML carries the ${PKG_NAME} client entry; client bundle served (${servedBundle.length} bytes, closure factory)`)
+    phaseStep(`served bundle == on-disk lib/client.js byte-for-byte (+${servedBundle.length - diskBundle.length} combo-trailer bytes, rev=${comboRev})`)
 
     // ── 5. git/status RPC：workspaceOverride 夹具仓库的 ready 快照 ──
     const apiCookie = await exchangeTokenForCookie(base.origin, token, cookieCallOptions)
