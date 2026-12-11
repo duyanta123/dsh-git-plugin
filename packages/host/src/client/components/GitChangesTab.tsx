@@ -267,7 +267,7 @@ export function GitChangesTab(props: GitChangesTabProps): ReactNode {
   const stores = useSessionStores(sessionId, pool)
   if (stores === null) {
     // 条目落地前的检查态空帧（首帧 effect 前、且池中无同会话条目）。
-    return <p className='dsh-git-changes__empty' data-git-changes-empty='checking'>{t('header.checking')}</p>
+    return <p className='dsh-git-changes__empty' data-git-changes-empty='checking'>{t('changes.loading')}</p>
   }
   return <GitChangesTabBody {...props} stores={stores} />
 }
@@ -650,7 +650,7 @@ function GitChangesTabBody(props: GitChangesTabBodyProps): ReactNode {
         )
       ) : view.groups.length === 0 ? (
         <p className='dsh-git-changes__empty' data-git-changes-empty={view.checking ? 'checking' : 'clean'}>
-          {view.checking ? t('header.checking') : t('changes.empty')}
+          {view.checking ? t('changes.loading') : t('changes.empty')}
         </p>
       ) : filteredView.groups.length === 0 ? (
         // [40] 归因筛选启用且无一命中（筛选控件在时间线折叠区——复位即可全量回来）。

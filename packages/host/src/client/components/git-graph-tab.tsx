@@ -75,7 +75,7 @@ export function GitGraphTab(props: GitGraphTabProps): ReactNode {
   const stores = useSessionStores(props.sessionId, props.pool)
   if (stores === null) {
     // 条目落地前的检查态空帧（首帧 effect 前、且池中无同会话条目）。
-    return <p className='dsh-git-graph__status' data-git-graph-status='checking'>{props.t('header.checking')}</p>
+    return <p className='dsh-git-graph__status' data-git-graph-status='checking'>{props.t('graph.loading')}</p>
   }
   return <GitGraphTabBody {...props} stores={stores} />
 }
