@@ -570,7 +570,7 @@ private shards = new Map<string, RepoShard>()
 |---|---|
 | `pnpm run typecheck` | exit 0（typert 生成 + 三 tsc） |
 | `pnpm test` | exit 0 — 73 文件 / **1303 用例全过**（2026-12-11 复跑 279.38 s；含 A2 新断言） |
-| `pnpm run build` | exit 0 — 落盘 `packages/host/lib/client.js` **929357 bytes**（脚本打印的 `831438 bytes` 是字符数口径，非字节数）；单包发布面 fail-closed 通过（`dsh-gitkit@0.5.0`） |
+| `pnpm run build` | exit 0 — 落盘 `packages/host/lib/client.js` **929357 bytes**（脚本按字节口径打印）；单包发布面 fail-closed 通过（`dsh-gitkit@0.5.0`） |
 | `pnpm run check:locale` | exit 0 — 381 键 zh 权威 / en aligned / 29 tsx 无裸串 |
 | `pnpm run verify:load` | `RESULT: outcome=PASS`（dev-tree `D:\DeepSeekHarness`；stream 面真跑 ⇒ 非 `PASS-DEGRADED`；2026-12-10 实跑，本轮改动仅测试文件与 verify-install 脚本、未触及 host/client 源，未复跑） |
 | `pnpm run verify:install` | `RESULT: outcome=PASS exit=0 target=dev-tree: D:\DeepSeekHarness`（2026-12-11 两相：working-copy served **929424** bytes = 落盘 929357 + 67 combo trailer，rev `fc24b87cabd3`；clean-clone served **929450** bytes，rev `f27c36f4d80d`；两相均 **served 与落盘逐字节相等** 断言通过） |

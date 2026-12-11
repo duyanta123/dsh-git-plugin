@@ -410,7 +410,7 @@ DSH_BIN=<dsh包根>/lib/bin.js node scripts/verify-install.mjs       # 现成可
 |---|---|---|
 | typecheck | `pnpm run typecheck` | **exit 0**（typert 生成 + 三 tsc） |
 | test | `pnpm test` | **exit 0，1303 用例全过**（73 文件 = 33 host + 38 client + 2 root；279.38 s；含 2026-12-11 新增的 A2「同一调用链 repoRoot 字面相等」断言） |
-| build | `pnpm run build` | **exit 0**（落盘 `packages/host/lib/client.js` **929357 bytes**——脚本打印的 `831438 bytes` 是字符数口径；单包发布面 fail-closed 检查通过，dsh-gitkit@0.5.0，host + client 两面、一条 insert 行、许可三件在场） |
+| build | `pnpm run build` | **exit 0**（落盘 `packages/host/lib/client.js` **929357 bytes**，脚本按字节口径打印；单包发布面 fail-closed 检查通过，dsh-gitkit@0.5.0，host + client 两面、一条 insert 行、许可三件在场） |
 | check:locale | `pnpm run check:locale` | **exit 0**（381 键 zh 权威，en aligned；29 tsx 无裸串） |
 | verify:load | `pnpm run verify:load` | **RESULT: outcome=PASS**（dev-tree 列 `D:\DeepSeekHarness`；lookup 严格描述符 `gateway/input-invalid (field=gitRepoScopeId)`、旧客户端 `gateway/arguments-invalid`、`diffScope` 改名往返、followStatus R1 首帧 + R5 上行 `refresh`、scope-unavailable 读拒 + 写拒零审计 + 豁免 `git/ping` 仍可服务；stream 面真跑 ⇒ 非 `PASS-DEGRADED`；`checkpointList entries=[]` 与 `automationStatus lastActions=[]` 两处 WARN 为 `docs/v3-implementation-plan.md` §7.6 预登记的 status-only 降级口径，非失败；2026-12-10 实跑，本轮改动仅测试文件与 verify-install 脚本、未触及 host/client 源，未复跑） |
 | verify:install | `pnpm run verify:install` | **dev-tree 列两相 PASS**（2026-12-11；working-copy 相 served client bundle **929424** bytes = 落盘 `lib/client.js` 929357 + 67 combo trailer，rev `fc24b87cabd3`；clean-clone 相 served **929450** bytes，rev `f27c36f4d80d`，clone 内 `pnpm install --frozen-lockfile` + `pnpm run build` 后走同一断言链；**两相均 served 与落盘逐字节相等断言通过**；dump-config 插入行位于 `# == dsh-gitkit` 层下，无退役行；`RESULT: outcome=PASS exit=0 target=dev-tree: D:\DeepSeekHarness`） |

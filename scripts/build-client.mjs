@@ -186,7 +186,8 @@ if (!wrapped.includes(`id: ${JSON.stringify(PACKAGE_ID)}`)) {
 if (RETIRED_IDENTITY_RE.test(body)) {
   throw new Error(`client bundle body contains a retired package identity (${RETIRED_IDENTITY_RE.source})`)
 }
-console.log(`build-client: wrote ${outFile} (${wrapped.length} bytes)`)
+// bundle 内联中文 locale：string.length 是 UTF-16 码元数，与落盘/发布面字节数不等。
+console.log(`build-client: wrote ${outFile} (${Buffer.byteLength(wrapped, 'utf8')} bytes)`)
 
 // ── 单包发布面 fail-closed 检查 ──────────────────────────────────────────────
 // 一个 npm 包（dsh-gitkit）同时承担 Node host 面与 Web client 面；发布内容与宣称版本
