@@ -134,12 +134,15 @@ function GitGraphTabBody(props: GitGraphTabBodyProps): ReactNode {
   // deleteTag/runTravel 失败进共享 adminError（成功动作不清除——清除面维持原状）；
   // runInit 失败进就地 initError。──
   const tagDeleteRef = useRef<string | null>(null)
+  // UI 批次 B：admin 错误面的 retry 重放闭包——各失败点登记（未登记 ⇒ 无重试可点）。
+  const adminRetryRef = useRef<(() => void) | null>(null)
   const tagAction = useAsyncAction<null>({
     run: async () => {
       const name = tagDeleteRef.current as string
       setDeleteTagAsk(null)
       const result = await admin.tagDelete(name)
       if (!result.ok) {
+        adminRetryRef.current = () => { void tagAction.trigger() }
         setAdminError(result.error)
         return { ok: true, value: null }
       }
@@ -154,8 +157,10 @@ function GitGraphTabBody(props: GitGraphTabBodyProps): ReactNode {
   const travelAction = useAsyncAction<null>({
     run: async () => {
       const done = await (travelTaskRef.current as GraphTask)()
-      if (!done.ok) setAdminError(done.error)
-      else refreshRefs()
+      if (!done.ok) {
+        adminRetryRef.current = () => { void travelAction.trigger() }
+        setAdminError(done.error)
+      } else refreshRefs()
       return { ok: true, value: null }
     },
   })
@@ -193,6 +198,16 @@ function GitGraphTabBody(props: GitGraphTabBodyProps): ReactNode {
       travelTaskRef.current = () => admin.revert(options)
     }
     void travelAction.trigger()
+  }
+
+  /** 错误面板「放弃操作」的执行半（abortOperation 幂等安全）；失败即登记 retry 重放闭包。 */
+  const runAbort = (): void => {
+    void admin.abortOperation().then((result) => {
+      if (!result.ok) {
+        adminRetryRef.current = runAbort
+        setAdminError(result.error)
+      } else refreshRefs()
+    })
   }
 
   // 整表重跑布局（追加页后 commits 引用变化 → 重算；G2 前缀稳定在 layout 内保证）。
@@ -341,14 +356,14 @@ function GitGraphTabBody(props: GitGraphTabBodyProps): ReactNode {
             // resolve 动作（V3 批次一）：merge-conflict 面板的「解决冲突…」→ 跨槽
             // 路由到变更 tab（冲突条常驻其顶部，plan §3.7——面板就地展开半在变更 tab
             // 内部状态，跨槽意图通道只到 tab 级）。
+            // retry 动作（UI 批次 B）：timeout/git-error 等可重放码——重放失败点登记的闭包。
             onAction={(action) => {
               if (action === 'abort') {
-                void admin.abortOperation().then((result) => {
-                  if (!result.ok) setAdminError(result.error)
-                  else refreshRefs()
-                })
+                runAbort()
               } else if (action === 'resolve') {
                 openChanges()
+              } else if (action === 'retry') {
+                adminRetryRef.current?.()
               }
             }}
           />

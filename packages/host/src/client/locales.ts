@@ -30,6 +30,10 @@ export const gitZh = {
   'header.detached': 'HEAD 分离于 {oid}',
   'header.unborn': '空仓库（尚无提交）',
   'header.noRepo': '不是 git 仓库',
+  // UI 批次 B：不可用三码的 header 标签按码分声（与错误条文案同口径——override 失效 /
+  // 会话不可解析不再说成「不是 git 仓库」）。
+  'header.overrideInvalid': 'workspaceOverride 不可用',
+  'header.scopeUnavailable': '会话工作区不可用',
   'header.badge': '{count} 处变更',
   // ── menu：C1 菜单动作（打开变更面板 / 提交图 / 提交… / 提交并推送… / 推送·拉取·获取
   //    / 分支子菜单·新建分支·打标签·Worktree·删除分支——V2 批次一扩行）──
@@ -389,10 +393,12 @@ export const gitZh = {
   'error.empty-message': '提交信息不能为空。',
   'error.no-upstream': '分支 {branch} 尚未设置 upstream。',
   'error.no-remote': '没有可用的远端：{remotes}。',
+  // UI 批次 B：host 的「一个远端都没配」形态（remote-ops.ts:519，remotes: []）插值落空 ⇒ 替代文案。
+  'error.no-remote.none': '仓库没有配置任何远端。',
   'error.diverged': '本地与远程已分叉（领先 {ahead} 落后 {behind}），请先拉取。',
   'error.push-rejected': '推送被远端拒绝，通常需要先拉取远程改动。',
   'error.auth-failed': '凭证验证失败。若弹出凭证管理器窗口，请完成登录后重试。',
-  'error.pull-diverged': '本地与远程已分叉，无法快进合并；请在终端处理后再试。',
+  'error.pull-diverged': '本地与远程已分叉（领先 {ahead}、落后 {behind}），无法快进合并；需要合并或变基后再试。',
   'error.timeout': 'git 命令超时（{op}）。',
   'error.git-error': 'git 命令失败（{op}）。',
   'error.llm-route-unresolved': '无法解析 AI 模型路由。',
@@ -405,7 +411,9 @@ export const gitZh = {
   'error.bad-request': '请求未执行：{reason}。',
   'error.hook-failed': '提交被 git hook 拒绝，详见下方输出。',
   'error.no-branch': '当前不在任何分支上（HEAD 分离或空仓库），无法执行该操作。',
-  'error.dirty-worktree': '工作区有未提交的变更（{branch}），请先提交或暂存后再拉取。',
+  'error.dirty-worktree': '工作区有未提交的变更（{branch}，{pathCount} 个文件），请先提交或暂存后再拉取。',
+  // UI 批次 B：branch 为 null（detached 态 merge/rebase）⇒ 不带 branch 的替代文案。
+  'error.dirty-worktree.none': '工作区有未提交的变更（{pathCount} 个文件），请先提交或暂存后再拉取。',
   'error.choose-remote': '存在多个远端且没有默认远端：{remotes}。请先指定要使用的 remote。',
   // V2 批次一管理面新码（plan §3.4；bad-request 的 reason 联合扩值复用既有
   // 'error.bad-request' 文案插值，不新增键）。
@@ -441,6 +449,8 @@ export const gitZh = {
   // 如实说明；0.5.0 起带重试入口——会话恢复后重试即成功，计划 v3 §3.7/§3.9）。
   'error.scope-required': '多工作区，写入已停用（{reason}）。',
   'error.scope-unavailable': '会话工作区不可用（{sessionId}）。',
+  // UI 批次 B：details 缺席/形状漂移（无 sessionId）⇒ 无插值的替代文案。
+  'error.scope-unavailable.none': '会话工作区不可用。',
   // workspaceOverride 钉死态的「已固定」徽标（计划 §3.8：header tooltip 与变更 tab 顶栏
   // 绑定条消费；0.5.0 起读数即本会话分片流）。
   'repo.fixed': '已固定',
@@ -501,6 +511,8 @@ export const gitZh = {
   'checkpoint.attribution.unknownTip': '宿主重启前的回合没有变更记录，无法归因。',
   // ── common：错误面板动作与折叠区（spec §4） ──
   'common.retry': '重试',
+  // UI 批次 B：lookup 面四码的「刷新页面」动作（GitErrorNotice 的 ACTION_KEYS：reload）。
+  'common.reload': '刷新页面',
   'common.details': '详情',
   'common.close': '关闭',
 } as const
@@ -514,6 +526,10 @@ export const gitEn = {
   'header.detached': 'HEAD detached at {oid}',
   'header.unborn': 'Empty repository (no commits yet)',
   'header.noRepo': 'Not a git repository',
+  // UI batch B: the three unavailable codes get their own header labels (same voice as the
+  // error-notice copy — an invalid override / an unresolvable session is not "not a repo").
+  'header.overrideInvalid': 'workspaceOverride unavailable',
+  'header.scopeUnavailable': 'Session workspace unavailable',
   'header.badge': '{count} changes',
   // ── menu ──
   'menu.openChanges': 'Open changes panel',
@@ -879,10 +895,13 @@ export const gitEn = {
   'error.empty-message': 'The commit message must not be empty.',
   'error.no-upstream': 'Branch {branch} has no upstream.',
   'error.no-remote': 'No usable remote: {remotes}.',
+  // UI batch B: the host's "no remote configured at all" shape (remote-ops.ts:519, remotes: [])
+  // interpolates to nothing — alternative copy without interpolation.
+  'error.no-remote.none': 'This repository has no remotes configured.',
   'error.diverged': 'Local and remote have diverged (ahead {ahead}, behind {behind}). Pull first.',
   'error.push-rejected': 'The push was rejected by the remote; pull remote changes first.',
   'error.auth-failed': 'Authentication failed. If a credential-manager window appears, sign in and retry.',
-  'error.pull-diverged': 'Local and remote have diverged; a fast-forward is not possible. Resolve it in a terminal first.',
+  'error.pull-diverged': 'Local and remote have diverged (ahead {ahead}, behind {behind}); a fast-forward is not possible. Merge or rebase, then retry.',
   'error.timeout': 'The git command timed out ({op}).',
   'error.git-error': 'The git command failed ({op}).',
   'error.llm-route-unresolved': 'Unable to resolve the AI model route.',
@@ -894,7 +913,9 @@ export const gitEn = {
   'error.bad-request': 'The request was not executed: {reason}.',
   'error.hook-failed': 'The commit was rejected by a git hook; see the output below.',
   'error.no-branch': 'HEAD is detached or the repository is unborn; this operation needs a branch.',
-  'error.dirty-worktree': 'The working tree of {branch} has uncommitted changes; commit or stage them before pulling.',
+  'error.dirty-worktree': 'The working tree of {branch} has uncommitted changes ({pathCount} file(s)); commit or stage them before pulling.',
+  // UI batch B: branch is null (merge/rebase on a detached HEAD) — alternative copy without it.
+  'error.dirty-worktree.none': 'The working tree has uncommitted changes ({pathCount} file(s)); commit or stage them before pulling.',
   'error.choose-remote': 'Multiple remotes exist and none is the default: {remotes}. Specify a remote first.',
   // V2 batch-1 admin codes (plan §3.4); the bad-request reason union extension
   // ('force-unacknowledged') reuses the existing 'error.bad-request' interpolation.
@@ -930,6 +951,8 @@ export const gitEn = {
   // 0.5.0: scope-unavailable carries a retry entry (retrying after the session is back succeeds).
   'error.scope-required': 'Multiple workspaces active; writes are disabled ({reason}).',
   'error.scope-unavailable': 'Session workspace unavailable ({sessionId}).',
+  // UI batch B: details missing / drifted (no sessionId) — alternative copy without interpolation.
+  'error.scope-unavailable.none': 'Session workspace unavailable.',
   // The "pinned" badge for a workspaceOverride-bound workspace (plan §3.8).
   'repo.fixed': 'Pinned',
   // 0.5.0 (plan v3 §3.7 locale row): bound-repository copy for the header tooltip
@@ -989,6 +1012,8 @@ export const gitEn = {
   'checkpoint.attribution.unknownTip': 'Turns from before the Host restart carry no change records; attribution is unavailable.',
   // ── common ──
   'common.retry': 'Retry',
+  // UI batch B: the "reload page" action of the four lookup codes (ACTION_KEYS: reload).
+  'common.reload': 'Reload page',
   'common.details': 'Details',
   'common.close': 'Close',
 } as const

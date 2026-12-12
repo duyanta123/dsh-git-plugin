@@ -148,13 +148,13 @@ describe('0.5.0 scope 首参三方对账（host REMOTE_METHODS ⇄ 描述符 loo
     }
   })
 
-  it('错误码常量：GATEWAY_MAP 含 REFRESH_HINT_CODES 四码（统一 refresh.hint、无动作）；ERROR_MAP 含两个 scope 域码（scope-unavailable 可重试）', () => {
+  it('错误码常量：GATEWAY_MAP 含 REFRESH_HINT_CODES 四码（统一 refresh.hint + reload 动作）；ERROR_MAP 含两个 scope 域码（scope-unavailable 可重试）', () => {
     expect([...REFRESH_HINT_CODES]).toEqual([
       'gateway/arguments-invalid', 'gateway/lookup-unavailable', 'gateway/lookup-not-found', 'gateway/provider-mismatch',
     ])
     for (const code of REFRESH_HINT_CODES) {
-      expect(GATEWAY_MAP[code], `${code} → 刷新提示`).toEqual({ key: 'refresh.hint' })
-      expect(errorMapEntry(code)).toEqual({ key: 'refresh.hint' })
+      expect(GATEWAY_MAP[code], `${code} → 刷新提示`).toEqual({ key: 'refresh.hint', actions: ['reload'] })
+      expect(errorMapEntry(code)).toEqual({ key: 'refresh.hint', actions: ['reload'] })
     }
     // 既有 gateway 保留码的条目不变（service-unavailable 可重试）。
     expect(GATEWAY_MAP['gateway/service-unavailable']).toEqual({ key: 'error.gateway-service-unavailable', actions: ['retry'] })
@@ -162,6 +162,8 @@ describe('0.5.0 scope 首参三方对账（host REMOTE_METHODS ⇄ 描述符 loo
     expect(errorMapEntry('git/scope-required')?.key).toBe('error.scope-required')
     expect(errorMapEntry('git/scope-unavailable')).toEqual({
       key: 'error.scope-unavailable', params: expect.any(Function), actions: ['retry'],
+      // UI 批次 B：details 缺席时主文案换无插位的替代键。
+      altKey: { key: 'error.scope-unavailable.none', when: expect.any(Function) },
     })
     expect(Object.keys(ERROR_MAP)).toEqual(expect.arrayContaining(['git/scope-required', 'git/scope-unavailable']))
     // 不可用类域码三码同列（状态源投影 / header 视图模型 / 变更面板同一口径）。

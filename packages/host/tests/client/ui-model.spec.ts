@@ -104,13 +104,15 @@ describe('headerViewModel — C1 渲染决策', () => {
       repo: { available: false, root: null, checking: false },
     }))
     expect(unavailable.kind).toBe('no-repo')
-    expect(unavailable.labelKey).toBe('header.noRepo')
+    // UI 批次 B：标签按码分声——与错误条文案同口径（不再说成「不是 git 仓库」）。
+    expect(unavailable.labelKey).toBe('header.scopeUnavailable')
     expect(unavailable.actionsEnabled).toBe(false)
     // session-workspace-unresolved：0.5.0 只剩 override 失效一种来源——同列不可用类。
     const unresolved = headerViewModel(mkState({
       statusError: { code: 'git/session-workspace-unresolved', message: 'override gone' },
     }))
     expect(unresolved.kind).toBe('no-repo')
+    expect(unresolved.labelKey).toBe('header.overrideInvalid')
     // 不在不可用类的域码（如流上的瞬时失败）仍按检查态——判据不按 'git/' 前缀一刀切。
     expect(headerViewModel(mkState({ statusError: { code: 'git/timeout', message: 'slow' } })).kind).toBe('checking')
     expect(headerViewModel(mkState({ statusError: { code: 'git/scope-required', message: 'ambiguous' } })).kind).toBe('checking')

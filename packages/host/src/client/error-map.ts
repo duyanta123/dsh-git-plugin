@@ -9,9 +9,11 @@
  *
  * 键 → 词典 `error.*` 键（spec §4：`error.<code 去 'git/' 前缀>`）；动作按 spec §3.4
  * 的清单：service-unavailable → retry；no-upstream → set-upstream；diverged →
- * fetch/pull；pull-diverged / auth-failed → 仅说明文案。gateway 保留码单列
- * （gateway/service-unavailable → retry；两个通用码 → 通用条目；**0.5.0 lookup 面四码
- * → 统一「刷新页面以加载新插件」`refresh.hint`，无动作**——计划 v3 §3.7 错误映射行）；
+ * fetch/pull；pull-diverged → 仅说明文案（重试必然重现）。UI 批次 B 扩动作（spec §3.4
+ * 同步）：push-rejected → fetch/pull（先同步再推）；auth-failed / timeout / git-error
+ * → retry（消费方重放失败步骤）。gateway 保留码单列（gateway/service-unavailable → retry；
+ * 两个通用码 → 通用条目；**0.5.0 lookup 面四码 → 统一「刷新页面以加载新插件」
+ * `refresh.hint` + reload 动作**——装配错配只有硬刷新能修，计划 v3 §3.7 错误映射行）；
  * 陌生 code 由 lookup 返回 null，GitErrorNotice 回落透传 `error.message`（client 容忍
  * 陌生码，map §2.4）。`git/session-workspace-unresolved` 在 0.5.0 只剩 override 失效
  * 一种来源（host scope.ts 规则 1 的 realpath 失败）——归入 override 失效提示（词典文案）。
@@ -31,9 +33,10 @@ export type GitCode = Extract<RemoteErrorCode, `git/${string}`>
  * 「必须把放弃操作按钮放进 merge-conflict 错误面板」）。V3 批次一 + 'resolve'——
  * git/merge-conflict 错误面板追加「解决冲突…」入口 = 打开变更 tab 冲突面板
  * （v3-implementation-plan §3.7；执行半在消费方：变更 tab 就地开面板 / 图 tab
- * 跨槽 openChanges 路由）。
+ * 跨槽 openChanges 路由）。UI 批次 B + 'reload'——lookup 面四码的「刷新页面」：该动作
+ * 自带执行面（GitErrorNotice 内 `window.location.reload()`），不依赖消费方 onAction。
  */
-export type ErrorAction = 'retry' | 'set-upstream' | 'fetch' | 'pull' | 'abort' | 'resolve'
+export type ErrorAction = 'retry' | 'set-upstream' | 'fetch' | 'pull' | 'abort' | 'resolve' | 'reload'
 
 /** 一个码的展示条目：词典键 + details→插值参数 + 动作。 */
 export interface ErrorMapEntry {
@@ -43,6 +46,12 @@ export interface ErrorMapEntry {
   params?(details: unknown): Record<string, unknown>
   /** 按 spec §3.4 提供的动作按钮；缺省无动作。 */
   actions?: readonly ErrorAction[]
+  /**
+   * 主文案的插值落空时的替代键（UI 批次 B）：host 对同一码有两种 details 形状（如
+   * `git/no-remote` 带真清单 vs `remotes: []`）——`when` 命中 ⇒ 主文案改用此键，params
+   * 仍走同一 params 函数。
+   */
+  altKey?: { key: GitLocaleKey; when(details: unknown): boolean }
 }
 
 /** gateway 保留码（spec §1.0.1/§3.4 三个 + 0.5.0 lookup 面四个）。 */
@@ -67,16 +76,17 @@ export const REFRESH_HINT_CODES = [
   'gateway/provider-mismatch',
 ] as const satisfies readonly GatewayCode[]
 
-/** gateway 保留码条目（service-unavailable → 重试；两个通用码 → 原码插值；lookup 面四码 → 刷新提示，无动作）。 */
+/** gateway 保留码条目（service-unavailable → 重试；两个通用码 → 原码插值；lookup 面四码 → 刷新提示 + reload）。 */
 export const GATEWAY_MAP: Record<GatewayCode, ErrorMapEntry> = {
   'gateway/service-unavailable': { key: 'error.gateway-service-unavailable', actions: ['retry'] },
   'gateway/cancelled': { key: 'error.gateway', params: (details) => ({ code: codeOf(details) }) },
   'gateway/input-invalid': { key: 'error.gateway', params: (details) => ({ code: codeOf(details) }) },
-  // 0.5.0 lookup 面四码（REFRESH_HINT_CODES）——统一刷新提示，无动作（重试修不好装配错配）。
-  'gateway/arguments-invalid': { key: 'refresh.hint' },
-  'gateway/lookup-unavailable': { key: 'refresh.hint' },
-  'gateway/lookup-not-found': { key: 'refresh.hint' },
-  'gateway/provider-mismatch': { key: 'refresh.hint' },
+  // 0.5.0 lookup 面四码（REFRESH_HINT_CODES）——统一刷新提示 + reload 动作（重试 RPC 修不好
+  // 装配错配，只有硬刷新换上新 bundle / 对上 provider 才行；reload 自带执行面）。
+  'gateway/arguments-invalid': { key: 'refresh.hint', actions: ['reload'] },
+  'gateway/lookup-unavailable': { key: 'refresh.hint', actions: ['reload'] },
+  'gateway/lookup-not-found': { key: 'refresh.hint', actions: ['reload'] },
+  'gateway/provider-mismatch': { key: 'refresh.hint', actions: ['reload'] },
 }
 
 /**
@@ -103,6 +113,9 @@ export const ERROR_MAP: Record<GitCode, ErrorMapEntry> = {
   'git/no-remote': {
     key: 'error.no-remote',
     params: (details) => ({ remotes: list((details as { remotes?: unknown }).remotes) }),
+    // host 有两种 details：指定远端不存在（remote-ops.ts:497，带真清单）与「一个远端都没配」
+    // （remote-ops.ts:519，remotes: []）——后者插值落空，改用无插值的替代文案。
+    altKey: { key: 'error.no-remote.none', when: (details) => list((details as { remotes?: unknown }).remotes) === '' },
   },
   'git/diverged': {
     key: 'error.diverged',
@@ -112,16 +125,30 @@ export const ERROR_MAP: Record<GitCode, ErrorMapEntry> = {
     }),
     actions: ['fetch', 'pull'],
   },
-  'git/push-rejected': { key: 'error.push-rejected' },
-  'git/auth-failed': { key: 'error.auth-failed' },
-  'git/pull-diverged': { key: 'error.pull-diverged' },
+  // UI 批次 B：远端拒绝的常规解法是先同步——与 diverged 同款 fetch/pull（消费方同步后由
+  // 用户再推；push/commit 对话框有执行面，header 错误卡无 onAction ⇒ 不渲染按钮）。
+  'git/push-rejected': { key: 'error.push-rejected', actions: ['fetch', 'pull'] },
+  // UI 批次 B：文案本就写「完成登录后重试」——补 retry（消费方重放失败步骤）。
+  'git/auth-failed': { key: 'error.auth-failed', actions: ['retry'] },
+  // UI 批次 B：host 已给 ahead/behind（error-codes.ts:40）——插进主文案；仍无动作
+  // （重试必然重现，插件内无快进合并路径）。
+  'git/pull-diverged': {
+    key: 'error.pull-diverged',
+    params: (details) => ({
+      ahead: num((details as { ahead?: unknown }).ahead),
+      behind: num((details as { behind?: unknown }).behind),
+    }),
+  },
+  // UI 批次 B：超时/通用 git 失败都是可重放的瞬时面——补 retry。
   'git/timeout': {
     key: 'error.timeout',
     params: (details) => ({ op: text((details as { op?: unknown }).op) }),
+    actions: ['retry'],
   },
   'git/git-error': {
     key: 'error.git-error',
     params: (details) => ({ op: text((details as { op?: unknown }).op) }),
+    actions: ['retry'],
   },
   'git/llm-route-unresolved': { key: 'error.llm-route-unresolved' },
   'git/llm-failed': {
@@ -144,7 +171,13 @@ export const ERROR_MAP: Record<GitCode, ErrorMapEntry> = {
   'git/no-branch': { key: 'error.no-branch' },
   'git/dirty-worktree': {
     key: 'error.dirty-worktree',
-    params: (details) => ({ branch: text((details as { branch?: unknown }).branch) }),
+    params: (details) => ({
+      branch: text((details as { branch?: unknown }).branch),
+      pathCount: num((details as { pathCount?: unknown }).pathCount),
+    }),
+    // UI 批次 B：host 已给 pathCount（error-codes.ts:73）；branch 可为 null（detached 态
+    // merge/rebase）⇒ 插值落空时改用不带 branch 的替代文案。
+    altKey: { key: 'error.dirty-worktree.none', when: (details) => text((details as { branch?: unknown }).branch) === '' },
   },
   'git/choose-remote': {
     key: 'error.choose-remote',
@@ -279,6 +312,8 @@ export const ERROR_MAP: Record<GitCode, ErrorMapEntry> = {
     key: 'error.scope-unavailable',
     params: (details) => ({ sessionId: text((details as { sessionId?: unknown }).sessionId) }),
     actions: ['retry'],
+    // details 缺席/形状漂移（无 sessionId）⇒ 插值落空，改用无插值的替代文案。
+    altKey: { key: 'error.scope-unavailable.none', when: (details) => text((details as { sessionId?: unknown }).sessionId) === '' },
   },
 }
 
@@ -335,10 +370,13 @@ export function errorNoticeView(error: { code: string; message: string; details?
   if (entry === null) {
     return { key: null, params: {}, fallbackText: redact(error.message), detailsText, actions: [] }
   }
+  const shape = details ?? {}
+  const alt = entry.altKey
   return {
-    key: entry.key,
+    // 主文案插值落空（altKey.when 命中）⇒ 换替代键；params 仍走同一 params 函数。
+    key: alt !== undefined && alt.when(shape) ? alt.key : entry.key,
     // details 缺席/形状漂移 ⇒ 空对象（params 函数对字段缺失已安全降级）。
-    params: entry.params?.(details ?? {}) ?? {},
+    params: entry.params?.(shape) ?? {},
     fallbackText: null,
     detailsText,
     actions: entry.actions ?? [],

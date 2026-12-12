@@ -15,7 +15,7 @@ export type HeaderViewKind = 'checking' | 'no-repo' | 'unborn' | 'detached' | 'b
 /** header 按钮渲染模型。 */
 export interface HeaderView {
   kind: HeaderViewKind
-  /** 文案键（header.checking/noRepo/unborn/detached/branch）。 */
+  /** 文案键（header.checking/noRepo/overrideInvalid/scopeUnavailable/unborn/detached/branch）。 */
   labelKey: GitLocaleKey
   /** 文案插值参数（branch → {name}；detached → {oid}）。 */
   params: Record<string, string>
@@ -47,6 +47,16 @@ export function badgeCount(snapshot: {
   return paths.size
 }
 
+/**
+ * 不可用三码的 header 标签（UI 批次 B）：与错误条文案同口径——override 失效 / 会话不可
+ * 解析不再说成「不是 git 仓库」（kind 仍为 'no-repo'，菜单行为不变）。
+ */
+function unavailableLabelKey(code: string): GitLocaleKey {
+  if (code === 'git/session-workspace-unresolved') return 'header.overrideInvalid'
+  if (code === 'git/scope-unavailable') return 'header.scopeUnavailable'
+  return 'header.noRepo'
+}
+
 /** 状态源快照 → header 渲染模型（纯函数）。 */
 export function headerViewModel(state: GitStatusSourceState): HeaderView {
   const snapshot = state.status
@@ -55,10 +65,21 @@ export function headerViewModel(state: GitStatusSourceState): HeaderView {
     // error-map.UNAVAILABLE_CODES（与状态源的 repo 投影同口径——0.5.0 起 scope-unavailable
     // 与 session-workspace-unresolved 同列：会话/目录不可解析时 header 落「无仓库」空态
     // 而非永驻「检查中」，计划 v3 §3.7 错误映射行）。
-    const unavailable = state.statusError !== null && isUnavailableCode(state.statusError.code)
+    const error = state.statusError
+    if (error !== null && isUnavailableCode(error.code)) {
+      return {
+        kind: 'no-repo',
+        labelKey: unavailableLabelKey(error.code),
+        params: {},
+        badge: 0,
+        conflicted: 0,
+        clean: false,
+        actionsEnabled: false,
+      }
+    }
     return {
-      kind: unavailable ? 'no-repo' : 'checking',
-      labelKey: unavailable ? 'header.noRepo' : 'header.checking',
+      kind: 'checking',
+      labelKey: 'header.checking',
       params: {},
       badge: 0,
       conflicted: 0,

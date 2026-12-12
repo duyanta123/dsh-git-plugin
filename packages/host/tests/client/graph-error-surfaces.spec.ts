@@ -90,13 +90,26 @@ describe('graphNoticeRetry — 顶部错误条装配 + 重试来源路由（P2�
 })
 
 describe('CommitDetailPanel — 失败详情重试位（P2 卡死修复）', () => {
-  it('映射表无 retry 动作的失败码（git/git-error）⇒ 面板自备重试位（zh 文案复用 common.retry）', () => {
-    const markup = renderPanel({ state: 'error', error: errorOf('git/git-error'), pendingPath: null })
+  it('映射表无 retry 动作的失败码（git/unknown-revision）⇒ 面板自备重试位（zh 文案复用 common.retry）', () => {
+    const markup = renderPanel({ state: 'error', error: errorOf('git/unknown-revision'), pendingPath: null })
     expect(markup).toContain('data-git-graph-detail-error')
     expect(markup).toContain('data-git-graph-detail-retry')
     expect(markup).toContain('>重试</button>')
     // 该码映射无动作 ⇒ notice 自身不出动作位（重试入口恰一处）。
     expect(markup).not.toContain('data-git-error-action')
+  })
+
+  it('UI 批次 B：git/git-error 映射补了 retry ⇒ notice 动作位承担、面板自备位不重复（重试入口仍恰一处）', () => {
+    const markup = renderPanel({ state: 'error', error: errorOf('git/git-error'), pendingPath: null })
+    expect(markup).toContain('data-git-error-action="retry"')
+    expect(markup).toContain('>重试</button>')
+    expect(markup).not.toContain('data-git-graph-detail-retry')
+  })
+
+  it('UI 批次 B：装配错配码（lookup 面）⇒ 只留 notice 的「刷新页面」，面板自备重试位不渲染（重试必然再失败）', () => {
+    const markup = renderPanel({ state: 'error', error: errorOf('gateway/lookup-not-found'), pendingPath: null })
+    expect(markup).toContain('data-git-error-action="reload"')
+    expect(markup).not.toContain('data-git-graph-detail-retry')
   })
 
   it('映射表含 retry 动作的失败码（gateway/service-unavailable）⇒ notice 动作位承担（证明 onAction 已传）且不重复出钮', () => {

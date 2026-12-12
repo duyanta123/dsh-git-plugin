@@ -385,7 +385,7 @@ export function GitCommitDialog(props: GitCommitDialogProps): ReactNode {
   /** set-upstream 错误动作的确认框（spec §3.4：确认后 push({setUpstream:true})）。 */
   const [setUpstreamAsk, setSetUpstreamAsk] = useState(false)
   /** 最后一次失败的动作步（retry 动作的重放目标；null = 无失败上下文）。 */
-  const lastFailureRef = useRef<'identity' | { step: 'commit'; pushAfter: boolean } | { step: 'push' } | null>(null)
+  const lastFailureRef = useRef<'identity' | { step: 'commit'; pushAfter: boolean } | { step: 'push' } | { step: 'generate' } | null>(null)
 
   const view = useMemo(() => commitDialogView({
     snapshot, identity: identityState.phase === 'ready' ? identityState.identity : null,
@@ -501,6 +501,9 @@ export function GitCommitDialog(props: GitCommitDialogProps): ReactNode {
           setPendingGenerate(result.value) // 覆盖前确认（ask §①）
         }
       } else {
+        // UI 批次 B：timeout/git-error 映射补了 retry——登记重放目标，否则「重试」会落到
+        // lastFailureRef === null 直接 return（死按钮），或重放更早的 commit/push。
+        lastFailureRef.current = { step: 'generate' }
         setError(result.error)
       }
     }).catch(() => { /* abort 竞态：生成中取消不显错 */ }).finally(() => {
@@ -626,13 +629,17 @@ export function GitCommitDialog(props: GitCommitDialogProps): ReactNode {
       })
       return
     }
-    // retry：重放失败的那一步（identity 预检 / commit（保留原链意图）/ push 尾段）。
+    // retry：重放失败的那一步（identity 预检 / AI 生成 / commit（保留原链意图）/ push 尾段）。
     const failed = lastFailureRef.current
     if (failed === 'identity') {
       retryIdentity()
       return
     }
     if (failed === null) return
+    if (failed.step === 'generate') {
+      runGenerate()
+      return
+    }
     if (failed.step === 'push') void runPush()
     else void runCommit(failed.pushAfter)
   }

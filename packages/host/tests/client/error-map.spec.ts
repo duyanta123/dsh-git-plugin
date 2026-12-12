@@ -101,9 +101,13 @@ describe('动作清单 = spec §3.4', () => {
     expect(errorMapEntry('git/diverged')?.actions).toEqual(['fetch', 'pull'])
   })
 
-  it('说明文案类码不带动作（pull-diverged / auth-failed / no-repository）', () => {
+  it('UI 批次 B：auth-failed / timeout / git-error → retry；push-rejected → fetch/pull；pull-diverged / no-repository 仍无动作', () => {
+    expect(errorMapEntry('git/auth-failed')?.actions).toEqual(['retry'])
+    expect(errorMapEntry('git/timeout')?.actions).toEqual(['retry'])
+    expect(errorMapEntry('git/git-error')?.actions).toEqual(['retry'])
+    expect(errorMapEntry('git/push-rejected')?.actions).toEqual(['fetch', 'pull'])
+    // pull-diverged 重试必然重现（插件内无快进合并路径）；no-repository 无动作可给。
     expect(errorMapEntry('git/pull-diverged')?.actions ?? []).toEqual([])
-    expect(errorMapEntry('git/auth-failed')?.actions ?? []).toEqual([])
     expect(errorMapEntry('git/no-repository')?.actions ?? []).toEqual([])
   })
 
@@ -145,21 +149,25 @@ describe('0.5.0 — scope 域码与 lookup 面四码的条目', () => {
     expect(gitZh['error.scope-unavailable']).toContain('{sessionId}')
     expect(gitEn['error.scope-unavailable']).toContain('{sessionId}')
     expect(errorMapEntry('git/scope-unavailable')?.actions).toEqual(['retry'])
-    // details 形状漂移 ⇒ 空串插值不炸。
-    expect(errorNoticeView({ code: 'git/scope-unavailable', message: 'gone', details: undefined }).params).toEqual({ sessionId: '' })
+    // details 形状漂移 ⇒ 插值落空：params 仍安全降级，主文案换无插位的替代键（不留「不可用（）」）。
+    const drifted = errorNoticeView({ code: 'git/scope-unavailable', message: 'gone', details: undefined })
+    expect(drifted.params).toEqual({ sessionId: '' })
+    expect(drifted.key).toBe('error.scope-unavailable.none')
+    expect(gitZh['error.scope-unavailable.none']).not.toContain('{sessionId}')
+    expect(gitEn['error.scope-unavailable.none']).not.toContain('{sessionId}')
   })
 
-  it('lookup 面四码（REFRESH_HINT_CODES）→ 统一 refresh.hint、无动作（装配错配重试修不好——硬刷新换新 bundle）', () => {
+  it('lookup 面四码（REFRESH_HINT_CODES）→ 统一 refresh.hint + reload 动作（装配错配重试修不好——硬刷新换新 bundle）', () => {
     expect([...REFRESH_HINT_CODES]).toEqual([
       'gateway/arguments-invalid', 'gateway/lookup-unavailable', 'gateway/lookup-not-found', 'gateway/provider-mismatch',
     ])
     for (const code of REFRESH_HINT_CODES) {
       const view = errorNoticeView({ code, message: 'lookup failed', details: { field: 'x' } })
       expect(view.key, code).toBe('refresh.hint')
-      expect(view.actions, code).toEqual([])
+      expect(view.actions, code).toEqual(['reload'])
       expect(view.params, code).toEqual({})
       expect(view.fallbackText, code).toBeNull()
-      expect(GATEWAY_MAP[code], code).toEqual({ key: 'refresh.hint' })
+      expect(GATEWAY_MAP[code], code).toEqual({ key: 'refresh.hint', actions: ['reload'] })
     }
     // 词条 zh/en 在场且语义是「刷新页面」（旧浏览器缓存的 client 半对新 host）。
     expect(gitZh['refresh.hint']).toContain('刷新')
@@ -221,13 +229,20 @@ describe('GitErrorNotice — 0.5.0 重试位的渲染条件（react-dom/server �
     expect(withoutAction).not.toContain('data-git-error-action') // 无执行面即不渲染按钮
   })
 
-  it('无动作的码即使传了 onAction 也不渲染动作位（scope-required / lookup 面四码 / 陌生码）', () => {
-    for (const code of ['git/scope-required', ...REFRESH_HINT_CODES, 'gateway/unknown-future']) {
+  it('无动作的码即使传了 onAction 也不渲染动作位（scope-required / 陌生码）', () => {
+    for (const code of ['git/scope-required', 'gateway/unknown-future']) {
       const html = render(code, () => {})
       expect(html, code).not.toContain('data-git-error-action')
     }
     expect(render('git/scope-required', () => {})).toContain('多工作区，写入已停用（ambiguous-session-workspace）')
-    expect(render('gateway/lookup-not-found', () => {})).toContain('刷新页面')
+  })
+
+  it('lookup 面四码：reload 动作自带执行面——onAction 缺席也渲染（UI 批次 B；硬刷新换新 bundle）', () => {
+    for (const code of REFRESH_HINT_CODES) {
+      const html = render(code)
+      expect(html, code).toContain('data-git-error-action="reload"')
+      expect(html, code).toContain('刷新页面')
+    }
   })
 })
 
@@ -423,5 +438,48 @@ describe('errorNoticeView — 视图模型', () => {
     // 词典插值位在位（zh/en 双语词条非空）。
     expect(gitZh['error.checkpoint-unavailable']).toContain('{seq}')
     expect(gitEn['error.checkpoint-unavailable']).toContain('{seq}')
+  })
+})
+
+describe('UI 批次 B — details 插值补齐与空插值替代键', () => {
+  it('pull-diverged：ahead/behind 进插值（host error-codes.ts:40 已给，client 曾整段丢弃）', () => {
+    const view = errorNoticeView({
+      code: 'git/pull-diverged', message: 'diverged',
+      details: { branch: 'main', upstream: 'origin/main', ahead: 1, behind: 4 },
+    })
+    expect(view.key).toBe('error.pull-diverged')
+    expect(view.params).toEqual({ ahead: 1, behind: 4 })
+    expect(view.actions).toEqual([])
+    expect(gitZh['error.pull-diverged']).toContain('{ahead}')
+    expect(gitEn['error.pull-diverged']).toContain('{behind}')
+  })
+
+  it('dirty-worktree：branch + pathCount 插值；branch 为 null ⇒ 不带 branch 的替代键', () => {
+    const view = errorNoticeView({
+      code: 'git/dirty-worktree', message: 'dirty', details: { branch: 'main', pathCount: 3 },
+    })
+    expect(view.key).toBe('error.dirty-worktree')
+    expect(view.params).toEqual({ branch: 'main', pathCount: 3 })
+    const detached = errorNoticeView({
+      code: 'git/dirty-worktree', message: 'dirty', details: { branch: null, pathCount: 3 },
+    })
+    expect(detached.key).toBe('error.dirty-worktree.none')
+    expect(detached.params).toEqual({ branch: '', pathCount: 3 })
+    expect(gitZh['error.dirty-worktree.none']).not.toContain('{branch}')
+    expect(gitEn['error.dirty-worktree.none']).toContain('{pathCount}')
+  })
+
+  it('no-remote：真清单 ⇒ 主文案；remotes: []（一个远端都没配）⇒ 无插值的替代键', () => {
+    const named = errorNoticeView({
+      code: 'git/no-remote', message: 'no remote', details: { branch: 'main', remotes: ['origin', 'backup'] },
+    })
+    expect(named.key).toBe('error.no-remote')
+    expect(named.params).toEqual({ remotes: 'origin, backup' })
+    const none = errorNoticeView({
+      code: 'git/no-remote', message: 'no remote', details: { branch: 'main', remotes: [] },
+    })
+    expect(none.key).toBe('error.no-remote.none')
+    expect(gitZh['error.no-remote.none']).not.toContain('{remotes}')
+    expect(gitEn['error.no-remote.none']).not.toContain('{remotes}')
   })
 })

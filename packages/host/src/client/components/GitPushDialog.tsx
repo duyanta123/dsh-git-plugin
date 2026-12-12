@@ -84,7 +84,7 @@ export function GitPushDialog(props: GitPushDialogProps): ReactNode {
   // 'remotes' = 开框远端清单拉取；'push' = 推送本体。0.5.0（计划 v3 §3.7 / 风险 R6）：
   // 会话归档后打开中的对话框收到 git/scope-unavailable——错误条给重试位，重放该步，
   // 会话恢复后即成功。
-  const failedStepRef = useRef<'remotes' | 'push' | null>(null)
+  const failedStepRef = useRef<'remotes' | 'push' | { sync: 'fetch' | 'pull' | 'abort' } | null>(null)
   // [69] 当前分支可用名（branch 不可用 ⇒ null——prFace 缺席/分支不可用不查）。
   const linkBranchName = branch !== null && !branch.unborn && !branch.detached ? branch.name : null
 
@@ -181,19 +181,26 @@ export function GitPushDialog(props: GitPushDialogProps): ReactNode {
     if (action === 'retry') {
       if (failedStepRef.current === 'remotes') reloadRemotes()
       else if (failedStepRef.current === 'push') void run()
+      // UI 批次 B：同步失败也要可重放——否则「重试」会落到更早的步骤（点「获取」失败后
+      // 再点「重试」会变成再推一次）。
+      else if (failedStepRef.current !== null) runErrorAction(failedStepRef.current.sync)
       return
     }
     if (action === 'set-upstream') {
       runPush(false)
       return
     }
-    const sync = action === 'fetch' ? face.fetch({ remote: null })
-      : action === 'pull' ? face.pull()
-        : action === 'abort' ? face.abortOperation() : null
-    if (sync === null) return
+    const syncStep = action === 'fetch' || action === 'pull' || action === 'abort' ? action : null
+    if (syncStep === null) return
+    const sync = syncStep === 'fetch' ? face.fetch({ remote: null })
+      : syncStep === 'pull' ? face.pull()
+        : face.abortOperation()
     void sync.then((result) => {
       if (result.ok) reloadRemotes()
-      else setError(result.error)
+      else {
+        failedStepRef.current = { sync: syncStep }
+        setError(result.error)
+      }
     })
   }
 

@@ -79,6 +79,9 @@ export function CommitDetailPanel(props: CommitDetailPanelProps): ReactNode {
   const errorActions = errorSlot !== null ? errorNoticeView(errorSlot).actions : []
   const noticeServesRetry = errorActions.length > 0
     && errorActions.every((action) => action === 'retry')
+  // UI 批次 B：装配错配码（reload 动作）下重试必然再失败——只留 notice 的「刷新页面」，
+  // 面板自备重试位不渲染（否则同一错误面出两个入口，其中一个注定无效）。
+  const mismatchOnly = errorActions.includes('reload')
   return (
     <section className='dsh-git-graph-detail' data-git-graph-detail='' data-git-graph-detail-oid={oid}>
       <header className='dsh-git-graph-detail__header'>
@@ -140,10 +143,10 @@ export function CommitDetailPanel(props: CommitDetailPanelProps): ReactNode {
               ? { onAction: (action: ErrorAction) => { if (action === 'retry') onRetry() } }
               : {})}
           />
-          {/* 无 retry 可服务的失败码（git/git-error 等大多数 + set-upstream/fetch/pull 码）
-              也要可重试——面板自备重试位（GitChangesTab diff-error 既有范式）；已由
-              notice 动作位承担 retry 的码（gateway/service-unavailable）不重复出钮。 */}
-          {!noticeServesRetry && (
+          {/* 无 retry 可服务的失败码（无动作码 + set-upstream/fetch/pull 码）也要可重试——
+              面板自备重试位（GitChangesTab diff-error 既有范式）；已由 notice 动作位承担
+              retry 的码（gateway/service-unavailable 等）与装配错配码（reload）不重复出钮。 */}
+          {!noticeServesRetry && !mismatchOnly && (
             <button
               type='button'
               className='dsh-git-graph-detail__retry'

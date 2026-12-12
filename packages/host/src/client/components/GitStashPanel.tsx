@@ -213,6 +213,10 @@ export function GitStashPanel(props: GitStashPanelProps): ReactNode {
                   // git/merge-conflict（op 'stash-pop'）的 abort 出口——走 stash 同一闸。
                   stashTaskRef.current = () => ops.abortOperation()
                   void stashAction.trigger()
+                } else if (action === 'retry') {
+                  // UI 批次 B：timeout/git-error 的重试——stashTaskRef 仍持最近一次任务闭包，
+                  // 走同一闸重放（成功即 refresh + 重读清单）。
+                  void stashAction.trigger()
                 }
               }}
             />
