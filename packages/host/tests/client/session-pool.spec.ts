@@ -31,7 +31,7 @@ import { GATEWAY_UNAVAILABLE } from '../../src/client/remote/mount.ts'
 import type { GitRpcFace } from '../../src/client/remote/mount.ts'
 import { changesFace, graphFace, headerFace, sessionNavigation } from '../../src/client/session-faces.ts'
 import type { SessionFaceDeps } from '../../src/client/session-faces.ts'
-import { createSessionPool, useSessionStores } from '../../src/client/session-pool.ts'
+import { createSessionPool, useSessionStores, useSessionStoresState } from '../../src/client/session-pool.ts'
 import type { SessionPool } from '../../src/client/session-pool.ts'
 import { createChangesTabStore } from '../../src/client/store/changes-tab-store.ts'
 import { intentForSession } from '../../src/client/store/graph-intent-store.ts'
@@ -201,6 +201,25 @@ describe('createSessionPool — 引用计数生命周期（计划 v3 §9 R4：re
     // disposeAll 幂等。
     pool.disposeAll()
     expect([streamA.disposed, streamB.disposed]).toEqual([1, 1])
+  })
+
+  it('UI 批次 C1：disposeAll 置终结位并通知订阅者（isDisposed / subscribe 最小面）', async () => {
+    const { pool } = setup()
+    const seen: string[] = []
+    expect(pool.isDisposed()).toBe(false)
+    const unsubscribeFirst = pool.subscribe(() => { seen.push('first') })
+    const unsubscribeSecond = pool.subscribe(() => { seen.push('second') })
+    pool.acquire(A)
+    await settle()
+    pool.disposeAll()
+    expect(pool.isDisposed()).toBe(true)
+    expect(seen).toEqual(['first', 'second'])
+    // 退订后不再通知；disposeAll 幂等（再次调用不抛、不复活条目）。
+    unsubscribeFirst()
+    unsubscribeSecond()
+    pool.disposeAll()
+    expect(seen).toEqual(['first', 'second'])
+    expect(pool.isDisposed()).toBe(true)
   })
 
   it('onOpenFailed：条目开流失败（载波/命名空间缺席）时钩子透传原因——apply 半的 mount 重试入口', async () => {
@@ -526,6 +545,45 @@ describe('useSessionStores — 渲染期（peek）路径（react-dom/server 静�
   })
 })
 
+describe('useSessionStoresState — 四态钩子（UI 批次 C1；薄包装的既有锚点不变）', () => {
+  function stateProbe(sessionId: string | null, pool: SessionPool): string {
+    return renderToStaticMarkup(createElement(
+      (props: { sessionId: string | null; pool: SessionPool }) => {
+        const state = useSessionStoresState(props.sessionId, props.pool)
+        return createElement('span', { 'data-state': state.kind })
+      },
+      { sessionId, pool },
+    ))
+  }
+
+  it('就绪 / pending / no-session（null 与空串同口径）/ disposed（disposeAll 之后）', async () => {
+    const { pool } = setup()
+    pool.acquire(A)
+    await settle()
+    expect(stateProbe(A, pool)).toContain('data-state="ready"')
+    expect(stateProbe(B, pool)).toContain('data-state="pending"')
+    expect(stateProbe(null, pool)).toContain('data-state="no-session"')
+    expect(stateProbe('', pool)).toContain('data-state="no-session"')
+    // 渲染期零副作用（不 acquire）。
+    expect(pool.peek(B)).toBeUndefined()
+    // disposeAll 之后：挂载点的 effect 依赖不变（不会重新 acquire）——必须落 disposed，
+    // 绝不继续返回已 dispose 的死条目（流已关、start/refresh/reset 皆 no-op）。
+    pool.disposeAll()
+    expect(stateProbe(A, pool)).toContain('data-state="disposed"')
+    // 无会话坐标优先于池终结（没有条目可冻结）。
+    expect(stateProbe('', pool)).toContain('data-state="no-session"')
+    // 薄包装（保留给既有调用方）：disposed ⇒ null，不再外泄死条目。
+    const wrapped = renderToStaticMarkup(createElement(
+      (props: { sessionId: string | null; pool: SessionPool }) => {
+        const stores = useSessionStores(props.sessionId, props.pool)
+        return createElement('span', { 'data-stores': stores === null ? 'none' : stores.sessionId })
+      },
+      { sessionId: A, pool },
+    ))
+    expect(wrapped).toContain('data-stores="none"')
+  })
+})
+
 // ── 三挂载点的组件体（header 按钮 / 变更 tab；图 tab 的 WIP 行见 wip-node.spec）────────
 // react-dom/server 静态渲染：effect 半不执行（acquire/release 由上面的池单测承载），这里
 // 断言「组件读数取自本会话条目」——同 HEAD oid 的两仓各有自己的分支/工作区，渲染结果互不串。
@@ -639,5 +697,45 @@ describe('三挂载点组件体 — 静态渲染读数取自本会话条目', ()
     expect(html).toContain('D:/repo-A')
     expect(html).not.toContain('D:/repo-B')
     pool.disposeAll()
+  })
+
+  it('UI 批次 C1：header / 变更 tab 的 no-session 帧与 disposed 错误帧（pending 帧锚点不变）', async () => {
+    const { pool, deps } = await setupTwoSessions()
+    const renderHeader = (sessionId: string): string =>
+      renderToStaticMarkup(createElement(GitHeaderButton, { ...headerFace(deps, sessionId), t }))
+    const renderChanges = (sessionId: string, contentId: string): string => {
+      const face = changesFace(deps, sessionId)
+      const tab = createChangesTabStore().create()
+      const props = {
+        t,
+        sessionId,
+        pool: face.pool,
+        openFileHistory: face.openFileHistory,
+        useTabInfo: () => ({ tab: { contentId } }),
+        useStore: (selector: (state: unknown) => unknown) => selector(tab.getSnapshot()),
+        actions: tab.actions,
+      } as unknown as GitChangesTabProps
+      return renderToStaticMarkup(createElement(GitChangesTab, props))
+    }
+    // 无会话坐标（'' 是运行期唯一形态；null 与 '' 同口径）：新帧、禁用、无 aria-haspopup。
+    const headerNone = renderHeader('')
+    expect(headerNone).toContain('data-git-header-state="no-session"')
+    expect(headerNone).not.toContain('aria-haspopup')
+    expect(headerNone).toContain('disabled')
+    // 变更 tab：地址只做形状校验，会话坐标恒取 inject 首参。
+    expect(renderChanges('', gitChangesAddress(A))).toContain('data-git-changes-empty="no-session"')
+    // pending 帧与锚点完全不变（池中无该会话条目）。
+    expect(renderHeader('sess-C')).toContain('data-git-header-state="checking"')
+    expect(renderChanges('sess-C', gitChangesAddress('sess-C'))).toContain('data-git-changes-empty="checking"')
+    // disposeAll 之后：两个挂载点落错误帧（role=alert），不再渲染已 dispose 的死条目。
+    pool.disposeAll()
+    const headerDisposed = renderHeader(A)
+    expect(headerDisposed).toContain('data-git-header-state="disposed"')
+    expect(headerDisposed).toContain('role="alert"')
+    expect(headerDisposed).not.toContain('aria-haspopup')
+    const changesDisposed = renderChanges(A, gitChangesAddress(A))
+    expect(changesDisposed).toContain('data-git-changes-empty="disposed"')
+    expect(changesDisposed).toContain('role="alert"')
+    expect(changesDisposed).not.toContain('data-git-change-path')
   })
 })

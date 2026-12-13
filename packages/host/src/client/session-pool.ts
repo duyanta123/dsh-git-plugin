@@ -45,13 +45,14 @@
  * `clearProjection()` 清除这份记忆（评审修复：一次瞬时失败不得永久污染此后新建的
  * 条目与每一次 reset——投影只覆盖「mount 仍未成」的窗口）。
  *
- * **React 订阅纪律**：`useSessionStores` 以 useState 承载条目（store 实例切换 =
+ * **React 订阅纪律**：`useSessionStoresState` 以 useState 承载条目（store 实例切换 =
  * 对象身份变化），`useSessionState` 以 `useSyncExternalStore` 直连条目内 store
  * （subscribe/getSnapshot 闭包随 store 身份重建——uSES 换源即重订）。acquire 只发生在
  * effect 里（渲染期无副作用——StrictMode 双调用与并发渲染下不泄漏引用）；首帧在
  * effect 落地前，条目已在池中（如 header 持有的同会话条目）则经只读 `peek` 直接
- * 取用（无「检查中」闪帧；`renderToStaticMarkup` 亦可渲染组件体），否则为 null，
- * 消费方以 null 渲染检查态空帧。
+ * 取用（无「检查中」闪帧；`renderToStaticMarkup` 亦可渲染组件体），否则为 pending，
+ * 消费方渲染检查态空帧。池终结（disposeAll）经 `isDisposed`/`subscribe` 走同一条 uSES
+ * 通道 ⇒ 挂载点落 `disposed` 错误帧，不再返回已 dispose 的死条目（UI 批次 C1）。
  */
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
@@ -127,6 +128,18 @@ export interface SessionPool {
   /** 插件清理（ctx.effect 清理半）：dispose 全部条目并清池。 */
   disposeAll(): void
   /**
+   * 池是否已终结（`disposeAll` 之后恒真——条目全部 dispose，界面不得再渲染死条目）。
+   * 挂载点的 effect 依赖 `[key, pool]` 不变 ⇒ 不会重新 acquire；没有这条读数，
+   * 组件会继续返回已 dispose 的条目（流已关、start/refresh/reset 全 no-op）——
+   * 界面冻结且无错误态。
+   */
+  isDisposed(): boolean
+  /**
+   * 池变更订阅（UI 批次 C1 的最小面）：`disposeAll` 终结时通知一次；返回退订函数。
+   * 消费方 = `useSessionStoresState`（经 `useSyncExternalStore`）。
+   */
+  subscribe(listener: () => void): () => void
+  /**
    * mount reject 的状态面投影（P3-8 会话化：广播到全部池条目，并记忆失败原因——
    * 之后新建的条目与 resetAll 重订后同样落此错误面）。
    */
@@ -148,6 +161,10 @@ export function createSessionPool(rpc: GitRpcFace, hooks: SessionPoolHooks): Ses
   const pool = new Map<string, SessionStores>()
   /** 最近一次 mount 失败的原因（null = 无在效投影）。 */
   let projection: { cause: unknown } | null = null
+  /** 池终结标记（disposeAll 置位；见 SessionPool.isDisposed）。 */
+  let disposed = false
+  /** 池变更订阅者（disposeAll 终结时通知）。 */
+  const listeners = new Set<() => void>()
 
   /** 铸一条会话数据面：状态源（本会话分片流）+ 6 store（rpc 面按 sessionId 绑定
    *  ——store 内部消费面保持会话无关形状，绑定在本闭包完成）+ 4 动作面。 */
@@ -248,6 +265,15 @@ export function createSessionPool(rpc: GitRpcFace, hooks: SessionPoolHooks): Ses
     disposeAll() {
       for (const entry of pool.values()) disposeEntry(entry)
       pool.clear()
+      disposed = true
+      for (const listener of [...listeners]) listener()
+    },
+    isDisposed() {
+      return disposed
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
     },
     projectAll(cause) {
       projection = { cause }
@@ -260,12 +286,32 @@ export function createSessionPool(rpc: GitRpcFace, hooks: SessionPoolHooks): Ses
 }
 
 /**
+ * 会话钩子的返回面（UI 批次 C1）：三态（无会话坐标 / 条目未落地 / 条目就绪）+ 池终结。
+ */
+export type SessionStoresState =
+  | { readonly kind: 'no-session' }
+  | { readonly kind: 'pending' }
+  | { readonly kind: 'ready'; readonly stores: SessionStores }
+  | { readonly kind: 'disposed' }
+
+/** 非 ready 三态的稳定常量（消费方按 kind 分支，不依赖对象身份）。 */
+const NO_SESSION: SessionStoresState = { kind: 'no-session' }
+const PENDING: SessionStoresState = { kind: 'pending' }
+const DISPOSED: SessionStoresState = { kind: 'disposed' }
+
+/**
  * 组件侧会话条目订阅（三挂载点共用；计划 v3 §3.7「useEffect 里 acquire/release，
  * 依赖 sessionId」）：挂载 acquire（refs++）、卸载/换会话 release（refs--）。
- * 返回 null 的两种情形（消费方渲染检查态空帧）：无会话坐标（`sessionId` 为
- * null/空串），或条目尚未落地（首帧 effect 前、且池中无同会话条目可 peek）。
+ *
+ * 返回四态：`no-session`（无会话坐标）、`pending`（条目尚未落地——首帧 effect 前、且池中
+ * 无同会话条目可 peek）、`ready`（条目就绪且与会话坐标一致）、`disposed`（池已 disposeAll
+ * ——条目全 dispose，状态源的 start/refresh/reset 皆 no-op，界面必须落错误态而非继续
+ * 渲染死条目）。
+ *
+ * **无会话坐标的口径**：`null` 与 `''` 同视为无会话坐标——inject 面的 `sessionId`
+ * 类型是 `string`（不可空），`''` 是运行期唯一的「无会话」形态，`null` 供组件侧缺省透传。
  */
-export function useSessionStores(sessionId: string | null, pool: SessionPool): SessionStores | null {
+export function useSessionStoresState(sessionId: string | null, pool: SessionPool): SessionStoresState {
   const key = sessionId !== null && sessionId !== '' ? sessionId : null
   // 初始态只读 peek（无副作用）：同会话条目已在池中 ⇒ 首帧即有数据。
   const [stores, setStores] = useState<SessionStores | null>(() => (key === null ? null : pool.peek(key) ?? null))
@@ -280,8 +326,25 @@ export function useSessionStores(sessionId: string | null, pool: SessionPool): S
     // 新条目时，本 cleanup 不得递减新条目。
     return () => { pool.release(entry) }
   }, [key, pool])
-  // 会话坐标与条目不一致（换会话的过渡帧）⇒ null：绝不把旧会话的数据画进新会话的面板。
-  return key !== null && stores !== null && stores.sessionId === key ? stores : null
+  // 池终结读数（disposeAll 通知 → uSES 重渲染）：getServerSnapshot 同函数——静态渲染
+  // 路径（react-dom/server）经此覆盖组件体。
+  const subscribe = useCallback((listener: () => void) => pool.subscribe(listener), [pool])
+  const isDisposed = useCallback(() => pool.isDisposed(), [pool])
+  const disposed = useSyncExternalStore(subscribe, isDisposed, isDisposed)
+  // 无会话坐标先判（没有条目可冻结）；池终结次之（死条目绝不外泄）；再按「会话坐标与
+  // 条目一致」判就绪（换会话的过渡帧 ⇒ pending：绝不把旧会话的数据画进新会话的面板）。
+  if (key === null) return NO_SESSION
+  if (disposed) return DISPOSED
+  return stores !== null && stores.sessionId === key ? { kind: 'ready', stores } : PENDING
+}
+
+/**
+ * 会话条目的薄包装（保留给既有调用方）：仅 `ready` 态返回条目，其余三态 ⇒ null。
+ * 三挂载点已改吃 {@link useSessionStoresState}（no-session / disposed 需各自的面）。
+ */
+export function useSessionStores(sessionId: string | null, pool: SessionPool): SessionStores | null {
+  const state = useSessionStoresState(sessionId, pool)
+  return state.kind === 'ready' ? state.stores : null
 }
 
 /**

@@ -10,13 +10,13 @@
  *    选中剥前缀 + 开框 reset）；
  *  - `DialogBranchPickerField`：field-label + Menu 浮层渲染（anchor data 锚由
  *    调用方以字面量传入，TSX 连字符属性逐字保真）；
- *  - `DialogRadioGroup`：role='radiogroup' 按钮组渲染（merge ff 三态消费；
- *    reset 对话框同构面留待后续批次）。
+ *  - `DialogRadioGroup`：role='radiogroup' 按钮组渲染（merge ff 三态 / worktree 分支来源
+ *    二态消费；reset 对话框同构面留待后续批次）。
  */
 
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ReactNode } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { RefInfo } from 'dsh-gitkit/types'
 import { BRANCH_PICKER_PREFIX, branchPickerEntries } from '../ui-model.js'
@@ -86,9 +86,11 @@ export function DialogBranchPickerField(props: {
   emptyLabel: string
 }): ReactNode {
   const { model, label, classBase, anchorData, emptyLabel } = props
+  // 可访问名只取标签（当前值不进名字——aria-labelledby 覆盖按钮文本内容）。
+  const labelId = useId()
   return (
     <div className={`${classBase}__field`}>
-      <span className={`${classBase}__field-label`}>{label}</span>
+      <span className={`${classBase}__field-label`} id={labelId}>{label}</span>
       <Menu
         open={model.open}
         anchor={(
@@ -98,6 +100,7 @@ export function DialogBranchPickerField(props: {
             {...anchorData}
             aria-haspopup='menu'
             aria-expanded={model.open}
+            aria-labelledby={labelId}
             disabled={model.entries.length === 0}
             data-modal-autofocus=''
             onClick={() => { model.setOpen(!model.open) }}
@@ -115,6 +118,15 @@ export function DialogBranchPickerField(props: {
   )
 }
 
+/** roving tabindex 落点：方向键循环、Home/End 落首尾；其余键不拦截（返回 null）。 */
+export function radioRovingIndex(key: string, index: number, count: number): number | null {
+  if (key === 'ArrowRight' || key === 'ArrowDown') return (index + 1) % count
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return (index + count - 1) % count
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  return null
+}
+
 /** 单选按钮组（role='radiogroup'；merge ff 三态消费——渲染序 = wire 枚举序）。 */
 export function DialogRadioGroup<M extends string>(props: {
   modes: readonly M[]
@@ -128,18 +140,32 @@ export function DialogRadioGroup<M extends string>(props: {
   t: TranslateNS<typeof NS>
 }): ReactNode {
   const { modes, value, onChange, label, labelKeys, classBase, dataAnchor, t } = props
+  const items = useRef(new Map<string, HTMLButtonElement>())
+  // roving tabindex：整组只停一次 Tab（选中项 tabIndex=0、其余 -1），方向键/Home/End
+  // 在组内移动选中并跟焦点——行为相对「每项各停一次 Tab」有变更（WAI-ARIA radiogroup）。
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const next = radioRovingIndex(event.key, modes.indexOf(value), modes.length)
+    if (next === null) return
+    const mode = modes[next]
+    if (mode === undefined) return
+    event.preventDefault()
+    onChange(mode)
+    items.current.get(mode)?.focus()
+  }
   return (
     <>
       <p className={`${classBase}__kind-label`}>{label}</p>
-      <div className={`${classBase}__modes`} role='radiogroup' aria-label={label}>
+      <div className={`${classBase}__modes`} role='radiogroup' aria-label={label} onKeyDown={onKeyDown}>
         {modes.map((mode) => (
           <button
             key={mode}
+            ref={(node) => { if (node === null) items.current.delete(mode); else items.current.set(mode, node) }}
             type='button'
             className={`${classBase}__mode`}
             {...{ [dataAnchor]: mode }}
             role='radio'
             aria-checked={value === mode}
+            tabIndex={value === mode ? 0 : -1}
             onClick={() => { onChange(mode) }}
           >
             {t(labelKeys[mode])}

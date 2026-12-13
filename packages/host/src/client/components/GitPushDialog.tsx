@@ -247,7 +247,7 @@ export function GitPushDialog(props: GitPushDialogProps): ReactNode {
         )}
       >
         <div className='dsh-git-push-dialog' data-git-push-dialog='' data-git-push-pushed=''>
-          <p className='dsh-git-push-dialog__done' data-git-push-done=''>{t('push.done')}</p>
+          <p className='dsh-git-push-dialog__done' role='status' data-git-push-done=''>{t('push.done')}</p>
           {link !== null && (
             <p className='dsh-git-push-dialog__link' data-git-push-link=''>
               <span className='dsh-git-push-dialog__link-label'>{t('pr.linkLabel')}</span>
@@ -312,6 +312,7 @@ export function GitPushDialog(props: GitPushDialogProps): ReactNode {
                   data-git-push-picker=''
                   aria-haspopup='menu'
                   aria-expanded={pickerOpen}
+                  aria-label={t('push.remoteLabel')}
                   disabled={remotes.length === 0}
                   onClick={() => { setPickerOpen((value) => !value) }}
                 >

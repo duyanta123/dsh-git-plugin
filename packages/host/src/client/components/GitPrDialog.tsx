@@ -220,7 +220,7 @@ export function GitPrDialog(props: GitPrDialogProps): ReactNode {
           {error !== null && <GitErrorNotice error={error} t={t} onAction={runErrorAction} />}
           {createdUrl !== null ? (
             <div className='dsh-git-pr-dialog__success' data-git-pr-success=''>
-              <p className='dsh-git-pr-dialog__success-line'>{t('pr.success')}</p>
+              <p className='dsh-git-pr-dialog__success-line' role='status'>{t('pr.success')}</p>
               {successLink !== null && (
                 <a
                   className='dsh-git-pr-dialog__success-link'
@@ -281,6 +281,7 @@ export function GitPrDialog(props: GitPrDialogProps): ReactNode {
                       data-git-pr-picker=''
                       aria-haspopup='menu'
                       aria-expanded={pickerOpen}
+                      aria-label={t('pr.baseLabel')}
                       disabled={baseChoices.length === 0}
                       onClick={() => { setPickerOpen((value) => !value) }}
                     >

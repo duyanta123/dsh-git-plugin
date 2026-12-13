@@ -34,6 +34,10 @@ export const gitZh = {
   // 会话不可解析不再说成「不是 git 仓库」）。
   'header.overrideInvalid': 'workspaceOverride 不可用',
   'header.scopeUnavailable': '会话工作区不可用',
+  // UI 批次 C1：会话钩子三态——无会话坐标（null/'' 同口径）与池终结（disposeAll）各落
+  // 自己的帧（错误条文案与按钮标签同键）。
+  'header.noSession': '无会话',
+  'header.disposed': 'Git 数据面已停止，请刷新页面。',
   'header.badge': '{count} 处变更',
   // ── menu：C1 菜单动作（打开变更面板 / 提交图 / 提交… / 提交并推送… / 推送·拉取·获取
   //    / 分支子菜单·新建分支·打标签·Worktree·删除分支——V2 批次一扩行）──
@@ -95,6 +99,9 @@ export const gitZh = {
   'graph.loadMore': '加载更多提交…',
   'graph.noCommits': '没有提交。',
   'graph.loading': '加载中…',
+  // UI 批次 C1：会话钩子三态（无会话坐标 / 池终结 disposeAll）。
+  'graph.noSession': '当前没有会话，无法显示提交图。',
+  'graph.disposed': 'Git 数据面已停止，提交图不可用。请刷新页面。',
   'graph.detail.files': '变更文件（{count}）',
   'graph.detail.totalTruncated': '变更文件清单超过预算，仅显示部分。',
   // ── graph.search：图 tab 顶栏搜索框 + 过滤 chip（V2 批次二 [35]；plan §4.6）──
@@ -127,6 +134,9 @@ export const gitZh = {
   'changes.untracked': '未跟踪',
   'changes.conflicted': '冲突',
   'changes.loading': '仓库状态加载中…',
+  // UI 批次 C1：会话钩子三态（无会话坐标 / 池终结 disposeAll）。
+  'changes.noSession': '当前没有会话，无法显示 Git 变更。',
+  'changes.disposed': 'Git 数据面已停止，变更面板不可用。请刷新页面。',
   'changes.empty': '工作区干净，没有变更。',
   'changes.emptyRepo': '空仓库：还没有任何提交。先暂存文件，完成首次提交。',
   'changes.binary': '二进制',
@@ -269,6 +279,7 @@ export const gitZh = {
   'worktree.add': '创建',
   'worktree.pathRequired': '路径不能为空。',
   'worktree.branchRequired': '分支名不能为空。',
+  'worktree.modeLabel': '分支来源',
   // ── init：[8] 非 git 目录的空态引导卡片（plan §6.6：说明 + 初始化按钮 +
   //    workspaceOverride 钉死态不显示——见 init-empty-state.ts 的判定口径）──
   'init.card.title': '此目录还不是 Git 仓库',
@@ -515,6 +526,21 @@ export const gitZh = {
   'common.reload': '刷新页面',
   'common.details': '详情',
   'common.close': '关闭',
+  // ── UI 批次 C5/C6：提交对话框脏态关闭确认（4 键）+ 成功播报（变更面板 3 键 /
+  //    header 直跑 5 键；直推复用既有 push.done）──
+  'commit.close.title': '放弃这次提交？',
+  'commit.close.message': '提交信息与选项尚未提交，关闭后将丢失。',
+  'commit.close.confirm': '放弃并关闭',
+  'commit.close.cancel': '继续编辑',
+  'commit.done': '提交完成。',
+  'changes.announce.stage': '已暂存 {count} 个文件。',
+  'changes.announce.unstage': '已取消暂存 {count} 个文件。',
+  'changes.announce.discard': '已丢弃 {count} 个文件的改动。',
+  'header.done.pull': '拉取完成。',
+  'header.done.fetch': '获取完成。',
+  'header.done.branchSwitch': '已切换到分支 {name}。',
+  'header.done.branchDelete': '已删除分支 {name}。',
+  'header.done.initRepo': '已初始化 Git 仓库。',
 } as const
 
 /** en 词典——与 zh 逐键对齐（check:locale 与 locales.spec 双重校验）。 */
@@ -530,6 +556,10 @@ export const gitEn = {
   // error-notice copy — an invalid override / an unresolvable session is not "not a repo").
   'header.overrideInvalid': 'workspaceOverride unavailable',
   'header.scopeUnavailable': 'Session workspace unavailable',
+  // UI batch C1: three-state session hook — no session coordinate (null/'' same rule)
+  // and pool disposal (disposeAll) each get their own frame (shared by label + notice).
+  'header.noSession': 'No session',
+  'header.disposed': 'The Git data plane stopped. Reload the page.',
   'header.badge': '{count} changes',
   // ── menu ──
   'menu.openChanges': 'Open changes panel',
@@ -592,6 +622,9 @@ export const gitEn = {
   'graph.loadMore': 'Loading more commits…',
   'graph.noCommits': 'No commits.',
   'graph.loading': 'Loading…',
+  // UI batch C1: three-state session hook (no session coordinate / pool disposed).
+  'graph.noSession': 'No session — the commit graph is unavailable.',
+  'graph.disposed': 'The Git data plane stopped; the commit graph is unavailable. Reload the page.',
   'graph.detail.files': 'Changed files ({count})',
   'graph.detail.totalTruncated': 'The changed-file list was truncated by the budget.',
   // ── graph.search：graph tab top bar search + filter chips (V2 batch 2 [35]) ──
@@ -624,6 +657,9 @@ export const gitEn = {
   'changes.untracked': 'Untracked',
   'changes.conflicted': 'Conflicts',
   'changes.loading': 'Loading repository status…',
+  // UI batch C1: three-state session hook (no session coordinate / pool disposed).
+  'changes.noSession': 'No session — Git changes are unavailable.',
+  'changes.disposed': 'The Git data plane stopped; the changes panel is unavailable. Reload the page.',
   'changes.empty': 'Working tree clean — no changes.',
   'changes.emptyRepo': 'Empty repository: no commits yet. Stage files and make the first commit.',
   'changes.binary': 'Binary',
@@ -767,6 +803,7 @@ export const gitEn = {
   'worktree.add': 'Create',
   'worktree.pathRequired': 'Path must not be empty.',
   'worktree.branchRequired': 'Branch name must not be empty.',
+  'worktree.modeLabel': 'Branch source',
   // ── init：[8] empty-state guidance card for non-git directories (plan §6.6:
   //    copy + init button; hidden while workspaceOverride is pinned — see
   //    init-empty-state.ts for the exact visibility rule) ──
@@ -1016,6 +1053,22 @@ export const gitEn = {
   'common.reload': 'Reload page',
   'common.details': 'Details',
   'common.close': 'Close',
+  // ── UI batch C5/C6: commit-dialog dirty-close confirm (4 keys) + success
+  //    announcements (3 changes-panel keys / 5 header direct-run keys; the direct push
+  //    reuses the existing push.done) ──
+  'commit.close.title': 'Discard this commit?',
+  'commit.close.message': 'The commit message and options have not been committed; closing will discard them.',
+  'commit.close.confirm': 'Discard and close',
+  'commit.close.cancel': 'Keep editing',
+  'commit.done': 'Commit completed.',
+  'changes.announce.stage': 'Staged {count} file(s).',
+  'changes.announce.unstage': 'Unstaged {count} file(s).',
+  'changes.announce.discard': 'Discarded changes of {count} file(s).',
+  'header.done.pull': 'Pull completed.',
+  'header.done.fetch': 'Fetch completed.',
+  'header.done.branchSwitch': 'Switched to branch {name}.',
+  'header.done.branchDelete': 'Deleted branch {name}.',
+  'header.done.initRepo': 'Git repository initialized.',
 } as const
 
 /** 本命名空间的词典键集（zh 权威；en 由 check:locale 对齐把关）。 */

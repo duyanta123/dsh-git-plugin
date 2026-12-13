@@ -22,8 +22,18 @@ import type { WorktreeBranchMode } from '../admin-view-model.js'
 import { worktreeAddDraft, worktreeRemovePlan, worktreeRows } from '../admin-view-model.js'
 import type { GitErrorLike } from '../remote/mount.js'
 import type { NS } from '../locales.js'
+import { DialogRadioGroup } from './branch-action-shell.js'
 import { GitConfirmDialog } from './GitConfirmDialog.js'
 import { GitErrorNotice } from './GitErrorNotice.js'
+
+/** 分支来源二态（渲染序 = 现有分支 / 新建分支）。 */
+const BRANCH_MODES: readonly WorktreeBranchMode[] = ['existing', 'new']
+
+/** 分支来源二态的词典键。 */
+const MODE_LABEL_KEYS: Readonly<Record<WorktreeBranchMode, 'worktree.existingBranch' | 'worktree.newBranch'>> = Object.freeze({
+  existing: 'worktree.existingBranch',
+  new: 'worktree.newBranch',
+})
 
 export interface GitWorktreeDialogProps {
   open: boolean
@@ -198,24 +208,16 @@ export function GitWorktreeDialog(props: GitWorktreeDialogProps): ReactNode {
               onChange={(event) => { setPath(event.target.value) }}
             />
             {draft.missing === 'path' && <p className='dsh-git-worktree-dialog__hint'>{t('worktree.pathRequired')}</p>}
-            <div className='dsh-git-worktree-dialog__modes'>
-              <button
-                type='button'
-                className='dsh-git-worktree-dialog__mode'
-                aria-pressed={mode === 'existing'}
-                onClick={() => { setMode('existing') }}
-              >
-                {t('worktree.existingBranch')}
-              </button>
-              <button
-                type='button'
-                className='dsh-git-worktree-dialog__mode'
-                aria-pressed={mode === 'new'}
-                onClick={() => { setMode('new') }}
-              >
-                {t('worktree.newBranch')}
-              </button>
-            </div>
+            <DialogRadioGroup
+              modes={BRANCH_MODES}
+              value={mode}
+              onChange={setMode}
+              label={t('worktree.modeLabel')}
+              labelKeys={MODE_LABEL_KEYS}
+              classBase='dsh-git-worktree-dialog'
+              dataAnchor='data-git-worktree-mode'
+              t={t}
+            />
             {mode === 'existing' ? (
               <div className='dsh-git-worktree-dialog__picker-row'>
                 <Menu

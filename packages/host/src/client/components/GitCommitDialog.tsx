@@ -49,6 +49,13 @@
  * （② 护栏结果面板）、ProcessFoldout（③ hook 输出折叠区）。全部状态与动作闭包留守
  * 主组件（子组件是纯渲染面，props 传值 + 回调）；data-* 锚、aria-keyshortcuts 透传
  * 面、条件渲染与词典键组逐字节迁移不变；「成功转已提交终态不关框」行为不动。
+ *
+ * **UI 批次 C6（脏态关闭守卫 + 成功播报）**：关闭请求（Esc / 遮罩 / 关闭钮 / 取消——四处
+ * 同走 `requestClose`）在动作在途（pending ≠ false）时直接禁止；终态（已提交）或非脏态
+ * 直接关；其余脏态（消息非空 || amend || trailers 非空 || 护栏豁免勾选）先弹
+ * GitConfirmDialog（normal）确认。Modal 的属性面不变（拦截走 onClose）；成功终态的收尾
+ * 按钮走 onDone（不设守卫）。终态新增一行 `role='status'` 的成功文案（commit.done）——
+ * 终态此前没有任何成功元素，成功完全静默。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -384,6 +391,8 @@ export function GitCommitDialog(props: GitCommitDialogProps): ReactNode {
   const [error, setError] = useState<GitErrorLike | null>(null)
   /** set-upstream 错误动作的确认框（spec §3.4：确认后 push({setUpstream:true})）。 */
   const [setUpstreamAsk, setSetUpstreamAsk] = useState(false)
+  /** UI 批次 C6：脏态关闭确认框（消息/amend/trailers/豁免勾选任一在场时拦截关闭）。 */
+  const [closeAsk, setCloseAsk] = useState(false)
   /** 最后一次失败的动作步（retry 动作的重放目标；null = 无失败上下文）。 */
   const lastFailureRef = useRef<'identity' | { step: 'commit'; pushAfter: boolean } | { step: 'push' } | { step: 'generate' } | null>(null)
 
@@ -407,6 +416,7 @@ export function GitCommitDialog(props: GitCommitDialogProps): ReactNode {
     setPending(false)
     setError(null)
     setSetUpstreamAsk(false)
+    setCloseAsk(false)
     lastFailureRef.current = null
     // V2 批次三三块的开框复位（trailer 清空 / 护栏与豁免复位 / 折叠区清空 / 终态复位）。
     setTrailers('')
@@ -683,6 +693,22 @@ export function GitCommitDialog(props: GitCommitDialogProps): ReactNode {
   const guard = guardScanView(scanPhase, scan)
   const busyLabel = t(BUSY_LABEL_KEYS[pending === false ? 'pull' : pending])
 
+  // ── UI 批次 C6：脏态关闭守卫 ──
+  // isDirty = 消息非空 || amend || trailers 非空 || 护栏豁免勾选。消息空判复用
+  // view.messageEmpty（trim 口径，与提交闸同源），trailers 复用 trailerLines（空白行
+  // 剔除——与实际入参同源）。skipHooks 不计入（勾选无文本输入，丢失代价可忽略）。
+  const isDirty = !view.messageEmpty || amend || trailerLines(trailers).length > 0 || overrideAcknowledged
+  /** 关闭请求守卫（Esc / 遮罩 / 关闭钮 / 取消四处同走）：在途直接禁止关闭；终态或非脏态
+   *  直接关（终态提交已落库，无可丢输入）；其余脏态弹确认（D-001 口径）。 */
+  const requestClose = (): void => {
+    if (pending !== false) return
+    if (view.succeeded || !isDirty) {
+      onClose()
+      return
+    }
+    setCloseAsk(true)
+  }
+
   // footer（原语 Button；aria-keyshortcuts 经 Button 的 rest 透传落在按钮元素
   // 上——verify-load 的快捷键组断言依赖该透传面）。Esc 快捷键语义随 Modal 层栈。
   // 渲染半拆为 CommitDialogFooter（Phase 3·client 收尾）——成功终态单关按钮 /
@@ -695,7 +721,7 @@ export function GitCommitDialog(props: GitCommitDialogProps): ReactNode {
       defaultAction={defaultAction}
       onCommit={(pushAfter) => { void runCommit(pushAfter) }}
       onDone={onDone}
-      onClose={onClose}
+      onClose={requestClose}
       t={t}
     />
   )
@@ -706,13 +732,17 @@ export function GitCommitDialog(props: GitCommitDialogProps): ReactNode {
           data-git-commit-dialog 锚保留在 children 包裹层（verify-load 断言）。 */}
       <Modal
         open={open}
-        onClose={onClose}
+        onClose={requestClose}
         title={t('commit.title')}
         closeLabel={t('common.close')}
         footer={footer}
       >
         <div className='dsh-git-commit-dialog' data-git-commit-dialog=''>
 
+        {/* UI 批次 C6：「已提交」终态的成功播报（终态此前无任何成功文案——成功静默）。 */}
+        {view.succeeded && (
+          <p className='dsh-git-commit-dialog__done' role='status' data-git-commit-done=''>{t('commit.done')}</p>
+        )}
         {view.showUnbornBar && (
           <p className='dsh-git-commit-dialog__bar' data-git-commit-bar='unborn'>{t('changes.emptyRepo')}</p>
         )}
@@ -876,6 +906,18 @@ export function GitCommitDialog(props: GitCommitDialogProps): ReactNode {
         cancelLabel={t('confirm.cancel')}
         onConfirm={runSetUpstreamPush}
         onCancel={() => { setSetUpstreamAsk(false) }}
+      />
+
+      {/* UI 批次 C6：脏态关闭确认（拦截 Esc/遮罩/关闭钮/取消——四处同走 requestClose） */}
+      <GitConfirmDialog
+        open={closeAsk}
+        title={t('commit.close.title')}
+        message={t('commit.close.message')}
+        severity='normal'
+        confirmLabel={t('commit.close.confirm')}
+        cancelLabel={t('commit.close.cancel')}
+        onConfirm={() => { setCloseAsk(false); onClose() }}
+        onCancel={() => { setCloseAsk(false) }}
       />
     </>
   )

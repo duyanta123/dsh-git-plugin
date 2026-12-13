@@ -12,9 +12,9 @@
  * R3 帧（host afterWrite）驱动图/状态刷新，调用方再补一次 refresh()（R5 manual）。
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button, Checkbox, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ReactNode } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { GitAdminFace } from '../admin-face.js'
 import type { ResetKind } from '../admin-view-model.js'
@@ -23,6 +23,7 @@ import { resetPlan } from '../admin-view-model.js'
 import { useDialogAction } from '../hooks/useDialogAction.js'
 import type { NS } from '../locales.js'
 import { confirmButtonEnabled } from '../ui-model.js'
+import { radioRovingIndex } from './branch-action-shell.js'
 import { GitErrorNotice } from './GitErrorNotice.js'
 
 const RESET_KINDS: readonly ResetKind[] = ['soft', 'mixed', 'hard']
@@ -53,6 +54,18 @@ export function GitResetDialog(props: GitResetDialogProps): ReactNode {
   const { open, target, headOid, discardCount, t, face, onDone, onClose } = props
   const [kind, setKind] = useState<ResetKind>('mixed')
   const [acked, setAcked] = useState(false)
+  const kindItems = useRef(new Map<string, HTMLButtonElement>())
+  // roving tabindex：整组只停一次 Tab（选中项 tabIndex=0、其余 -1），方向键/Home/End
+  // 在组内移动选中并跟焦点——行为相对「每项各停一次 Tab」有变更。
+  const onKindKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const next = radioRovingIndex(event.key, RESET_KINDS.indexOf(kind), RESET_KINDS.length)
+    if (next === null) return
+    const option = RESET_KINDS[next]
+    if (option === undefined) return
+    event.preventDefault()
+    setKind(option)
+    kindItems.current.get(option)?.focus()
+  }
 
   // 每次打开重置草稿（上一轮的选择/勾选不延续）；pending/error 的 open 重置
   // （false→true 边沿清陈旧错误）+ 防重入 + 「先置 pending=false 再调 onDone」
@@ -109,15 +122,17 @@ export function GitResetDialog(props: GitResetDialogProps): ReactNode {
       <div className='dsh-git-reset-dialog' data-git-reset-dialog=''>
         {error !== null && <GitErrorNotice error={error} t={t} />}
         <p className='dsh-git-reset-dialog__kind-label'>{t('timeTravel.reset.kindLabel')}</p>
-        <div className='dsh-git-reset-dialog__modes' role='radiogroup' aria-label={t('timeTravel.reset.kindLabel')}>
+        <div className='dsh-git-reset-dialog__modes' role='radiogroup' aria-label={t('timeTravel.reset.kindLabel')} onKeyDown={onKindKeyDown}>
           {RESET_KINDS.map((option) => (
             <button
               key={option}
+              ref={(node) => { if (node === null) kindItems.current.delete(option); else kindItems.current.set(option, node) }}
               type='button'
               className='dsh-git-reset-dialog__mode'
               data-git-reset-kind={option}
               role='radio'
               aria-checked={kind === option}
+              tabIndex={kind === option ? 0 : -1}
               onClick={() => { setKind(option) }}
             >
               {t(KIND_LABEL_KEYS[option])}

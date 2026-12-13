@@ -67,6 +67,10 @@
  * 会话条目——动作面的 wire 首参 `gitRepoScopeId` 由池在铸造时绑定本会话，header 的
  * 一切读写都落在本会话的仓库（G5 多窗口不串仓的 client 半）。「打开提交图」「与当前
  * 分支比较」都是会话域地址（session-faces.ts）。
+ *
+ * **UI 批次 C5/C6**：直跑动作的在途态消费 adminAction.busy——菜单动作行（含子菜单行）
+ * 禁用 + header 按钮 aria-busy / data-git-header-busy（菜单点击即收起，在途指示只能落在
+ * 按钮上）；直跑动作成功进视觉隐藏的 polite 播报区（此前成功完全静默）。
  */
 
 import { useEffect, useRef, useState } from 'react'
@@ -80,7 +84,7 @@ import { agentToolsStatusLine, automationStatusLines } from '../admin-view-model
 import { prLinkView } from '../pr-view-model.js'
 import type { GitHeaderInjected } from '../session-faces.js'
 import type { SessionStores } from '../session-pool.js'
-import { useSessionState, useSessionStores } from '../session-pool.js'
+import { useSessionState, useSessionStoresState } from '../session-pool.js'
 import { repoBindingView } from '../ui-model.js'
 import type { HeaderMenuId, HeaderSubmenuEntry } from '../ui-model.js'
 import {
@@ -88,6 +92,7 @@ import {
   branchSubmenuEntries, headerMenuItems, headerViewModel,
 } from '../ui-model.js'
 import type { GitErrorLike } from '../remote/mount.js'
+import type { GitLocaleKey } from '../locales.js'
 import { useAsyncAction } from '../hooks/useAsyncAction.js'
 import { useMenuFetch } from '../hooks/useMenuFetch.js'
 import { GitBranchCreateDialog } from './GitBranchCreateDialog.js'
@@ -126,22 +131,73 @@ function GitHeaderButtonShell(props: Pick<GitHeaderButtonProps, 't'>): ReactNode
   )
 }
 
+/** 无会话坐标的空壳（UI 批次 C1）：没有会话可取用数据面——按钮禁用、菜单面缺席。 */
+function GitHeaderButtonNoSession(props: Pick<GitHeaderButtonProps, 't'>): ReactNode {
+  const { t } = props
+  return (
+    <div className='dsh-git-header-button' data-git-header-button=''>
+      <button
+        type='button'
+        className='dsh-git-header-button__toggle'
+        aria-label={t('header.title')}
+        title={t('header.title')}
+        data-git-header-state='no-session'
+        disabled
+      >
+        <span className='dsh-git-header-button__label'>{t('header.noSession')}</span>
+      </button>
+    </div>
+  )
+}
+
+/**
+ * 池终结后的错误帧（UI 批次 C1/N6）：条目已 dispose（流关闭、start/refresh/reset 皆
+ * no-op）——按钮禁用 + 浮动错误条。错误条不走 GitErrorNotice：其码域是 host 域码与
+ * gateway 保留码，池终结不是过线错误（陌生码回落面还会把文案再折进 details 折叠区）。
+ */
+function GitHeaderButtonDisposed(props: Pick<GitHeaderButtonProps, 't'>): ReactNode {
+  const { t } = props
+  return (
+    <div className='dsh-git-header-button' data-git-header-button=''>
+      <button
+        type='button'
+        className='dsh-git-header-button__toggle'
+        aria-label={t('header.title')}
+        title={t('header.title')}
+        data-git-header-state='disposed'
+        disabled
+      >
+        <span className='dsh-git-header-button__label'>{t('header.disposed')}</span>
+      </button>
+      <div className='dsh-git-header-button__notice' data-git-header-notice='disposed'>
+        <div className='dsh-git-error-notice' data-git-error-notice='' role='alert'>
+          <p className='dsh-git-error-notice__message'>{t('header.disposed')}</p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /**
  * GitHeaderButton（注册于 conversation.session.header.utilities）：向会话池取用本会话
  * 数据面（useEffect 内 acquire/release，依赖 sessionId），条目就绪后由
- * {@link GitHeaderButtonBody} 承载全部业务面。
+ * {@link GitHeaderButtonBody} 承载全部业务面；no-session / pending / disposed 三态各落
+ * 自己的帧（UI 批次 C1）。
  * @param props - 框架组合 props（inject 面 + t）。
  * @returns header 按钮元素。
  */
 export function GitHeaderButton(props: GitHeaderButtonProps): ReactNode {
-  const stores = useSessionStores(props.sessionId, props.pool)
-  if (stores === null) return <GitHeaderButtonShell t={props.t} />
-  return <GitHeaderButtonBody {...props} stores={stores} />
+  const state = useSessionStoresState(props.sessionId, props.pool)
+  if (state.kind === 'no-session') return <GitHeaderButtonNoSession t={props.t} />
+  if (state.kind === 'disposed') return <GitHeaderButtonDisposed t={props.t} />
+  if (state.kind === 'pending') return <GitHeaderButtonShell t={props.t} />
+  return <GitHeaderButtonBody {...props} stores={state.stores} />
 }
 
 /** HeaderSubmenuEntry → 原语 MenuItem（'✓ ' 前缀 = 当前分支行——子菜单无 selected 面；
- *  [69] prNumber 在场时行尾追加 PR 关联徽标词条——无关联分支不带后缀，不占位）。 */
-function toSubmenuItem(entry: HeaderSubmenuEntry, t: GitHeaderButtonProps['t']): MenuItem {
+ *  [69] prNumber 在场时行尾追加 PR 关联徽标词条——无关联分支不带后缀，不占位）。
+ *  adminBusy（UI 批次 C5）：直跑动作在途时子菜单动作行一并禁用（与顶层行同闸）。 */
+function toSubmenuItem(entry: HeaderSubmenuEntry, t: GitHeaderButtonProps['t'], adminBusy: boolean): MenuItem {
   const base = entry.labelKey !== undefined
     ? t(entry.labelKey, entry.params)
     : entry.current ? `✓ ${entry.label}` : entry.label
@@ -150,7 +206,7 @@ function toSubmenuItem(entry: HeaderSubmenuEntry, t: GitHeaderButtonProps['t']):
     label: entry.prNumber !== undefined && entry.prNumber !== null
       ? `${base} ${t('pr.link.badge', { number: entry.prNumber })}`
       : base,
-    disabled: entry.disabled,
+    disabled: entry.disabled || adminBusy,
   }
 }
 
@@ -158,6 +214,16 @@ function toSubmenuItem(entry: HeaderSubmenuEntry, t: GitHeaderButtonProps['t']):
  *  的 JSX 文本启发式——单行内 `>…<` 相邻会被当裸文案，见 check-locale.mjs §3）。 */
 type AdminTaskResult = Promise<GitErrorLike | null>
 type AdminTask = () => AdminTaskResult
+
+/**
+ * 最近一次直跑动作的成功播报（UI 批次 C6）：存 key + params、渲染时才经 t 折算；
+ * seq 单调递增——同文案连续两次成功也能重播（keyed 子节点重挂 = live region 新增内容）。
+ */
+interface Announcement {
+  key: GitLocaleKey
+  params?: Record<string, string>
+  seq: number
+}
 
 /** 业务体 props（会话条目已就绪——全部动作面与状态源取自 stores）。 */
 type GitHeaderButtonBodyProps = GitHeaderButtonProps & { stores: SessionStores }
@@ -197,6 +263,15 @@ function GitHeaderButtonBody(props: GitHeaderButtonBodyProps): ReactNode {
   const agentTools = useMenuFetch<AgentToolsStatusResult>({ enabled: open, fetch: admin.agentToolsStatus })
   const automation = useMenuFetch<AutomationStatusResult>({ enabled: open, fetch: admin.automationStatus })
   const [adminError, setAdminError] = useState<GitErrorLike | null>(null)
+  // UI 批次 C6：直跑动作成功的 polite 播报（菜单点击即收起——成功此前完全静默）。
+  const [announcement, setAnnouncement] = useState<Announcement | null>(null)
+  const announce = (key: GitLocaleKey, params?: Record<string, string>): void => {
+    setAnnouncement((prev) => ({
+      key,
+      ...(params !== undefined ? { params } : {}),
+      seq: (prev?.seq ?? 0) + 1,
+    }))
+  }
   // runAdmin 点击时的任务闭包（useAsyncAction 的 run 经 ref 读取——任务因动作而异）。
   const taskRef = useRef<AdminTask | null>(null)
 
@@ -257,6 +332,9 @@ function GitHeaderButtonBody(props: GitHeaderButtonBodyProps): ReactNode {
       return { ok: true, value: null }
     },
   })
+  // UI 批次 C5：在途态消费（busy）——菜单动作行禁用 + header 按钮 aria-busy / data 锚。
+  // 菜单在点击时立即收起（runMenuId 先 setOpen(false)），在途指示只能落在按钮上。
+  const adminBusy = adminAction.busy
   const runAdmin = (task: AdminTask): Promise<void> => {
     taskRef.current = task
     return adminAction.trigger()
@@ -268,6 +346,7 @@ function GitHeaderButtonBody(props: GitHeaderButtonBodyProps): ReactNode {
       const result = await admin.branchSwitch(name)
       if (!result.ok) return result.error
       refresh() // HEAD 变更 → R5 manual 帧 → graph reload 链路（plan §3.10）
+      announce('header.done.branchSwitch', { name })
       return null
     })
   }
@@ -278,6 +357,7 @@ function GitHeaderButtonBody(props: GitHeaderButtonBodyProps): ReactNode {
       const result = await admin.branchDelete({ name })
       if (!result.ok) return result.error
       refresh()
+      announce('header.done.branchDelete', { name })
       return null
     })
   }
@@ -296,7 +376,9 @@ function GitHeaderButtonBody(props: GitHeaderButtonBodyProps): ReactNode {
         setUpstream: branch?.upstream === null,
         remote: remotes.value.remotes[0]?.name ?? null,
       })
-      return result.ok ? null : result.error
+      if (!result.ok) return result.error
+      announce('push.done') // 直推成功（多远端走对话框——成功态在对话框内播报）
+      return null
     })
   }
 
@@ -315,18 +397,22 @@ function GitHeaderButtonBody(props: GitHeaderButtonBodyProps): ReactNode {
         const result = await ops.initRepository()
         if (!result.ok) return result.error
         refresh()
+        announce('header.done.initRepo')
         return null
       })
     } else if (id === 'pull') {
       void runAdmin(async () => {
         const result = await admin.pull()
-        return result.ok ? null : result.error
+        if (!result.ok) return result.error
+        announce('header.done.pull')
+        return null
       })
     } else if (id === 'fetch') {
       void runAdmin(async () => {
         const result = await admin.fetch({ remote: null })
         if (!result.ok) return result.error
         refresh() // fetch 成功 → R5 manual 刷 ahead/behind（plan §3.6）
+        announce('header.done.fetch')
         return null
       })
     } else if (id === 'branch-create') setBranchCreateIntent(true)
@@ -433,34 +519,36 @@ function GitHeaderButtonBody(props: GitHeaderButtonBodyProps): ReactNode {
         }]
       : []),
     ...menu.map((item) => {
+      // UI 批次 C5：直跑动作在途（adminBusy）时全部菜单动作行禁用——防止在途期间
+      // 再发第二个仓库动作（同步闸只挡同一 run 的二次触发）。
       const base = {
         id: item.id,
         label: t(item.labelKey),
-        disabled: !item.enabled,
+        disabled: !item.enabled || adminBusy,
       }
       if (item.id === 'branches' && switchEntries.length > 0) {
-        return { ...base, submenu: switchEntries.map((entry) => toSubmenuItem(entry, t)) }
+        return { ...base, submenu: switchEntries.map((entry) => toSubmenuItem(entry, t, adminBusy)) }
       }
       // V2 批次四（[46]）：创建 PR 行——分支不可用（detached/unborn/快照未就绪）禁用。
       if (item.id === 'pr-create') {
-        return { ...base, disabled: !item.enabled || headName === null }
+        return { ...base, disabled: !item.enabled || headName === null || adminBusy }
       }
       if (item.id === 'branch-compare') {
-        return { ...base, disabled: !item.enabled || compareEntries.length === 0, ...(compareEntries.length > 0 ? { submenu: compareEntries.map((entry) => toSubmenuItem(entry, t)) } : {}) }
+        return { ...base, disabled: !item.enabled || compareEntries.length === 0 || adminBusy, ...(compareEntries.length > 0 ? { submenu: compareEntries.map((entry) => toSubmenuItem(entry, t, adminBusy)) } : {}) }
       }
       if (item.id === 'branch-reset') {
-        return { ...base, disabled: !item.enabled || resetEntries.length === 0, ...(resetEntries.length > 0 ? { submenu: resetEntries.map((entry) => toSubmenuItem(entry, t)) } : {}) }
+        return { ...base, disabled: !item.enabled || resetEntries.length === 0 || adminBusy, ...(resetEntries.length > 0 ? { submenu: resetEntries.map((entry) => toSubmenuItem(entry, t, adminBusy)) } : {}) }
       }
       // V3 批次二（[28]/[29]）：merge/rebase 直拉行——无可选分支（无当前分支或只有
       // 当前分支）整行禁用（branch-compare/reset 的「空清单禁用」同口径）。
       if (item.id === 'branch-merge') {
-        return { ...base, disabled: !item.enabled || pickerEntries.length === 0 }
+        return { ...base, disabled: !item.enabled || pickerEntries.length === 0 || adminBusy }
       }
       if (item.id === 'branch-rebase') {
-        return { ...base, disabled: !item.enabled || pickerEntries.length === 0 }
+        return { ...base, disabled: !item.enabled || pickerEntries.length === 0 || adminBusy }
       }
       if (item.id === 'branch-delete') {
-        return { ...base, disabled: !item.enabled || deleteEntries.length === 0, ...(deleteEntries.length > 0 ? { submenu: deleteEntries.map((entry) => toSubmenuItem(entry, t)) } : {}) }
+        return { ...base, disabled: !item.enabled || deleteEntries.length === 0 || adminBusy, ...(deleteEntries.length > 0 ? { submenu: deleteEntries.map((entry) => toSubmenuItem(entry, t, adminBusy)) } : {}) }
       }
       return base
     }),
@@ -478,6 +566,9 @@ function GitHeaderButtonBody(props: GitHeaderButtonBodyProps): ReactNode {
             className='dsh-git-header-button__toggle'
             aria-haspopup='menu'
             aria-expanded={open}
+            // UI 批次 C5：直跑动作在途态落在按钮上（菜单已收起，无处可挂）。
+            aria-busy={adminBusy}
+            data-git-header-busy={adminBusy ? '' : undefined}
             aria-label={t('header.title')}
             title={headerTitle}
             data-git-header-state={view.kind}
@@ -510,6 +601,10 @@ function GitHeaderButtonBody(props: GitHeaderButtonBodyProps): ReactNode {
           </button>
         </div>
       )}
+      {/* UI 批次 C6：直跑动作成功的 polite 播报区（视觉隐藏；keyed 子节点 = 同文案可重播）。 */}
+      <p className='dsh-git-visually-hidden' role='status' aria-live='polite' data-git-header-announce=''>
+        {announcement !== null && <span key={announcement.seq}>{t(announcement.key, announcement.params)}</span>}
+      </p>
       <GitCommitDialog
         open={commitIntent !== null}
         defaultAction={commitIntent ?? 'commit'}

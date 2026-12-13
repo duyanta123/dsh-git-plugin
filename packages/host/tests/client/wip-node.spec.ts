@@ -183,4 +183,34 @@ describe('0.5.0 — WIP 跳转会话版（openChanges 由 session-faces 按图 t
     expect(b.source.store.getSnapshot().status?.repoRoot).toBe('D:/repo-B')
     pool.disposeAll()
   })
+
+  it('UI 批次 C1：图 tab 的 no-session 帧与 disposed 错误帧（pending 帧锚点不变）', async () => {
+    const { pool, graphIntent, deps } = setup()
+    pool.acquire('sess-A')
+    await settle()
+    const renderTab = (sessionId: string): string => {
+      const tabState = { selectedOid: null as string | null, detailPath: null as string | null }
+      const face = graphFace(deps, sessionId)
+      const props = {
+        t,
+        sessionId,
+        pool,
+        graphIntent,
+        openChanges: face.openChanges,
+        useStore: <S,>(selector: (state: typeof tabState) => S): S => selector(tabState),
+        actions: { select: () => {}, openDetailPath: () => {} },
+      } as unknown as GitGraphTabProps
+      return renderToStaticMarkup(createElement(GitGraphTab, props))
+    }
+    // 无会话坐标（'' 是运行期唯一形态；null 与 '' 同口径）。
+    expect(renderTab('')).toContain('data-git-graph-status="no-session"')
+    // pending 帧与锚点完全不变（池中无该会话条目）。
+    expect(renderTab('sess-C')).toContain('data-git-graph-status="checking"')
+    // disposeAll 之后：落错误帧（role=alert），不再渲染已 dispose 的死条目。
+    pool.disposeAll()
+    const disposed = renderTab('sess-A')
+    expect(disposed).toContain('data-git-graph-status="disposed"')
+    expect(disposed).toContain('role="alert"')
+    expect(disposed).not.toContain('data-git-graph-tab')
+  })
 })

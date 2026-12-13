@@ -40,7 +40,7 @@ import type { InitResult } from 'dsh-gitkit/types'
 import type { GitErrorLike, RemoteResult } from '../remote/mount.js'
 import type { GraphInjected } from '../session-faces.js'
 import type { SessionStores } from '../session-pool.js'
-import { useSessionState, useSessionStores } from '../session-pool.js'
+import { useSessionState, useSessionStoresState } from '../session-pool.js'
 import { GRAPH_LOAD_MORE_TAIL } from '../store/git-graph-store.js'
 import { intentForSession } from '../store/graph-intent-store.js'
 import type { GraphTabStoreHandle } from '../store/graph-tab-store.js'
@@ -68,16 +68,32 @@ type GraphTask = () => GraphTaskResult
 /**
  * 提交图 tab body（注册 key = 'dsh-plugin.git.graph'）：向会话池取用本会话数据面
  * （useEffect 内 acquire/release，依赖 inject 首参的 sessionId），条目就绪后由
- * {@link GitGraphTabBody} 承载业务面。
+ * {@link GitGraphTabBody} 承载业务面；no-session / pending / disposed 三态各落自己的帧
+ * （UI 批次 C1）。
  * @param props - 框架组合 props。
  */
 export function GitGraphTab(props: GitGraphTabProps): ReactNode {
-  const stores = useSessionStores(props.sessionId, props.pool)
-  if (stores === null) {
+  const state = useSessionStoresState(props.sessionId, props.pool)
+  if (state.kind === 'no-session') {
+    // 无会话坐标（null / '' 同口径）：没有会话可取用数据面。
+    return <p className='dsh-git-graph__status' data-git-graph-status='no-session'>{props.t('graph.noSession')}</p>
+  }
+  if (state.kind === 'disposed') {
+    // 池终结（disposeAll）：条目已 dispose——落错误帧，不渲染死条目（错误条不走
+    // GitErrorNotice：其码域是 host/gateway 过线码，池终结不是过线错误）。
+    return (
+      <div className='dsh-git-graph__status' data-git-graph-status='disposed'>
+        <div className='dsh-git-error-notice' data-git-error-notice='' role='alert'>
+          <p className='dsh-git-error-notice__message'>{props.t('graph.disposed')}</p>
+        </div>
+      </div>
+    )
+  }
+  if (state.kind === 'pending') {
     // 条目落地前的检查态空帧（首帧 effect 前、且池中无同会话条目）。
     return <p className='dsh-git-graph__status' data-git-graph-status='checking'>{props.t('graph.loading')}</p>
   }
-  return <GitGraphTabBody {...props} stores={stores} />
+  return <GitGraphTabBody {...props} stores={state.stores} />
 }
 
 /** 业务体 props（会话条目已就绪——图缓存/状态源/对比缓存/管理面取自 stores）。 */

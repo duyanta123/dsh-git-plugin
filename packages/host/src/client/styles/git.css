@@ -939,8 +939,10 @@
   color: var(--dsw-alias-label-dimmed);
 }
 
+/* 宿主焦点环形态（ui-theme focus.css）：文本框是 :read-write，指针模态下宿主不抹环 ⇒ 此处不得 outline: none。 */
 .dsh-git-commit-dialog__editor:focus-visible {
-  outline: none;
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
   border-color: var(--dsw-alias-brand-primary);
 }
 
@@ -1314,7 +1316,7 @@
   padding: 3px 10px;
 }
 
-.dsh-git-worktree-dialog__mode[aria-pressed='true'] {
+.dsh-git-worktree-dialog__mode[aria-checked='true'] {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
@@ -1404,8 +1406,10 @@
   color: var(--dsw-alias-label-dimmed);
 }
 
+/* 宿主焦点环形态（ui-theme focus.css）：文本框是 :read-write，指针模态下宿主不抹环 ⇒ 此处不得 outline: none。 */
 .dsh-git-graph__search:focus-visible {
-  outline: none;
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
   border-color: var(--dsw-alias-brand-primary);
 }
 
@@ -3136,4 +3140,25 @@
 .dsh-git-change-card__attribution[data-git-change-attribution='unknown'] {
   color: var(--dsw-alias-label-secondary);
   opacity: 0.7;
+}
+
+/* ── UI 批次 C6：成功播报区视觉隐藏（仅 clip / position，不涉颜色；读屏仍可达）── */
+.dsh-git-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+}
+
+/* ── UI 批次 C6：提交对话框「已提交」终态的成功行（与推送/PR 成功行同形态）── */
+.dsh-git-commit-dialog__done {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-s-14-font-size);
 }
