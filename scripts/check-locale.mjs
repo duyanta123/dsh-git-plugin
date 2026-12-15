@@ -16,6 +16,9 @@
  *      （className、data-前缀、aria-枚举属性（haspopup 等）是结构锚不是用户文案；
  *      纯符号与空串豁免）。豁免口径：
  *      `data-*` 是测试锚不是用户文案；`aria-haspopup` 等枚举属性不在扫描清单里。
+ *   4. **包资产镜像**：packages/host/locale/{zh,en}.json 与 locales.ts 双向键集 +
+ *      逐键值相等（资产由 `pnpm run sync:locale` 重生成）——资产缺键/值漂移/死键
+ *      分别报 `[资产缺键]` / `[资产值漂移]` / `[资产死键]`。执行顺序：1+2 → 4 → 3。
  *
  * 词典求值：locales.ts 保持零 import（文件头契约），本脚本以仓库 devDependency 的
  * typescript.transpileModule 平移成 CJS 后在受控沙箱里求值取 `gitZh`/`gitEn`——
@@ -80,6 +83,44 @@ for (const key of zhKeys) {
 }
 console.log(`check-locale: dictionaries ${zhKeys.length} keys (zh authority), en aligned: ${
   problems.length === 0 ? 'yes' : 'NO'}`)
+
+// ── 4. 包资产镜像（packages/host/locale/{zh,en}.json） ──────────────────────
+// 资产是 locales.ts 的只读镜像（键排序、2 空格缩进、结尾换行，由 `pnpm run
+// sync:locale` 重生成）：双向键集 + 逐键值相等——只改 locales.ts 不重生成即红。
+const LOCALE_ASSETS = [
+  { file: join(repo, 'packages', 'host', 'locale', 'zh.json'), dict: gitZh },
+  { file: join(repo, 'packages', 'host', 'locale', 'en.json'), dict: gitEn },
+]
+const assetProblemsBefore = problems.length
+for (const { file, dict } of LOCALE_ASSETS) {
+  const rel = relative(repo, file).split(sep).join('/')
+  let asset
+  try {
+    asset = JSON.parse(readFileSync(file, 'utf8'))
+  } catch (error) {
+    problems.push(`[资产不可读] ${rel}: ${error instanceof Error ? error.message : String(error)}`)
+    continue
+  }
+  if (typeof asset !== 'object' || asset === null || Array.isArray(asset)) {
+    problems.push(`[资产不可读] ${rel}: 顶层必须是 JSON 对象`)
+    continue
+  }
+  for (const key of Object.keys(dict)) {
+    if (!(key in asset)) {
+      problems.push(`[资产缺键] ${rel} 缺少键 "${key}"`)
+    } else if (asset[key] !== dict[key]) {
+      problems.push(`[资产值漂移] ${rel} 键 "${key}" 值与 locales.ts 不一致`)
+    }
+  }
+  for (const key of Object.keys(asset)) {
+    if (!(key in dict)) problems.push(`[资产死键] ${rel} 多出 locales.ts 已不存在的键 "${key}"`)
+  }
+}
+if (problems.length > assetProblemsBefore) {
+  console.error('check-locale: locale 包资产与 locales.ts 漂移——请跑 `pnpm run sync:locale` 重生成 packages/host/locale/{zh,en}.json')
+} else {
+  console.log(`check-locale: package locale assets mirrored (${zhKeys.length} keys × zh/en)`)
+}
 
 // ── 3. JSX 无裸字符串（规则化 grep） ────────────────────────────────────────
 const tsxFiles = listFiles(TSX_ROOT).filter((file) => file.endsWith('.tsx'))
