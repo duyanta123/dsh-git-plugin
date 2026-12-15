@@ -82,6 +82,13 @@ export const gitZh = {
   // V2 批次四扩行（plan §6.6）：无仓库空态的初始化行（[8]）+ 创建 PR 入口（[46]）。
   'menu.initRepo': '初始化 Git 仓库…',
   'menu.prCreate': '创建 PR…',
+  // UI 批次 D · WS-D：header 菜单六组组标题（一条分隔线 + 组标题；组间只靠标题）。
+  'menu.group.views': '视图',
+  'menu.group.commit': '提交',
+  'menu.group.sync': '同步',
+  'menu.group.branches': '分支',
+  'menu.group.tags': '标签与工作树',
+  'menu.group.pr': 'Pull Request',
   // ── problems：菜单头部的仓库摘要行（冲突计数 / 干净态） ──
   'problems.conflicted': '{count} 个冲突文件',
   'problems.clean': '工作区干净',
@@ -607,6 +614,14 @@ export const gitEn = {
   // and the create-PR entry ([46]).
   'menu.initRepo': 'Initialize Git repository…',
   'menu.prCreate': 'Create PR…',
+  // UI batch D · WS-D: six header-menu group headings (one separator + group labels;
+  // groups separated by headings only).
+  'menu.group.views': 'Views',
+  'menu.group.commit': 'Commit',
+  'menu.group.sync': 'Sync',
+  'menu.group.branches': 'Branches',
+  'menu.group.tags': 'Tags & worktrees',
+  'menu.group.pr': 'Pull request',
   // ── problems ──
   'problems.conflicted': '{count} conflicted file(s)',
   'problems.clean': 'Working tree clean',

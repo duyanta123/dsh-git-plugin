@@ -71,12 +71,17 @@
  * **UI 批次 C5/C6**：直跑动作的在途态消费 adminAction.busy——菜单动作行（含子菜单行）
  * 禁用 + header 按钮 aria-busy / data-git-header-busy（菜单点击即收起，在途指示只能落在
  * 按钮上）；直跑动作成功进视觉隐藏的 polite 播报区（此前成功完全静默）。
+ *
+ * **UI 批次 D3/D4**：菜单装配（六组分组 / 唯一分隔线 / adminBusy 判据 / 子菜单映射）
+ * 收敛到 `header-menu.ts` 纯函数缝——本组件保留全部 state/hook/对话框，只调用它。
+ * adminBusy 只禁直跑仓库动作行（及 branch-switch:* / branch-delete:* 子行）；对话框行
+ * 在 adminBusy 下放开（各对话框自有 useDialogAction 闸，不读 adminBusy——口径注释见
+ * header-menu.ts）。
  */
 
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { MenuEntry, MenuItem } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AgentToolsStatusResult, AutomationStatusResult, RefInfo } from 'dsh-gitkit/types'
 import { pushRoute } from '../admin-face.js'
@@ -86,11 +91,12 @@ import type { GitHeaderInjected } from '../session-faces.js'
 import type { SessionStores } from '../session-pool.js'
 import { useSessionState, useSessionStoresState } from '../session-pool.js'
 import { repoBindingView } from '../ui-model.js'
-import type { HeaderMenuId, HeaderSubmenuEntry } from '../ui-model.js'
+import type { HeaderMenuId } from '../ui-model.js'
 import {
   branchCompareEntries, branchDeleteEntries, branchPickerEntries, branchResetEntries,
   branchSubmenuEntries, headerMenuItems, headerViewModel,
 } from '../ui-model.js'
+import { headerMenuEntries, headerMenuFooter } from '../header-menu.js'
 import type { GitErrorLike } from '../remote/mount.js'
 import type { GitLocaleKey } from '../locales.js'
 import { useAsyncAction } from '../hooks/useAsyncAction.js'
@@ -192,22 +198,6 @@ export function GitHeaderButton(props: GitHeaderButtonProps): ReactNode {
   if (state.kind === 'disposed') return <GitHeaderButtonDisposed t={props.t} />
   if (state.kind === 'pending') return <GitHeaderButtonShell t={props.t} />
   return <GitHeaderButtonBody {...props} stores={state.stores} />
-}
-
-/** HeaderSubmenuEntry → 原语 MenuItem（'✓ ' 前缀 = 当前分支行——子菜单无 selected 面；
- *  [69] prNumber 在场时行尾追加 PR 关联徽标词条——无关联分支不带后缀，不占位）。
- *  adminBusy（UI 批次 C5）：直跑动作在途时子菜单动作行一并禁用（与顶层行同闸）。 */
-function toSubmenuItem(entry: HeaderSubmenuEntry, t: GitHeaderButtonProps['t'], adminBusy: boolean): MenuItem {
-  const base = entry.labelKey !== undefined
-    ? t(entry.labelKey, entry.params)
-    : entry.current ? `✓ ${entry.label}` : entry.label
-  return {
-    id: entry.id,
-    label: entry.prNumber !== undefined && entry.prNumber !== null
-      ? `${base} ${t('pr.link.badge', { number: entry.prNumber })}`
-      : base,
-    disabled: entry.disabled || adminBusy,
-  }
 }
 
 /** 菜单直跑动作的任务形态（runAdmin 的入参；拆别名避免泛型签名触发 check-locale
@@ -471,91 +461,25 @@ function GitHeaderButtonBody(props: GitHeaderButtonBodyProps): ReactNode {
   const resetEntries = branchResetEntries({ branches: branchList, headName })
   // V3 批次二：merge/rebase 两行的候选清单（对话框内 picker 的同源数据；无候选整行禁用）。
   const pickerEntries = branchPickerEntries({ branches: branchList, headName })
-  const menuEntries: MenuEntry[] = [
-    {
-      type: 'label' as const,
-      id: 'dsh-git-menu-summary',
-      text: view.badge === 0 && view.clean
-        ? t('problems.clean')
-        : t('header.badge', { count: view.badge }),
+  // UI 批次 D3/D4：装配（状态块 + 唯一分隔线 + 六组标题 + adminBusy 判据 + 子菜单映射）
+  // 全部收敛到 header-menu.ts 纯函数缝——本组件不再手拼 MenuEntry。
+  const menuEntries = headerMenuEntries({
+    view,
+    items: menu,
+    t,
+    adminBusy,
+    agentToolsLine,
+    automationLines,
+    submenus: {
+      branches: switchEntries,
+      branchCompare: compareEntries,
+      branchReset: resetEntries,
+      branchDelete: deleteEntries,
     },
-    ...(view.conflicted > 0
-      ? [{
-          type: 'label' as const,
-          id: 'dsh-git-menu-conflicts',
-          text: t('problems.conflicted', { count: view.conflicted }),
-        }]
-      : []),
-    // V3 批次三（[45]；plan §5.7）：「Agent 工具」状态行——只读展示，无操作面
-    // （工具启停在 profile 配置层）。原语 Menu label 行 = role=presentation 非交互
-    // 行（P3-9 锚标准：不入 menuitem 键盘走查；稳定 id 供组合断言）。
-    ...(agentToolsLine !== null
-      ? [{
-          type: 'label' as const,
-          id: 'dsh-git-menu-agent-tools',
-          text: t(agentToolsLine.labelKey, agentToolsLine.params),
-        }]
-      : []),
-    // V3 批次五（[42][43]；plan §7.5）：「自动化」状态行组——开关态行 + 最近动作
-    // 摘要行（lastActions 首条）。只读观测无操作面（启停在 profile 配置层）；原语
-    // MenuEntry 无 tooltip 通道，摘要以相邻 label 行落地（同 P3-9 非交互行，不入
-    // 键盘走查；稳定 id 供组合断言）。
-    ...(automationLines !== null
-      ? [{
-          type: 'label' as const,
-          id: 'dsh-git-menu-automation',
-          text: t(automationLines.status.labelKey, automationLines.status.params),
-        }]
-      : []),
-    ...(automationLines !== null && automationLines.latest !== null
-      ? [{
-          type: 'label' as const,
-          id: 'dsh-git-menu-automation-latest',
-          text: t('automation.status.latest', {
-            kind: t(automationLines.latest.kindKey),
-            outcome: t(automationLines.latest.ok ? 'automation.action.ok' : 'automation.action.fail'),
-            detail: automationLines.latest.detail,
-          }),
-        }]
-      : []),
-    ...menu.map((item) => {
-      // UI 批次 C5：直跑动作在途（adminBusy）时全部菜单动作行禁用——防止在途期间
-      // 再发第二个仓库动作（同步闸只挡同一 run 的二次触发）。
-      const base = {
-        id: item.id,
-        label: t(item.labelKey),
-        disabled: !item.enabled || adminBusy,
-      }
-      if (item.id === 'branches' && switchEntries.length > 0) {
-        return { ...base, submenu: switchEntries.map((entry) => toSubmenuItem(entry, t, adminBusy)) }
-      }
-      // V2 批次四（[46]）：创建 PR 行——分支不可用（detached/unborn/快照未就绪）禁用。
-      if (item.id === 'pr-create') {
-        return { ...base, disabled: !item.enabled || headName === null || adminBusy }
-      }
-      if (item.id === 'branch-compare') {
-        return { ...base, disabled: !item.enabled || compareEntries.length === 0 || adminBusy, ...(compareEntries.length > 0 ? { submenu: compareEntries.map((entry) => toSubmenuItem(entry, t, adminBusy)) } : {}) }
-      }
-      if (item.id === 'branch-reset') {
-        return { ...base, disabled: !item.enabled || resetEntries.length === 0 || adminBusy, ...(resetEntries.length > 0 ? { submenu: resetEntries.map((entry) => toSubmenuItem(entry, t, adminBusy)) } : {}) }
-      }
-      // V3 批次二（[28]/[29]）：merge/rebase 直拉行——无可选分支（无当前分支或只有
-      // 当前分支）整行禁用（branch-compare/reset 的「空清单禁用」同口径）。
-      if (item.id === 'branch-merge') {
-        return { ...base, disabled: !item.enabled || pickerEntries.length === 0 || adminBusy }
-      }
-      if (item.id === 'branch-rebase') {
-        return { ...base, disabled: !item.enabled || pickerEntries.length === 0 || adminBusy }
-      }
-      if (item.id === 'branch-delete') {
-        return { ...base, disabled: !item.enabled || deleteEntries.length === 0 || adminBusy, ...(deleteEntries.length > 0 ? { submenu: deleteEntries.map((entry) => toSubmenuItem(entry, t, adminBusy)) } : {}) }
-      }
-      return base
-    }),
-  ]
-  const menuFooter = [
-    { type: 'label' as const, id: 'dsh-git-menu-shortcut', text: t('shortcut.hint') },
-  ]
+    pickerCount: pickerEntries.length,
+    headName,
+  })
+  const menuFooter = headerMenuFooter(t)
   return (
     <div className='dsh-git-header-button' data-git-header-button=''>
       <Menu
