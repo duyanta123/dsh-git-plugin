@@ -5,7 +5,8 @@
  * §3.4 的清单；④ 视图模型（params/details 脱敏/陌生码回落/gateway 条目）。
  *
  * **0.5.0 会话级改造**（提交序列 7；计划 v3 §3.7 错误映射行）：gateway 保留码表
- * 扩到七键（spec 三码 + lookup 面四码 → 统一 `refresh.hint` 无动作）；两个 scope
+ * 扩到七键（spec 三码 + lookup 面四码 → `refresh.hint` + reload；旧宿主由 RPC 层
+ * 归一化为 `client/host-outdated` → `refresh.hostOutdated` 无动作）；两个 scope
  * 域码的条目（scope-required 无动作 / scope-unavailable 带 retry——会话归档恢复后
  * 可重解析）；不可用类域码判据 `isUnavailableCode`（三码同列，状态源/header/变更
  * 面板共用的唯一权威）。
@@ -17,11 +18,12 @@ import { describe, expect, it } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { GitCode } from '../../src/client/error-map.ts'
 import {
-  ERROR_MAP, GATEWAY_MAP, REFRESH_HINT_CODES, UNAVAILABLE_CODES, errorMapEntry, errorNoticeView, isUnavailableCode,
+  CLIENT_MAP, ERROR_MAP, GATEWAY_MAP, REFRESH_HINT_CODES, UNAVAILABLE_CODES, errorMapEntry, errorNoticeView, isUnavailableCode,
 } from '../../src/client/error-map.ts'
 import { GitErrorNotice } from '../../src/client/components/GitErrorNotice.tsx'
 import { gitEn, gitZh } from '../../src/client/locales.ts'
 import { zhT } from './support.ts'
+import { GIT_PROTOCOL_VERSION, HOST_PROTOCOL_MISMATCH_CODE } from '../../src/types.ts'
 
 /** host 包声明过的域码全集（GitCode 类型面镜像；host 增删码时先编译错后改此表）。 */
 const ALL_GIT_CODES: readonly GitCode[] = [
@@ -157,7 +159,7 @@ describe('0.5.0 — scope 域码与 lookup 面四码的条目', () => {
     expect(gitEn['error.scope-unavailable.none']).not.toContain('{sessionId}')
   })
 
-  it('lookup 面四码（REFRESH_HINT_CODES）→ 统一 refresh.hint + reload 动作（装配错配重试修不好——硬刷新换新 bundle）', () => {
+  it('lookup 面四码（REFRESH_HINT_CODES）→ refresh.hint + reload 动作（先刷新，仍无效则重启 DSH）', () => {
     expect([...REFRESH_HINT_CODES]).toEqual([
       'gateway/arguments-invalid', 'gateway/lookup-unavailable', 'gateway/lookup-not-found', 'gateway/provider-mismatch',
     ])
@@ -169,13 +171,27 @@ describe('0.5.0 — scope 域码与 lookup 面四码的条目', () => {
       expect(view.fallbackText, code).toBeNull()
       expect(GATEWAY_MAP[code], code).toEqual({ key: 'refresh.hint', actions: ['reload'] })
     }
-    // 词条 zh/en 在场且语义是「刷新页面」（旧浏览器缓存的 client 半对新 host）。
+    // 词条 zh/en 在场且覆盖「先刷新、仍无效则重启」两个方向。
     expect(gitZh['refresh.hint']).toContain('刷新')
+    expect(gitZh['refresh.hint']).toContain('重启')
     expect(gitEn['refresh.hint']).toContain('Refresh')
+    expect(gitEn['refresh.hint']).toContain('restart')
     // 既有三码的条目不被四码扩表波及。
     expect(errorMapEntry('gateway/service-unavailable')).toEqual({ key: 'error.gateway-service-unavailable', actions: ['retry'] })
     expect(errorMapEntry('gateway/cancelled')?.key).toBe('error.gateway')
     expect(errorMapEntry('gateway/input-invalid')?.key).toBe('error.gateway')
+  })
+
+  it('client/host-outdated → refresh.hostOutdated（无动作；协议握手确认宿主仍缓存旧描述符）', () => {
+    const view = errorNoticeView({ code: HOST_PROTOCOL_MISMATCH_CODE, message: 'args fields do not match' })
+    expect(view.key).toBe('refresh.hostOutdated')
+    expect(view.actions).toEqual([])
+    expect(view.fallbackText).toBeNull()
+    expect(errorMapEntry(HOST_PROTOCOL_MISMATCH_CODE)).toEqual({ key: 'refresh.hostOutdated' })
+    expect(CLIENT_MAP[HOST_PROTOCOL_MISMATCH_CODE]).toEqual({ key: 'refresh.hostOutdated' })
+    expect(gitZh['refresh.hostOutdated']).toContain('重新启动 DSH')
+    expect(gitEn['refresh.hostOutdated']).toContain('restart DSH')
+    expect(GIT_PROTOCOL_VERSION).toBeGreaterThan(0)
   })
 
   it('git/session-workspace-unresolved 在 0.5.0 归入 override 失效提示（唯一来源 = 配置目录不可解析）', () => {

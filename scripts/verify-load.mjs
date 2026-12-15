@@ -17,7 +17,8 @@
  *      D. ping RPC 往返：POST /api/git/ping（API 操作员 cookie 经 /connect?token=
  *         换取 —— packages/client/connection/src/index.ts:160-166、browser-auth.ts:308-351；
  *         线格式照 packages/client/connection/src/client/rpc.ts:41-56）返回
- *         {ok:true, gitVersion:"git version …"}；
+ *         {ok:true, gitVersion:"git version …", protocolVersion:1}（协议版本供 client
+ *         判定宿主是否仍缓存旧 Typert 描述符）；
  *      E. identity RPC 往返（remote 地基模块）：profile 层 cordis.patch.yml 把
  *         `workspaceOverride` 钉到临时真仓库 → `git/identity` 返回该仓库本地
  *         user.name/email（world 重读比对）、workspace/workspaceSource 字段；
@@ -823,6 +824,8 @@ async function phasePing(ctx) {
     const gitVersion = pingResult.value?.gitVersion
     assert(typeof gitVersion === 'string' && /^git version \S+/.test(gitVersion),
       `git/ping returned unexpected value: ${JSON.stringify(pingResult)}`)
+    assert(pingResult.value?.protocolVersion === 1,
+      `git/ping missing current protocolVersion: ${JSON.stringify(pingResult)}`)
     const localGit = await run('git', ['--version'], { cwd: REPO, env: process.env, timeoutMs: 15_000 })
     step(`ping RPC round-trip OK: gitVersion=${JSON.stringify(gitVersion)} (local \`git --version\`: ${localGit.out.trim()})`)
 }

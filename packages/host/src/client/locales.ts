@@ -26,6 +26,8 @@ export const gitZh = {
   // ── header：C1 GitHeaderButton 状态面（spec §4 header 组 + 本模块禁用/检查态） ──
   'header.title': 'Git 仓库状态',
   'header.checking': 'Git…',
+  // 0.5.0 迭代：宿主协议版本与 client 不一致（通常为更新插件后未重启 DSH）。
+  'header.hostOutdated': '插件版本不匹配',
   'header.branch': '{name}',
   'header.detached': 'HEAD 分离于 {oid}',
   'header.unborn': '空仓库（尚无提交）',
@@ -143,6 +145,8 @@ export const gitZh = {
   'changes.untracked': '未跟踪',
   'changes.conflicted': '冲突',
   'changes.loading': '仓库状态加载中…',
+  // 0.5.0 迭代：错误态与加载态分离——有错误且无快照时不再显示「加载中」。
+  'changes.statusError': '仓库状态加载失败，请查看上方错误信息。',
   // UI 批次 C1：会话钩子三态（无会话坐标 / 池终结 disposeAll）。
   'changes.noSession': '当前没有会话，无法显示 Git 变更。',
   'changes.disposed': 'Git 数据面已停止，变更面板不可用。请刷新页面。',
@@ -478,9 +482,11 @@ export const gitZh = {
   // + 会话短码；{session} = sessionId 前 8 位）。
   'repo.bound': '绑定仓库：{repoRoot}（会话 {session}）',
   // 0.5.0 错误映射行：网关 lookup 面四码（arguments-invalid / lookup-unavailable /
-  // lookup-not-found / provider-mismatch）统一「刷新页面以加载新插件」——旧浏览器缓存的
-  // client 半对新 host（计划 §3.2/§3.9「旧浏览器缓存」行）。
-  'refresh.hint': '插件已更新，请刷新页面以加载新插件。',
+  // lookup-not-found / provider-mismatch）统一提示——先刷新页面；仍无效则重启 DSH
+  // （同时覆盖旧 client / 新 host 与 新 client / 宿主机仍缓存旧 Typert 描述符）。
+  'refresh.hint': '插件与当前 DSH 宿主版本不一致。请先刷新页面；如果仍然无效，请完全重启 DSH 后再打开本页。',
+  // 0.5.0 迭代：RPC 适配层经 ping 协议版本确认宿主仍是旧描述符——刷新页面必然无效。
+  'refresh.hostOutdated': 'DSH 宿主仍在运行旧版插件，仅刷新页面不会生效。请完全退出并重新启动 DSH，然后再打开本页。',
   'error.gateway-service-unavailable': 'git 服务尚未就绪，请重试。',
   'error.gateway': '请求失败（{code}）。',
   'error.action.setUpstream': '设置 upstream 并推送',
@@ -533,6 +539,8 @@ export const gitZh = {
   'common.retry': '重试',
   // UI 批次 B：lookup 面四码的「刷新页面」动作（GitErrorNotice 的 ACTION_KEYS：reload）。
   'common.reload': '刷新页面',
+  // 0.5.0 迭代：变更面板手动刷新入口（嵌套目录改动除轮询外的即时刷新手段）。
+  'common.refresh': '刷新',
   'common.details': '详情',
   'common.close': '关闭',
   // UI 批次 D · WS-B：密集行文字动作的 ⋯ 溢出菜单触发器可访问名。
@@ -559,6 +567,7 @@ export const gitEn = {
   // ── header ──
   'header.title': 'Git repository status',
   'header.checking': 'Git…',
+  'header.hostOutdated': 'Plugin version mismatch',
   'header.branch': '{name}',
   'header.detached': 'HEAD detached at {oid}',
   'header.unborn': 'Empty repository (no commits yet)',
@@ -678,6 +687,7 @@ export const gitEn = {
   'changes.untracked': 'Untracked',
   'changes.conflicted': 'Conflicts',
   'changes.loading': 'Loading repository status…',
+  'changes.statusError': 'Repository status failed to load. See the error above.',
   // UI batch C1: three-state session hook (no session coordinate / pool disposed).
   'changes.noSession': 'No session — Git changes are unavailable.',
   'changes.disposed': 'The Git data plane stopped; the changes panel is unavailable. Reload the page.',
@@ -1016,9 +1026,13 @@ export const gitEn = {
   // 0.5.0 (plan v3 §3.7 locale row): bound-repository copy for the header tooltip
   // ({session} = first 8 chars of the session id).
   'repo.bound': 'Bound repository: {repoRoot} (session {session})',
-  // 0.5.0 error-mapping row: the four gateway lookup codes share one "refresh to load the
-  // new plugin" hint (a stale browser cache against the new host — plan §3.2/§3.9).
-  'refresh.hint': 'The plugin was updated. Refresh the page to load the new version.',
+  // 0.5.0 error-mapping row: the four gateway lookup codes share one hint — refresh the
+  // page first, and fully restart DSH if it persists (covers both stale client and stale
+  // host Typert manifest caches).
+  'refresh.hint': 'The plugin and the running DSH host versions do not match. Refresh the page first; if the problem persists, fully restart DSH and reopen this page.',
+  // 0.5.0 iteration: the RPC layer confirmed through ping that the host still serves the
+  // old descriptor — refreshing the page can never fix that.
+  'refresh.hostOutdated': 'The DSH host is still running the previous plugin build. Refreshing the page cannot fix this. Fully restart DSH, then open this page again.',
   'error.gateway-service-unavailable': 'The git service is not ready yet. Retry.',
   'error.gateway': 'The request failed ({code}).',
   'error.action.setUpstream': 'Set upstream and push',
@@ -1072,6 +1086,8 @@ export const gitEn = {
   'common.retry': 'Retry',
   // UI batch B: the "reload page" action of the four lookup codes (ACTION_KEYS: reload).
   'common.reload': 'Reload page',
+  // 0.5.0 iteration: manual refresh entry in the changes panel.
+  'common.refresh': 'Refresh',
   'common.details': 'Details',
   'common.close': 'Close',
   // UI batch D · WS-B: accessible name of the dense-row `⋯` overflow trigger.

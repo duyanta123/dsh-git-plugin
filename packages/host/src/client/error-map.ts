@@ -12,8 +12,10 @@
  * fetch/pull；pull-diverged → 仅说明文案（重试必然重现）。UI 批次 B 扩动作（spec §3.4
  * 同步）：push-rejected → fetch/pull（先同步再推）；auth-failed / timeout / git-error
  * → retry（消费方重放失败步骤）。gateway 保留码单列（gateway/service-unavailable → retry；
- * 两个通用码 → 通用条目；**0.5.0 lookup 面四码 → 统一「刷新页面以加载新插件」
- * `refresh.hint` + reload 动作**——装配错配只有硬刷新能修，计划 v3 §3.7 错误映射行）；
+ * 两个通用码 → 通用条目；**0.5.0 lookup 面四码 → `refresh.hint` + reload 动作**
+ * （先刷新页面；仍无效则重启 DSH——装配错配的两种方向都覆盖，计划 v3 §3.7 错误映射行）；
+ * 其中「运行中的宿主仍缓存旧描述符」这一确定性情形由 RPC 适配层经 ping 协议版本判定，
+ * 映射为客户端码 `client/host-outdated` → `refresh.hostOutdated`（明确要求重启 DSH）；
  * 陌生 code 由 lookup 返回 null，GitErrorNotice 回落透传 `error.message`（client 容忍
  * 陌生码，map §2.4）。`git/session-workspace-unresolved` 在 0.5.0 只剩 override 失效
  * 一种来源（host scope.ts 规则 1 的 realpath 失败）——归入 override 失效提示（词典文案）。
@@ -21,6 +23,7 @@
 
 import type {} from 'dsh-gitkit/errors'
 import type { RemoteErrorCode } from '@deepseek-ai/dsh-typert-protocol'
+import { HOST_PROTOCOL_MISMATCH_CODE } from 'dsh-gitkit/types'
 import type { GitLocaleKey } from './locales.js'
 import { redact } from './redaction/redact.js'
 
@@ -60,9 +63,10 @@ export type GatewayCode =
   | 'gateway/arguments-invalid' | 'gateway/lookup-unavailable' | 'gateway/lookup-not-found' | 'gateway/provider-mismatch'
 
 /**
- * 0.5.0「刷新页面以加载新插件」统一提示的码域（计划 v3 §3.2/§3.7/§3.9：旧浏览器缓存
- * 的 client 半对新 host）。四个都是网关 lookup 面的**装配错配**——重试 RPC 修不好，
- * 只有硬刷新换上新 bundle / 对上 provider 才行：
+ * 0.5.0「刷新页面，仍无效则重启 DSH」统一提示的码域（计划 v3 §3.2/§3.7/§3.9：
+ * 装配错配的两个方向——旧浏览器缓存的 client 半对新 host，或新 client 对旧描述符宿主）。
+ * 四个都是网关 lookup 面的**装配错配**——重试 RPC 修不好；先硬刷新换新 bundle，
+ * 宿主仍缓存旧 Typert manifest（进程级缓存）时只能重启 DSH：
  *  - `gateway/arguments-invalid`：旧 bundle 的描述符缺 lookup 参数（`gitRepoScopeId`）；
  *  - `gateway/lookup-unavailable`：lookup provider 未注册；
  *  - `gateway/lookup-not-found`：provider 解析返回 undefined；
@@ -81,12 +85,21 @@ export const GATEWAY_MAP: Record<GatewayCode, ErrorMapEntry> = {
   'gateway/service-unavailable': { key: 'error.gateway-service-unavailable', actions: ['retry'] },
   'gateway/cancelled': { key: 'error.gateway', params: (details) => ({ code: codeOf(details) }) },
   'gateway/input-invalid': { key: 'error.gateway', params: (details) => ({ code: codeOf(details) }) },
-  // 0.5.0 lookup 面四码（REFRESH_HINT_CODES）——统一刷新提示 + reload 动作（重试 RPC 修不好
-  // 装配错配，只有硬刷新换上新 bundle / 对上 provider 才行；reload 自带执行面）。
+  // 0.5.0 lookup 面四码（REFRESH_HINT_CODES）——统一提示「先刷新页面，仍无效则重启 DSH」
+  // + reload 动作（重试 RPC 修不好装配错配；reload 自带执行面）。
   'gateway/arguments-invalid': { key: 'refresh.hint', actions: ['reload'] },
   'gateway/lookup-unavailable': { key: 'refresh.hint', actions: ['reload'] },
   'gateway/lookup-not-found': { key: 'refresh.hint', actions: ['reload'] },
   'gateway/provider-mismatch': { key: 'refresh.hint', actions: ['reload'] },
+}
+
+/**
+ * 客户端本地码（非 host 域码 / 非 gateway 保留码）：由 RPC 适配层在 `gateway/*` 失败后
+ * 经 ping 协议版本判定得出。宿主仍服务旧描述符时重试或刷新页面都不能修，文案直接要求
+ * 完全重启 DSH；不给 reload 动作，避免制造「点了还是坏」的循环。
+ */
+export const CLIENT_MAP: Record<string, ErrorMapEntry> = {
+  [HOST_PROTOCOL_MISMATCH_CODE]: { key: 'refresh.hostOutdated' },
 }
 
 /**
@@ -321,6 +334,9 @@ export const ERROR_MAP: Record<GitCode, ErrorMapEntry> = {
 export function errorMapEntry(code: string): ErrorMapEntry | null {
   if (code.startsWith('git/')) {
     return (ERROR_MAP as Record<string, ErrorMapEntry>)[code] ?? null
+  }
+  if (code.startsWith('client/')) {
+    return CLIENT_MAP[code] ?? null
   }
   return (GATEWAY_MAP as Record<string, ErrorMapEntry>)[code] ?? null
 }

@@ -376,7 +376,7 @@ node --import tsx/esm apps/cli/src/bin.ts --profile web --patch /abs/path/overla
 
 **坑（实测两次复现）**：入口模块旁**必须有 `package.json` 且 `"type":"module"`**，否则 node 22 报 `ERR_REQUIRE_CYCLE_MODULE`、宿主日志 `1 entry did not activate`。适合 host 快速改代码；client 端不适用（需构建 bundle）。
 
-**通道 C（client 端）——运行时动态装载**（代码核查；bundle 构建未实测）：宿主运行时扫描 `dsh.client` 包、增量服务浏览器 bundle，`internal/plugin` 事件驱动刷新（`packages\client\modules\src\index.ts:1-25,678-699,906`）——**重启入口或 patchReload 即生效，不需要重建 web 前端**。判据：页面源码含 `window.__DSH_BOOT__` 且 entries 里有我们的包名。施工第一步：照 ui-cordis 的 tsdown 配置建最小 client 包验证。
+**通道 C（client 端）——运行时动态装载**（代码核查；bundle 构建未实测）：宿主运行时扫描 `dsh.client` 包、增量服务浏览器 bundle，`internal/plugin` 事件驱动刷新（`packages\client\modules\src\index.ts:1-25,678-699,906`）——**完全重启 dsh 宿主入口即生效，不需要重建 web 前端**（2026-12-16 修正：当前 DSH 0.3.0 源码未检出 `patchReload`；Typert manifest 为进程级缓存，更新后仅刷新页面不够）。判据：页面源码含 `window.__DSH_BOOT__` 且 entries 里有我们的包名。施工第一步：照 ui-cordis 的 tsdown 配置建最小 client 包验证。
 
 ### 5.4 验证判据（每次改完跑，【宿主调试】§3.A/§5）
 

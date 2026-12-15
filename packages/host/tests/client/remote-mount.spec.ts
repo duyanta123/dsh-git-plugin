@@ -25,6 +25,7 @@ import {
   createGitRpcClient, mountGitRemote,
 } from '../../src/client/remote/mount.ts'
 import { createReadyGate } from '../../src/client/remote/ready-gate.ts'
+import { GIT_PROTOCOL_VERSION, HOST_PROTOCOL_MISMATCH_CODE } from '../../src/types.ts'
 
 interface MountRecorder {
   mounted: unknown[]
@@ -127,16 +128,22 @@ describe('createGitRpcClient — ready 门与错误折叠', () => {
     const recorder: MountRecorder = { mounted: [], calls: 0 }
     const fakeHandle = {
       async *[Symbol.asyncIterator](): AsyncIterator<GitStatusFrame> { /* 空流 */ },
-      send: () => {},
-      end: () => {},
-      dispose: () => {},
+      send: vi.fn(),
+      end: vi.fn(),
+      dispose: vi.fn(),
     }
     const followStatus = vi.fn((): unknown => fakeHandle)
     const git = { followStatus }
     const rpc = createGitRpcClient(fakeContext(recorder, git), ready)
     const signal = new AbortController().signal
     const handle = await rpc.followStatus('sess-9', signal)
-    expect(handle).toBe(fakeHandle)
+    expect(handle).not.toBe(fakeHandle) // 协议归一化包装层（send/end/dispose + 迭代转发）
+    handle.send({ type: 'refresh' })
+    handle.end()
+    handle.dispose()
+    expect(fakeHandle.send).toHaveBeenCalledWith({ type: 'refresh' })
+    expect(fakeHandle.end).toHaveBeenCalledTimes(1)
+    expect(fakeHandle.dispose).toHaveBeenCalledTimes(1)
     // 0.5.0：sessionId = lookup 首参（分片键），signal 原位——同实例抵达命名空间。
     expect(followStatus).toHaveBeenCalledTimes(1)
     expect(followStatus.mock.calls[0]).toEqual(['sess-9', signal])
@@ -158,6 +165,95 @@ describe('createGitRpcClient — ready 门与错误折叠', () => {
       expect(result.ok).toBe(false)
       if (!result.ok) expect(result.error.code).toBe(code)
     }
+  })
+
+  it('协议握手：旧宿主（ping 无 protocolVersion）的 arguments-invalid 归一化为 client/host-outdated', async () => {
+    const ready = Promise.resolve()
+    const recorder: MountRecorder = { mounted: [], calls: 0 }
+    const failure = {
+      ok: false as const,
+      error: {
+        code: 'gateway/arguments-invalid',
+        message: 'args fields do not match the descriptor: unexpected "gitRepoScopeId"',
+        details: { field: 'gitRepoScopeId' },
+      },
+    }
+    const ping = vi.fn(async () => ({
+      ok: true as const,
+      value: { ok: true as const, gitVersion: 'git version 2.55.0' },
+    }))
+    const stashList = vi.fn(async () => failure)
+    const rpc = createGitRpcClient(fakeContext(recorder, { ping, stashList }), ready)
+    const result = await rpc.stashList('sess-9')
+    expect(ping).toHaveBeenCalledTimes(1)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.error.code).toBe(HOST_PROTOCOL_MISMATCH_CODE)
+      expect(result.error.message).toContain('unexpected "gitRepoScopeId"')
+      expect(result.error.details).toEqual({ field: 'gitRepoScopeId' })
+    }
+  })
+
+  it('协议握手：当前协议宿主返回 arguments-invalid 时原样保留；其他错误码不触发 ping', async () => {
+    const ready = Promise.resolve()
+    const recorder: MountRecorder = { mounted: [], calls: 0 }
+    const argsError = {
+      ok: false as const,
+      error: { code: 'gateway/arguments-invalid', message: 'bad args' },
+    }
+    const ping = vi.fn(async () => ({
+      ok: true as const,
+      value: { ok: true as const, gitVersion: 'git version 2.55.0', protocolVersion: GIT_PROTOCOL_VERSION },
+    }))
+    const stashList = vi.fn(async () => argsError)
+    const rpc = createGitRpcClient(fakeContext(recorder, { ping, stashList }), ready)
+    const result = await rpc.stashList('sess-9')
+    expect(result).toEqual(argsError)
+    expect(ping).toHaveBeenCalledTimes(1)
+
+    const ping2 = vi.fn(async () => ({ ok: true as const, value: { ok: true as const, gitVersion: '' } }))
+    const statusFailure = { ok: false as const, error: { code: 'git/no-repository', message: 'not a repo' } }
+    const rpc2 = createGitRpcClient(fakeContext(recorder, {
+      ping: ping2,
+      status: vi.fn(async () => statusFailure),
+    }), ready)
+    const statusResult = await rpc2.status('sess-9')
+    expect(statusResult).toEqual(statusFailure)
+    expect(ping2).not.toHaveBeenCalled()
+  })
+
+  it('协议握手：旧宿主流迭代里的 arguments-invalid 同样归一化为 client/host-outdated', async () => {
+    const ready = Promise.resolve()
+    const recorder: MountRecorder = { mounted: [], calls: 0 }
+    const argsError = Object.assign(
+      new Error('args fields do not match the descriptor: unexpected "gitRepoScopeId"'),
+      { code: 'gateway/arguments-invalid' },
+    )
+    const failingHandle = {
+      async *[Symbol.asyncIterator](): AsyncIterator<GitStatusFrame> {
+        throw argsError
+      },
+      send: () => {},
+      end: () => {},
+      dispose: () => {},
+    }
+    const ping = vi.fn(async () => ({
+      ok: true as const,
+      value: { ok: true as const, gitVersion: 'git version 2.55.0' },
+    }))
+    const rpc = createGitRpcClient(fakeContext(recorder, {
+      ping,
+      followStatus: vi.fn(() => failingHandle),
+    }), ready)
+    const handle = await rpc.followStatus('sess-9')
+    const iterate = async (): Promise<void> => {
+      for await (const frame of handle) void frame
+    }
+    await expect(iterate()).rejects.toMatchObject({
+      code: HOST_PROTOCOL_MISMATCH_CODE,
+      message: 'args fields do not match the descriptor: unexpected "gitRepoScopeId"',
+    })
+    expect(ping).toHaveBeenCalledTimes(1)
   })
 
   // ── 评审修复：ready 门可重铸（取门函数形态）──────────────────────────────────────

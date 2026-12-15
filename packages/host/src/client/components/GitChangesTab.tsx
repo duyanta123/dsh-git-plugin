@@ -359,6 +359,8 @@ function GitChangesTabBody(props: GitChangesTabBodyProps): ReactNode {
   const [timelineOpen, setTimelineOpen] = useState(false)
   const [attributionFilter, setAttributionFilter] = useState<AttributionFilter>('all')
   const view = useMemo(() => changesViewModel(statusState), [statusState])
+  /** 写入口只在有状态快照时可用（错误且无快照 ⇒ 禁用提交/stash/冲突动作）。 */
+  const interactive = view.available && view.hasSnapshot
   // [40] 归因映射（徽标查询 + 筛选数据源）与按归因过滤后的列表视图（'all' 原样返回
   // 同引用；组/行过滤后空组裁撤——selection/rowByPath 仍吃全量 view）。
   const attributionByPath = useMemo(
@@ -606,7 +608,7 @@ function GitChangesTabBody(props: GitChangesTabBodyProps): ReactNode {
           operation 徽标 → 展开冲突面板（plan §3.7「常驻入口」）。条/摘要半自包含在
           GitConflictBar，面板开合相位留在主干（三处错误条「解决冲突…」入口）。 */}
       <GitConflictBar
-        available={view.available}
+        available={interactive}
         conflictedCount={conflictedCount}
         open={conflictOpen}
         onOpenChange={setConflictOpen}
@@ -654,13 +656,13 @@ function GitChangesTabBody(props: GitChangesTabBodyProps): ReactNode {
       )}
       {/* CRLF 提示条（[56]）：autocrlf 生效值 + mixedEolFiles 摘要；可折叠，不阻断。
           数据拉取与折叠/关闭相位自包含在 GitCrlfBar。 */}
-      <GitCrlfBar available={view.available} ops={changesOps} t={t} />
+      <GitCrlfBar available={interactive} ops={changesOps} t={t} />
       {/* stash 计数 chip（[14]）→ 面板：列表 / 应用=pop / 删除=drop danger 闸 +
           「Stash 全部变更」（includeUntracked 缺省勾选 + untracked 计数提示，D4=B）。
           相位机/三动作闸/drop 确认框自包含在 GitStashPanel（组件半——本环境不可
           驱动，changes-ops-face.spec 文件头同证登记）。 */}
       <GitStashPanel
-        available={view.available}
+        available={interactive}
         clean={view.clean}
         status={statusState.status}
         ops={changesOps}
@@ -671,7 +673,7 @@ function GitChangesTabBody(props: GitChangesTabBodyProps): ReactNode {
       {/* V3 批次四（[39][41]）会话改动时间线折叠区：打开才拉 checkpointList（不做
           常驻轮询——store 半 HostReadStore 范式）；内含归因筛选行（[40]——作用对象
           是下方文件卡片列表）。仓库不可用时不渲染（无会话事件面可言）。 */}
-      {view.available && (
+      {interactive && (
         <GitCheckpointTimeline
           open={timelineOpen}
           state={checkpointState}
@@ -694,12 +696,16 @@ function GitChangesTabBody(props: GitChangesTabBodyProps): ReactNode {
           // （图 tab 同款 JSX 收口）。
           <GitInitCard initView={initView} initError={initError} initRunning={initRunning} runInit={runInit} t={t} />
         ) : (
-          <p className='dsh-git-changes__empty' data-git-changes-empty='no-repo'>{t('error.no-repository')}</p>
+          <p className='dsh-git-changes__empty' data-git-changes-empty='unavailable'>{t('changes.statusError')}</p>
         )
       ) : view.groups.length === 0 ? (
-        <p className='dsh-git-changes__empty' data-git-changes-empty={view.checking ? 'checking' : 'clean'}>
-          {view.checking ? t('changes.loading') : t('changes.empty')}
-        </p>
+        view.checking ? (
+          <p className='dsh-git-changes__empty' data-git-changes-empty='checking'>{t('changes.loading')}</p>
+        ) : view.hasSnapshot ? (
+          <p className='dsh-git-changes__empty' data-git-changes-empty='clean'>{t('changes.empty')}</p>
+        ) : (
+          <p className='dsh-git-changes__empty' data-git-changes-empty='error'>{t('changes.statusError')}</p>
+        )
       ) : filteredView.groups.length === 0 ? (
         // [40] 归因筛选启用且无一命中（筛选控件在时间线折叠区——复位即可全量回来）。
         <p className='dsh-git-changes__empty' data-git-changes-empty='filtered'>{t('checkpoint.filter.empty')}</p>
@@ -717,9 +723,17 @@ function GitChangesTabBody(props: GitChangesTabBodyProps): ReactNode {
       <footer className='dsh-git-changes__footer' data-git-changes-footer=''>
         <button
           type='button'
+          className='dsh-git-changes__refresh'
+          data-git-changes-refresh=''
+          onClick={() => { refresh() }}
+        >
+          {t('common.refresh')}
+        </button>
+        <button
+          type='button'
           className='dsh-git-changes__commit'
           data-git-changes-commit=''
-          disabled={!view.available}
+          disabled={!view.hasSnapshot}
           onClick={() => { setCommitIntent('commit') }}
         >
           {t('menu.commit')}

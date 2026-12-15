@@ -31,23 +31,32 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck
 
+      - name: Check locale（zh/en key+placeholder parity + no bare JSX strings）
+        run: pnpm run check:locale
+
       - name: Test（真实临时 git 仓库集成测试）
         run: pnpm run test
 
       - name: Build（host typert 产物 + client bundle + 单包发布面一致性）
         run: pnpm run build
 
-      # P3 门禁矩阵：npm 列——对已发布 dsh 形态做安装冒烟。0.5.0 起 engines.dsh 下限
-      # 抬到 >=0.2.3-alpha.2 ⇒ 钉 `@deepseek-ai/dsh@0.2.3-alpha.2`（已发布，npm view
-      # 2026-12-10 复核；下限之上的严格门）。低于声明下限的 DSH_SPEC 由脚本记
-      # SKIPPED-ENGINES-FLOOR 并 exit 0（不安装不启动、永不记 pass），故钉旧版本会让
-      # 本步静默跳过——必须钉下限版本。不设 DSH_VERIFY_ALLOW_SKIP ⇒ npm 形态安装
-      # 失败 exit 2 按步失败处理。
+      # P3 门禁矩阵：npm 列——对已发布 dsh 形态做安装冒烟。两行：声明下限
+      # `@deepseek-ai/dsh@0.2.3-alpha.2`（floor 编译面）与当前开发/运行线
+      # `@deepseek-ai/dsh@0.3.0-rc.2`（2026-12-16 起实际运行版本；新增 peer 0.3 线）。
+      # 低于声明下限的 DSH_SPEC 由脚本记 SKIPPED-ENGINES-FLOOR 并 exit 0（不安装
+      # 不启动、永不记 pass），故钉旧版本会让本步静默跳过——必须钉下限版本。
+      # 不设 DSH_VERIFY_ALLOW_SKIP ⇒ npm 形态安装失败 exit 2 按步失败处理。
       # 显式决策（报告 §2.6③ 与 CI 交互复核）：CI 设 DSH_VERIFY_INSTALL_SKIP_CLONE=1
       # 跳过干净 clone 相——clone 相会对本工作区再 clone + pnpm install --frozen-lockfile
       # + pnpm run build，CI 时长近乎翻倍；干净 clone 相保持本地发布门禁定位。
-      - name: Verify install matrix（npm 列）
+      - name: Verify install matrix（npm 列 · 0.2.3-alpha.2）
         run: node scripts/verify-install.mjs
         env:
           DSH_SPEC: '@deepseek-ai/dsh@0.2.3-alpha.2'
+          DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
+
+      - name: Verify install matrix（npm 列 · 0.3.0-rc.2）
+        run: node scripts/verify-install.mjs
+        env:
+          DSH_SPEC: '@deepseek-ai/dsh@0.3.0-rc.2'
           DSH_VERIFY_INSTALL_SKIP_CLONE: '1'

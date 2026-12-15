@@ -1,8 +1,9 @@
 /**
  * dsh-gitkit — RPC 线路类型（wire types）。spec 权威：research/capability-spec.md §1.0.3
- * （本模块 ⑤ 一次落全；client 包唯一类型依赖面，client 只允许 `import type`——编译期擦除，
- * 不构成 runtime-import，不违反「feature 插件禁止 runtime-import 另一 feature 插件的值」，
- * host-capability-map.md:37）。
+ * （本模块 ⑤ 一次落全；client 包唯一类型依赖面，client 对其余内容只允许 `import type`——
+ * 编译期擦除，不构成跨 feature 插件的 runtime-import。例外：本模块同时导出两个 host/client
+ * 共享的运行时协议标记常量（GIT_PROTOCOL_VERSION / HOST_PROTOCOL_MISMATCH_CODE），经
+ * exports["./types"] 被 client bundle 内联，属同包自引用）。
  *
  * 序列化边界硬规则（research/host-capability-map.md §2.3）：RPC 出入参只允许
  * null/string/boolean/有限 number/plain object/array；出参禁 Map/Set（静默拷成 {} 丢数据）；
@@ -12,6 +13,24 @@
 
 import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
 
+/**
+ * Wire protocol revision understood by both halves of dsh-gitkit.
+ *
+ * The package version alone cannot detect a stale running host: DSH caches imported
+ * Typert manifests for the lifetime of the host process, so a plugin update can leave
+ * the browser on the new client while the host still serves the old RPC descriptor.
+ * `ping` exposes this marker so the client can distinguish "refresh the page" (stale
+ * client) from "restart DSH" (stale host). Bump it on any incompatible wire change;
+ * this is a protocol revision, not the package semver.
+ */
+export const GIT_PROTOCOL_VERSION = 1
+
+/**
+ * Client-side error code used when a gateway shape mismatch is explained by a host
+ * that still runs an older wire contract. Never emitted by the host itself.
+ */
+export const HOST_PROTOCOL_MISMATCH_CODE = 'client/host-outdated'
+
 /** wire namespace（= src/index.ts 的 SERVICE_KEY，类型面重复声明以便独立引用）。 */
 export type GitServiceKey = 'git'
 
@@ -20,6 +39,12 @@ export interface GitPingResult {
   ok: true
   /** `git --version` 的 stdout 首行，如 `git version 2.55.0.windows.2`。 */
   gitVersion: string
+  /**
+   * Wire protocol revision implemented by the responding host (`GIT_PROTOCOL_VERSION`).
+   * Optional because an older host does not send this field; its absence is itself a
+   * compatibility signal for newer clients (see `client/remote/mount.ts`).
+   */
+  protocolVersion?: number
 }
 
 /** `git identity` 的 `scope` 入参：git config --get 的作用域限定；缺省 = 合并视图。 */

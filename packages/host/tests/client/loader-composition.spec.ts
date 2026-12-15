@@ -272,8 +272,9 @@ describe('M10 提交链路 UI 桩接线（无未加载桩行，ask ①/②）', 
       expect(source, `${component} must hold the dialog open-intent state`).toContain('commitIntent')
     }
     const changesTab = await readText(clientSrc('components/GitChangesTab.tsx'))
-    // 底部提交按钮不再恒禁用（disabled 改由仓库可用性驱动——④-K 之前的恒禁用占位已移除）。
-    expect(changesTab).toContain('disabled={!view.available}')
+    // 底部提交按钮不再恒禁用——0.5.0 迭代：由「已有状态快照」门控（错误且无快照时禁用，
+    // 不再出现「错误条 + 可点提交」；此前由仓库可用性驱动）。
+    expect(changesTab).toContain('disabled={!view.hasSnapshot}')
     expect(changesTab).not.toContain('data-git-changes-commit=\'\'\n          disabled\n')
   })
 

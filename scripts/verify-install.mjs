@@ -494,9 +494,10 @@ async function installFlow(repoRoot, phaseLabel) {
     // ── 5. git/status RPC：workspaceOverride 夹具仓库的 ready 快照 ──
     const apiCookie = await exchangeTokenForCookie(base.origin, token, cookieCallOptions)
     const ping = await rpcCall(base.origin, apiCookie, 'git/ping', {}, rpcCallOptions)
-    assert(ping.ok === true && /^git version \S+/.test(ping.value?.gitVersion ?? ''),
+    assert(ping.ok === true && /^git version \S+/.test(ping.value?.gitVersion ?? '')
+      && ping.value?.protocolVersion === 1,
       `git/ping failed: ${JSON.stringify(ping)}`)
-    phaseStep(`ping RPC OK: ${ping.value.gitVersion}`)
+    phaseStep(`ping RPC OK: ${ping.value.gitVersion} protocolVersion=${ping.value.protocolVersion}`)
     const status = await rpcCall(base.origin, apiCookie, 'git/status', { gitRepoScopeId: 'verify-install-session' }, rpcCallOptions)
     assert(status.ok === true, `git/status failed: ${JSON.stringify(status)}`)
     const snapshot = status.value ?? {}

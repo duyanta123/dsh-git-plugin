@@ -85,5 +85,5 @@
 ## 5. 构建产物与装载链路（预告，最小插件阶段）
 
 - 构建预设：自写 `tsdown.client.config.ts`（闭包工厂产物 `window.__ModuleLoader__.load({id, factory})`，external 经注入 require 解析 —— runbook §3.C，实读 `packages/client/tsdown.client.ts:1-29`；树外不能 import dsh 预设，spec 转引 host-capability-map.md:77）。
-- 装载：宿主运行时扫描 `dsh.client` 包并服务浏览器 bundle，重启入口或 patchReload 即生效，无需重建 web 前端（runbook §3.C，`client/modules/src/index.ts:1-25`）。
+- 装载：宿主运行时扫描 `dsh.client` 包并服务浏览器 bundle，完全重启 dsh 宿主进程即生效，无需重建 web 前端（runbook §3.C，`client/modules/src/index.ts:1-25`；Typert manifest 为进程级缓存，更新后仅刷新页面不够）。
 - 验证路径（runbook §5 作业单）：`dsh plugin --profile dbg add file:<abs>/packages/client-ui-git` → 启动 web 宿主 → 判据：页面源码含 `window.__DSH_BOOT__` 且 entries 含本包名；无 `did not activate`。

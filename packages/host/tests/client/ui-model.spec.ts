@@ -26,6 +26,7 @@ import {
 } from '../../src/client/ui-model.ts'
 import type { GitStatusSourceState } from '../../src/client/store/git-status-source.ts'
 import type { GitStatusSnapshot } from 'dsh-gitkit/types'
+import { HOST_PROTOCOL_MISMATCH_CODE } from '../../src/types.ts'
 
 function mkState(overrides: Partial<GitStatusSourceState> = {}): GitStatusSourceState {
   return {
@@ -95,6 +96,15 @@ describe('headerViewModel — C1 渲染决策', () => {
       statusError: { code: 'gateway/service-unavailable', message: 'not ready' },
     }))
     expect(view.kind).toBe('checking')
+  })
+
+  it('宿主协议失配（client/host-outdated）→ 明确标签且动作禁用（不是永久「检查中」）', () => {
+    const view = headerViewModel(mkState({
+      statusError: { code: HOST_PROTOCOL_MISMATCH_CODE, message: 'args fields do not match' },
+    }))
+    expect(view.kind).toBe('checking')
+    expect(view.labelKey).toBe('header.hostOutdated')
+    expect(view.actionsEnabled).toBe(false)
   })
 
   it('0.5.0 两个 scope 域码与 no-repository 同口径（error-map.UNAVAILABLE_CODES 唯一权威）', () => {

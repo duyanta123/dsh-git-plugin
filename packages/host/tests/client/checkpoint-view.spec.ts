@@ -70,7 +70,7 @@ function mkView(paths: string[]): ChangesViewModel {
   }))
   const rowByPath = new Map(rows.map((row) => [row.path, row]))
   const groups: ChangeGroupModel[] = rows.length > 0 ? [{ id: 'changes', labelKey: 'changes.unstaged', rows }] : []
-  return { available: true, checking: false, unborn: false, clean: false, groups, totalRows: rowByPath.size, rowByPath }
+  return { available: true, checking: false, hasSnapshot: true, unborn: false, clean: false, groups, totalRows: rowByPath.size, rowByPath }
 }
 
 /** 归因条目夹具。 */

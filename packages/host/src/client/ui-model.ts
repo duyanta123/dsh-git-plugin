@@ -8,6 +8,7 @@
 import { isUnavailableCode } from './error-map.js'
 import type { GitLocaleKey } from './locales.js'
 import type { GitStatusSourceState } from './store/git-status-source.js'
+import { HOST_PROTOCOL_MISMATCH_CODE } from 'dsh-gitkit/types'
 
 /** header 按钮的展示形态（与词典 header.* 键一一对应）。 */
 export type HeaderViewKind = 'checking' | 'no-repo' | 'unborn' | 'detached' | 'branch'
@@ -66,6 +67,19 @@ export function headerViewModel(state: GitStatusSourceState): HeaderView {
     // 与 session-workspace-unresolved 同列：会话/目录不可解析时 header 落「无仓库」空态
     // 而非永驻「检查中」，计划 v3 §3.7 错误映射行）。
     const error = state.statusError
+    if (error !== null && error.code === HOST_PROTOCOL_MISMATCH_CODE) {
+      // 宿主仍是旧协议：与「检查中」一样没有可用数据，但文案必须告诉用户重启 DSH，
+      // 而不是让它停在「Git…」看起来还在等待。
+      return {
+        kind: 'checking',
+        labelKey: 'header.hostOutdated',
+        params: {},
+        badge: 0,
+        conflicted: 0,
+        clean: false,
+        actionsEnabled: false,
+      }
+    }
     if (error !== null && isUnavailableCode(error.code)) {
       return {
         kind: 'no-repo',

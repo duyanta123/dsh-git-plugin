@@ -23,7 +23,10 @@ dsh plugin --profile <你的profile> add dsh-gitkit
 dsh plugin --profile <你的profile> add file:<repo>/packages/host
 ```
 
-要求 dsh `>=0.2.3-alpha.2`（见 `engines.dsh`）。安装后重启 dsh（或 patchReload）即生效，无需重建 web 前端。
+要求 dsh `>=0.2.3-alpha.2`（见 `engines.dsh`；0.3.0-rc.2 已在 CI npm 列验证）。**完全重启 dsh 宿主进程**
+即生效，无需重建 web 前端。更新插件后尤其必须重启宿主：DSH 的 typert-loader 对已导入的 Typert manifest
+做进程级缓存，页面刷新只会换浏览器端 bundle，不会更新宿主仍持有的旧描述符（不重启时 0.4.0 → 0.5.0 会出现
+`gateway/arguments-invalid: unexpected "gitRepoScopeId"`）。
 
 从旧双包形态迁移（profile 里装过 `dsh-gitkit-bundle` / `dsh-gitkit-ui`，即 0.3.0 及更早）：
 先 `dsh plugin --profile <你的profile> remove dsh-gitkit-bundle`，再执行上面的安装命令；

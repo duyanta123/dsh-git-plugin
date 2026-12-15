@@ -75,6 +75,7 @@ import { GitHeaderButton } from './components/GitHeaderButton.js'
 import { gitEn, gitZh, NS } from './locales.js'
 import { createGitRpcClient, GATEWAY_UNAVAILABLE, mountGitRemote } from './remote/mount.js'
 import { createReadyGate } from './remote/ready-gate.js'
+import { installFocusRefresh } from './focus-refresh.js'
 import { changesFace, graphFace, headerFace, sessionNavigation } from './session-faces.js'
 import type { GitNavigator, SessionFaceDeps } from './session-faces.js'
 import { createSessionPool } from './session-pool.js'
@@ -130,6 +131,20 @@ export function apply(ctx: ClientContext): void {
     pool.resetAll()
     graphIntent.consume()
   })
+  // 0.5.0 迭代：嵌套目录改动只能靠宿主 60s 兜底轮询；回到页面时主动 R5 manual
+  // 刷新一次（去抖合并 focus/visibilitychange），不提高宿主轮询次数。
+  ctx.effect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
+    return installFocusRefresh(() => { pool.refreshAll() }, {
+      addWindowListener: (type, listener) => { window.addEventListener(type, listener) },
+      removeWindowListener: (type, listener) => { window.removeEventListener(type, listener) },
+      addDocumentListener: (type, listener) => { document.addEventListener(type, listener) },
+      removeDocumentListener: (type, listener) => { document.removeEventListener(type, listener) },
+      isVisible: () => document.visibilityState === 'visible',
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+      clearTimeout: (handle) => { clearTimeout(handle as ReturnType<typeof setTimeout>) },
+    })
+  }, 'dsh-plugin-git: refresh on focus')
   ctx.effect(() => () => { pool.disposeAll() }, 'dsh-plugin-git: client data stores')
 
   // ── remote.git 命名空间（④-A 生成产物）挂载 ──

@@ -79,22 +79,30 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck
 
+      - name: Check locale（zh/en key+placeholder parity + no bare JSX strings）
+        run: pnpm run check:locale
+
       - name: Test（真实临时 git 仓库集成测试）
         run: pnpm run test
 
       - name: Build（host typert 产物 + client bundle + 单包发布面一致性）
         run: pnpm run build
 
-      # P3 门禁矩阵：npm 列——npm publish 之前对已发布 dsh 形态做安装冒烟（此前发布前
-      # 对发布形态零验证）。0.5.0 起 engines.dsh 下限 = >=0.2.3-alpha.2 ⇒ 钉
-      # `@deepseek-ai/dsh@0.2.3-alpha.2`（已发布；低于下限的 DSH_SPEC 会被脚本记
-      # SKIPPED-ENGINES-FLOOR 并 exit 0，等于静默跳过本步——必须钉下限版本）。不设
-      # DSH_VERIFY_ALLOW_SKIP ⇒ npm 失败 exit 2 按步失败处理。DSH_VERIFY_INSTALL_SKIP_CLONE=1
-      # 的决策同 ci.yml（干净 clone 相保持本地发布门禁定位，CI 时长不翻倍）。
-      - name: Verify install matrix（npm 列）
+      # P3 门禁矩阵：npm 列——npm publish 之前对已发布 dsh 形态做安装冒烟。两行：声明
+      # 下限 0.2.3-alpha.2 与当前 0.3.0-rc.2 线（新增 peer 0.3 线）。低于下限的
+      # DSH_SPEC 会被脚本记 SKIPPED-ENGINES-FLOOR 并 exit 0，等于静默跳过本步——必须
+      # 钉下限版本。不设 DSH_VERIFY_ALLOW_SKIP ⇒ npm 失败 exit 2 按步失败处理。
+      # DSH_VERIFY_INSTALL_SKIP_CLONE=1 的决策同 ci.yml。
+      - name: Verify install matrix（npm 列 · 0.2.3-alpha.2）
         run: node scripts/verify-install.mjs
         env:
           DSH_SPEC: '@deepseek-ai/dsh@0.2.3-alpha.2'
+          DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
+
+      - name: Verify install matrix（npm 列 · 0.3.0-rc.2）
+        run: node scripts/verify-install.mjs
+        env:
+          DSH_SPEC: '@deepseek-ai/dsh@0.3.0-rc.2'
           DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
 
       # 只发 dsh-gitkit：pnpm -r publish 会把 workspace 内所有非 private 包一起发，

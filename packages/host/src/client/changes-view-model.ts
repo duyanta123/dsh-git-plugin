@@ -53,6 +53,11 @@ export interface ChangesViewModel {
   available: boolean
   /** 首帧尚未到达。 */
   checking: boolean
+  /**
+   * 是否已有可用的状态快照（false ⇒ 尚未收到首帧或只有错误帧）。写入口（提交/暂存等）
+   * 以它门控——错误态不能再呈现「加载中」并保持写按钮可点。
+   */
+  hasSnapshot: boolean
   /** unborn 分支提示条（[清单 64]；可与非空组并存——init + add 后有 staged 行）。 */
   unborn: boolean
   /** 工作区干净（四组全空）。 */
@@ -125,10 +130,14 @@ export function changesViewModel(state: GitStatusSourceState): ChangesViewModel 
   if (snapshot === null) {
     // 不可用类域码（权威表 error-map.UNAVAILABLE_CODES——与 header 视图模型 / 状态源投影
     // 同口径；0.5.0 起 scope-unavailable 同列）⇒ 友好空态而非「检查中」。
-    const unavailable = state.statusError !== null && isUnavailableCode(state.statusError.code)
+    // 任何已到达的错误都结束检查态（错误条 + 「加载中」并存的旧口径会把普通 RPC
+    // 失败呈现为永久加载）；错误且无快照时由页面单独显示错误占位。
+    const error = state.statusError
+    const unavailable = error !== null && isUnavailableCode(error.code)
     return {
       available: !unavailable,
-      checking: !unavailable,
+      checking: !unavailable && error === null,
+      hasSnapshot: false,
       unborn: false,
       clean: false,
       groups: [],
@@ -146,6 +155,7 @@ export function changesViewModel(state: GitStatusSourceState): ChangesViewModel 
   return {
     available: true,
     checking: false,
+    hasSnapshot: true,
     unborn: snapshot.branch.unborn,
     clean: snapshot.clean,
     groups,

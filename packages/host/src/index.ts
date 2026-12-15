@@ -87,6 +87,7 @@ import { SessionWatch, DEFAULT_CHECKPOINT_MAX_TURNS } from './session-watch.ts'
 import type { SessionWatchHost, GitWorkspaceChangesFace } from './session-watch.ts'
 import { CheckpointsEngine } from './checkpoints.ts'
 import { AutomationEngine, DEFAULT_AUTO_COMMIT_TEMPLATE } from './automation.ts'
+import { GIT_PROTOCOL_VERSION } from './types.ts'
 import type { AutomationStatusResult } from './types.ts'
 import type {
   AbortOperationResult, AgentToolsStatusResult, AgentToolsStatusState, AttributionResult, AuditLogOptions, AuditLogResult, BlameOptions, BlameResult, BranchCompareResult, BranchCreateOptions, BranchCreateResult,
@@ -702,7 +703,8 @@ export class GitService extends TypertRemoteService {
 
   /**
    * 存活探测：跑一次 `git --version` 返回本机 git 自述。
-   * @returns `{ ok: true, gitVersion }`（序列化边界：plain object + string）。
+   * @returns `{ ok: true, gitVersion, protocolVersion }`（序列化边界：plain object +
+   *   string/number；protocolVersion 供 client 判定宿主是否仍缓存旧描述符）。
    * @throws git 不可执行 / 超时 / 被中止时抛错 → gateway 折叠为
    *   `{ ok: false, error }`（map §2.4：普通 Error 折叠为 gateway/internal，message 保留）。
    */
@@ -721,7 +723,7 @@ export class GitService extends TypertRemoteService {
     }
     const gitVersion = result.stdout.trim().split(/\r?\n/, 1)[0] ?? ''
     logRead(this.logger, 'ping', { gitVersion })
-    return { ok: true, gitVersion }
+    return { ok: true, gitVersion, protocolVersion: GIT_PROTOCOL_VERSION }
   }
 
   /**

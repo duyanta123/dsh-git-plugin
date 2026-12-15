@@ -5,7 +5,8 @@
  * spawn record 断言 runner 前缀纪律。
  *
  * 覆盖：
- *   - 成功形状：{ ok: true, gitVersion }（gitVersion == world 重读 `git --version` 首行）；
+ *   - 成功形状：{ ok: true, gitVersion, protocolVersion }（gitVersion == world 重读
+ *     `git --version` 首行；protocolVersion == GIT_PROTOCOL_VERSION）；
  *   - readonly runner 纪律：argv 带 READONLY_PREFIX（--no-optional-locks / hooksPath
  *     /dev/null / fsmonitor=false——ping 走只读实例的四实例纪律）；
  *   - 失败路径：git 可执行文件不存在 → git/git-error（could not be spawned，message
@@ -16,6 +17,7 @@ import { execFileSync } from 'node:child_process'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { describe, expect, it } from 'vitest'
 import { GitService } from '../src/index.ts'
+import { GIT_PROTOCOL_VERSION } from '../src/types.ts'
 import { makeGitService } from './support.ts'
 import type { SpawnRecord } from './support.ts'
 
@@ -33,12 +35,13 @@ function makeService(gitCommand: string, workspaceOverride: string, record?: Spa
 }
 
 describe('git.ping（P3-7 专项；readonly runner + GitPingResult 形状 + 失败路径）', () => {
-  it('成功：{ ok: true, gitVersion }，gitVersion == world 重读 `git --version` 首行', async () => {
+  it('成功：{ ok: true, gitVersion, protocolVersion }，gitVersion == world 重读 `git --version` 首行', async () => {
     const record: SpawnRecord[] = []
     // ping 不依赖工作区（cwd 取 TEMP/pwd）——workspaceOverride 给任意 cwd 即可。
     const service = makeService('git', process.cwd(), record)
     const result = await service.ping()
     expect(result.ok).toBe(true)
+    expect(result.protocolVersion).toBe(GIT_PROTOCOL_VERSION)
     expect(result.gitVersion).toMatch(/^git version \S+/)
     // world 重读：与独立 git --version 的首行一致。
     const worldVersion = execFileSync('git', ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()

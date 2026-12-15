@@ -125,6 +125,11 @@ export interface SessionPool {
   peek(sessionId: string): SessionStores | undefined
   /** connection/reset：逐条目 reset（对象身份保稳——见文件头框架事实）。 */
   resetAll(): void
+  /**
+   * 0.5.0 迭代：对池内全部条目发 R5 manual 刷新（窗口重新聚焦 / 页面恢复可见时
+   * 由 apply 半调用；流未开的条目由状态源自行重开——不会创建新条目或新流）。
+   */
+  refreshAll(): void
   /** 插件清理（ctx.effect 清理半）：dispose 全部条目并清池。 */
   disposeAll(): void
   /**
@@ -261,6 +266,9 @@ export function createSessionPool(rpc: GitRpcFace, hooks: SessionPoolHooks): Ses
       if (projection !== null) {
         for (const entry of pool.values()) entry.source.projectUnavailable(projection.cause)
       }
+    },
+    refreshAll() {
+      for (const entry of pool.values()) entry.source.refresh()
     },
     disposeAll() {
       for (const entry of pool.values()) disposeEntry(entry)

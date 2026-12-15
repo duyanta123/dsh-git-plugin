@@ -166,6 +166,25 @@ describe('changesViewModel — unborn / 不可用投影', () => {
     const view = changesViewModel(mkState())
     expect(view.available).toBe(true)
     expect(view.checking).toBe(true)
+    expect(view.hasSnapshot).toBe(false)
+  })
+
+  it('有错误但无快照（如 gateway/arguments-invalid）→ 不再保持检查态；写入口由 hasSnapshot 门控', () => {
+    const view = changesViewModel(mkState({
+      statusError: { code: 'gateway/arguments-invalid', message: 'args fields do not match' },
+    }))
+    expect(view.available).toBe(true)
+    expect(view.checking).toBe(false)
+    expect(view.hasSnapshot).toBe(false)
+  })
+
+  it('已有快照 → hasSnapshot true', () => {
+    const view = changesViewModel(mkState({
+      status: mkSnapshot(),
+      repo: { available: true, root: 'D:/repo', checking: false },
+    }))
+    expect(view.hasSnapshot).toBe(true)
+    expect(view.checking).toBe(false)
   })
 })
 

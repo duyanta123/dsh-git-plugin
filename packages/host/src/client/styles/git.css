@@ -263,8 +263,29 @@
 }
 
 .dsh-git-changes__footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-top: auto;
   padding-top: 8px;
+}
+
+.dsh-git-changes__refresh {
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: var(--dsw-font-xs-13-font-size);
+  cursor: pointer;
+  padding: 6px 10px;
+  min-height: 24px;
+  margin-right: auto;
+}
+
+.dsh-git-changes__refresh:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
 .dsh-git-changes__commit {

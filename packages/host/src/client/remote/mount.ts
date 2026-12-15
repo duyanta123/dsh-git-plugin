@@ -20,6 +20,8 @@
 // 生成产物（勿手编）：运行期 TypertRemoteInfo + declare module 合并（命名空间方法签名）。
 import gitRemote from 'dsh-gitkit/remote'
 import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
+import { GIT_PROTOCOL_VERSION, HOST_PROTOCOL_MISMATCH_CODE } from 'dsh-gitkit/types'
+import { REFRESH_HINT_CODES } from '../error-map.js'
 import type {
   AbortOperationResult, AgentToolsStatusResult, AttributionResult, AuditLogOptions, AuditLogResult,
   AutomationStatusResult, BlameOptions, BlameResult,
@@ -237,6 +239,104 @@ export type GitRpcFace = Omit<GitNamespaceFace, 'followStatus'> & {
 /** 载波层异常的折叠码（spec §1.0.1：服务未就绪 → gateway/service-unavailable → UI 重试）。 */
 export const GATEWAY_UNAVAILABLE = 'gateway/service-unavailable'
 
+/** 网关 lookup 面四码：出现时用 ping 判定是否只是宿主仍缓存着旧协议描述符。 */
+const PROTOCOL_HINT_CODES: ReadonlySet<string> = new Set(REFRESH_HINT_CODES)
+
+function errorCodeOf(cause: unknown): string | null {
+  const code = (cause as { code?: unknown } | null)?.code
+  return typeof code === 'string' ? code : null
+}
+
+function errorMessageOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause)
+}
+
+/**
+ * 判定运行中的宿主是否仍是旧协议。旧宿主没有 `protocolVersion` 字段（undefined ≠ 当前
+ * 版本）；ping 自身失败时不做判断，避免把普通网络错误误报为版本失配。
+ */
+async function hostOutdated(git: GitNamespaceFace): Promise<boolean> {
+  try {
+    const pong = await git.ping()
+    return pong.ok && pong.value.protocolVersion !== GIT_PROTOCOL_VERSION
+  } catch {
+    return false
+  }
+}
+
+function hostOutdatedError(original: GitErrorLike): GitErrorLike {
+  return {
+    code: HOST_PROTOCOL_MISMATCH_CODE,
+    message: original.message,
+    ...(original.details !== undefined ? { details: original.details } : {}),
+  }
+}
+
+function hostOutdatedCause(cause: unknown): Error & { code: string } {
+  const error = new Error(errorMessageOf(cause)) as Error & { code: string }
+  error.name = 'GitProtocolMismatch'
+  error.code = HOST_PROTOCOL_MISMATCH_CODE
+  return error
+}
+
+function failureErrorOf(result: unknown): GitErrorLike | null {
+  if (typeof result !== 'object' || result === null) return null
+  const { ok, error } = result as { ok?: unknown; error?: unknown }
+  if (ok !== false || typeof error !== 'object' || error === null) return null
+  const { code, message, details } = error as { code?: unknown; message?: unknown; details?: unknown }
+  if (typeof code !== 'string' || typeof message !== 'string') return null
+  return { code, message, ...(details !== undefined ? { details } : {}) }
+}
+
+/**
+ * 普通 RPC 的失败结果统一过一道协议判定：只有 refresh-hint 四码才 ping 宿主；宿主协议
+ * 旧时改写成 `client/host-outdated`，让 UI 给「重启 DSH」而不是「刷新页面」，其余错误原样透传。
+ */
+async function normalizeResult(git: GitNamespaceFace, result: unknown): Promise<unknown> {
+  const failure = failureErrorOf(result)
+  if (failure === null || !PROTOCOL_HINT_CODES.has(failure.code)) return result
+  if (!(await hostOutdated(git))) return result
+  return { ok: false, error: hostOutdatedError(failure) }
+}
+
+/** 流迭代/同步调用抛出的错误：同样只在 refresh-hint 四码且宿主协议旧时改写。 */
+async function normalizeThrown(git: GitNamespaceFace, cause: unknown): Promise<unknown> {
+  const code = errorCodeOf(cause)
+  if (code === null || !PROTOCOL_HINT_CODES.has(code)) return cause
+  if (!(await hostOutdated(git))) return cause
+  return hostOutdatedCause(cause)
+}
+
+/** 包装流句柄：保留 send/end/dispose 与下行迭代，只拦截迭代错误做协议归一化。 */
+function wrapStreamHandle(
+  git: GitNamespaceFace,
+  handle: GitStreamHandle<GitStatusFrame, GitFollowCommand>,
+): GitStreamHandle<GitStatusFrame, GitFollowCommand> {
+  return {
+    send: (item) => { handle.send(item) },
+    end: () => { handle.end() },
+    dispose: () => { handle.dispose() },
+    async *[Symbol.asyncIterator]() {
+      try {
+        yield* handle
+      } catch (cause) {
+        const normalized = await normalizeThrown(git, cause)
+        if (normalized !== cause) throw normalized
+        throw cause
+      }
+    },
+  }
+}
+
+function isStreamHandle(value: unknown): value is GitStreamHandle<GitStatusFrame, GitFollowCommand> {
+  if (typeof value !== 'object' || value === null) return false
+  const candidate = value as Partial<GitStreamHandle<GitStatusFrame, GitFollowCommand>>
+  return typeof candidate[Symbol.asyncIterator] === 'function'
+    && typeof candidate.send === 'function'
+    && typeof candidate.end === 'function'
+    && typeof candidate.dispose === 'function'
+}
+
 /**
  * 挂载 ④-A 生成产物。返回卸载 disposer（$mount 的语义：resolve 前等待
  * mountContribution 完成——命名空间 service fiber 与方法组同步安装）。
@@ -296,7 +396,7 @@ export function createGitRpcClient(
         // 联合签名不可直接 spread 调用，窄化为统一可调用形（结构收窄——类型面仅此一处
         // 内部分发窄化 + 返回对象一处 as GitRpcFace）。
         const call = git[name] as (...callArgs: unknown[]) => Promise<unknown>
-        return await call(...args)
+        return await normalizeResult(git, await call(...args))
       } catch (cause) {
         return unavailableResult(cause)
       }
@@ -307,11 +407,23 @@ export function createGitRpcClient(
     async followStatus(sessionId: string, signal?: AbortSignal) {
       // 0.5.0：sessionId = lookup 首参 gitRepoScopeId（分片键——wire 只传会话身份），
       // 以同一字符串实例抵达命名空间调用首位实参（loader-composition 断言锚定）。
+      let git: GitNamespaceFace
       try {
-        return await (await namespace()).followStatus(sessionId, signal)
+        git = await namespace()
       } catch (cause) {
         throw unavailableCause(cause)
       }
+      let raw: unknown
+      try {
+        raw = await git.followStatus(sessionId, signal)
+      } catch (cause) {
+        const normalized = await normalizeThrown(git, cause)
+        if (normalized !== cause) throw normalized
+        throw unavailableCause(cause)
+      }
+      // 生产命名空间直接返回流句柄；测试/兼容假体可能返回 Promise<RemoteResult> 形状
+      // （旧包装 await 后原样透传）——只有真正具备流句柄方法的对象才包装。
+      return isStreamHandle(raw) ? wrapStreamHandle(git, raw) : raw as GitStreamHandle<GitStatusFrame, GitFollowCommand>
     },
   } as GitRpcFace
 }

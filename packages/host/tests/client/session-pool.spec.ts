@@ -299,6 +299,20 @@ describe('createSessionPool — 每会话独立数据面（A7：同 HEAD oid 两
     pool.disposeAll()
   })
 
+  it('refreshAll：对池内全部会话发 R5 manual 刷新（focus/visibility 恢复用）', async () => {
+    const { rpc, pool } = setup()
+    pool.acquire(A)
+    pool.acquire(B)
+    await settle()
+    pool.refreshAll()
+    expect(rpc.streamOf(A).sent).toEqual([{ type: 'refresh' }])
+    expect(rpc.streamOf(B).sent).toEqual([{ type: 'refresh' }])
+    // 不新开流、不改变池内条目数。
+    expect(rpc.callsOf('followStatus')).toEqual([[A], [B]])
+    expect(pool.peek(A)).toBeDefined()
+    pool.disposeAll()
+  })
+
   it('动作面闭包持 sessionId：读写都落本会话（scope 首参 = 会话 id）；豁免面不吃 scope', async () => {
     const { rpc, pool } = setup()
     const ok = { ok: true, value: {} }
