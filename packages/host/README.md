@@ -23,7 +23,7 @@ dsh plugin --profile <你的profile> add dsh-gitkit
 dsh plugin --profile <你的profile> add file:<repo>/packages/host
 ```
 
-要求 dsh `>=0.2.1-rc.5`（见 `engines.dsh`）。安装后重启 dsh（或 patchReload）即生效，无需重建 web 前端。
+要求 dsh `>=0.2.3-alpha.2`（见 `engines.dsh`）。安装后重启 dsh（或 patchReload）即生效，无需重建 web 前端。
 
 从旧双包形态迁移（profile 里装过 `dsh-gitkit-bundle` / `dsh-gitkit-ui`，即 0.3.0 及更早）：
 先 `dsh plugin --profile <你的profile> remove dsh-gitkit-bundle`，再执行上面的安装命令；

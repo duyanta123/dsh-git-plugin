@@ -1,23 +1,23 @@
 # dsh-git-plugin
 
 dsh（DeepSeek Harness）的 **Git 插件** —— 让 dsh 会话「看清工作区改动 + 提交 + 推送 + 看提交图」。
-代码版本 **v0.5.0**（会话级作用域版：单包 `dsh-gitkit` 双面形态不变；每请求显式携带 `GitRepoScope`，读、写、状态流同源。含 v0.2.0 / v0.3.0 / v0.4.0 / v0.4.1 全部内容；门禁实跑口径见 §6）。
+代码版本 **v0.5.0**（会话级作用域版：单包 `dsh-gitkit` 双面形态不变；每请求显式携带 `GitRepoScope`，读、写、状态流同源。含 v0.2.0 / v0.3.0 / v0.4.0 全部内容，原 0.4.1 Phase 0 内容已并入本版（0.4.1 未单独发版）；门禁实跑口径见 §6）。
 
 **v0.5.0 变更（会话级作用域；docs/dsh-gitkit-会话级改造计划-v3.md v3.0 全量落地）**：
 
-- **逐请求作用域（不变量 1/2）**：host 不再持有任何进程级会话记忆——`WorkspaceResolver` 与 0.4.1 的 `writeGuard` 守卫退役。50 个 `@Remote` 方法首参改为 typert lookup `gitRepoScope`（wire 只传 `gitRepoScopeId` = sessionId，host 侧由 `ScopeResolver` 解析为 `GitRepoScope { sessionId, workspaceRoot, source, delegated }`）；6 个不读仓库的方法豁免（`ping` / `agentToolsStatus` / `auditLog` / `automationStatus` / `checkpointList` / `checkpointDiff`）。方法总数不变（56）。
+- **逐请求作用域（不变量 1/2）**：host 不再持有任何进程级会话记忆——`WorkspaceResolver` 与原 0.4.1 Phase 0 的 `writeGuard` 守卫退役。50 个 `@Remote` 方法首参改为 typert lookup `gitRepoScope`（wire 只传 `gitRepoScopeId` = sessionId，host 侧由 `ScopeResolver` 解析为 `GitRepoScope { sessionId, workspaceRoot, source, delegated }`）；6 个不读仓库的方法豁免（`ping` / `agentToolsStatus` / `auditLog` / `automationStatus` / `checkpointList` / `checkpointDiff`）。方法总数不变（56）。
 - **解析即校验、失败不回落（不变量 3）**：`workspaceOverride`（钉死；realpath 失败 ⇒ `git/session-workspace-unresolved`）→ live 会话 `workingDirectory` → `header.cwd` → 归档持久化 + 投影缓存 → 工具路径沿 `parentSession` 上溯 → 全部失败 ⇒ `git/scope-unavailable { sessionId }`。失败不缓存、绝不回落别的会话、无 `process.cwd` 兜底。
 - **读、写、流同一 scope（不变量 4/5）**：`followStatus` 按会话分片（每帧重解析）；写操作作用域缺失或不可解析即零命令拒绝；`git/scope-required` 自本版起只剩 `no-session-context`（工具运行上下文无 agent 身份）一种来源。
 - **作用域只来自可信来源（不变量 6）**：UI 槽位 sessionId、`ToolRunContext.agent.id`、自动化事件 sessionId——**绝不接受模型参数里的 sessionId**。
 - **客户端每会话一份数据面**：会话池（状态源 + 6 store + 4 动作面）按 sessionId acquire/release，tab 地址会话域化（同 HEAD oid 的两仓天然隔离）；0.4.x 的静态图地址只读兼容一版。lookup 面四码（`gateway/arguments-invalid` / `lookup-unavailable` / `lookup-not-found` / `provider-mismatch`）统一提示「插件已更新，请刷新页面以加载新插件」。
 - **兼容性下限抬升**：`engines.dsh` 由 `>=0.2.1-rc.5` 抬到 `>=0.2.3-alpha.2`（口径见 §2）；peerDependencies 追加 0.2.3 线（旧区间保留，加法对齐）；verify 脚本对低于下限的宿主列记 `SKIPPED-ENGINES-FLOOR`（不安装不启动、永不记 pass）。
 
-**v0.4.1 变更（0.4.1 release note；docs/dsh-gitkit-会话级改造计划-v3.md §4 Phase 0）**：
+**0.4.1 Phase 0 变更（未单独发版，已并入 v0.5.0；docs/dsh-gitkit-会话级改造计划-v3.md §4 Phase 0）**：
 
-- **多工作区写保护（fail-closed）**：`workspaceOverride` 为空且存在多个不同目录的活跃会话时，全部写方法（30 个 @Remote 写入口）在执行**前**拒绝（`git/scope-required`，reason `ambiguous-session-workspace`，零 git 命令、审计环有据可查）；单会话/同目录多会话/override 钉死照常放行。`Config.writeGuard: 'ambiguity' | 'off'`（默认 `ambiguity`；`off` 启动 warn 一次——**过渡配置，0.5.0 随逐请求 scope 落地删除该键**；该键与守卫已在 0.5.0 收口删除，本段为 0.4.1 的历史记录）。
-- **autoFetch 暂停（release note 重点）**：`workspaceOverride` 为空时定时后台 fetch 直接跳过（debug 一次）——后台写（remote-tracking 引用面）的落点跟随「最近会话」全局解析，多工作区下可能落到别家仓库。override 钉死时照常。**0.5.0 重新设计（计划 R7）**。
+- **多工作区写保护（fail-closed）**：`workspaceOverride` 为空且存在多个不同目录的活跃会话时，全部写方法（30 个 @Remote 写入口）在执行**前**拒绝（`git/scope-required`，reason `ambiguous-session-workspace`，零 git 命令、审计环有据可查）；单会话/同目录多会话/override 钉死照常放行。`Config.writeGuard: 'ambiguity' | 'off'`（默认 `ambiguity`；`off` 启动 warn 一次——**过渡配置，0.5.0 随逐请求 scope 落地删除该键**；该键与守卫已在 0.5.0 收口删除，本段为 0.4.1 Phase 0 的历史记录）。
+- **autoFetch 暂停（Phase 0 重点）**：`workspaceOverride` 为空时定时后台 fetch 直接跳过（debug 一次）——后台写（remote-tracking 引用面）的落点跟随「最近会话」全局解析，多工作区下可能落到别家仓库。override 钉死时照常。**0.5.0 重新设计（计划 R7）**。
 - **后台写者不串仓**：automation auto-commit 追加会话目录比对（解析目录 ≠ 触发会话目录 ⇒ 跳过 + audit）；Agent 工具三个写工具（git_stage/git_unstage/git_commit）前置会话作用域守卫——无 `agent` 上下文或会话目录与服务工作区不一致 ⇒ 零命令拒绝。
-- **面板显示绑定仓库（读数可能仍旧）**：header 按钮 tooltip 与变更 tab 顶栏显示绑定 `repoRoot`（截断）+ 会话短码 + `workspaceOverride`「已固定」徽标。**0.4.1 的状态读数仍可能是旧值**（快照仍是全局单管线、跟随最近会话）——本版目标是写入被挡且用户能看见绑定值；逐会话状态/读写同源在 0.5.0 闭合。
+- **面板显示绑定仓库（读数可能仍旧）**：header 按钮 tooltip 与变更 tab 顶栏显示绑定 `repoRoot`（截断）+ 会话短码 + `workspaceOverride`「已固定」徽标。**Phase 0 阶段的状态读数仍可能是旧值**（快照仍是全局单管线、跟随最近会话）——该阶段目标是写入被挡且用户能看见绑定值；逐会话状态/读写同源在 0.5.0 闭合。
 - 两个新域错误码：`git/scope-required`（写被守卫拒绝，UI 显示「多工作区，写入已停用」+ reason）、`git/scope-unavailable`（会话作用域不可解析）。
 **单包合并（2026-11-23）**：host 与 web 两半并入**同一个 npm 包 `dsh-gitkit`**，原 `dsh-gitkit-ui` 与安装薄包 `dsh-gitkit-bundle` 退役。
 npm 上已发布的 0.3.0 及更早版本仍是双包形态（`dsh-gitkit` + `dsh-gitkit-ui`）——单包版自 **0.4.0** 起发布，旧 `dsh-gitkit-ui` 届时被 deprecate 并指向 `dsh-gitkit`（见 §2）。
@@ -115,7 +115,7 @@ v1 范围 = `docs/feature-checklist.md:105` 分期表约 35 项（用户确认�
 **兼容性口径（0.5.0 抬升下限；engines/peer 字面值见根与 `packages/host` 两份 manifest）**：
 
 - **声明下限 `>=0.2.3-alpha.2`（0.5.0 抬升）**：0.5.0 的 wire 面新增 typert **lookup 参数面**（`gitRepoScope` 参数 / `gitRepoScopeId` wire 值 + hostTypeSymbol / wireTypeSymbol 契约），该面只在 0.2.3-alpha.2 线上做过**源码级逐符号核对**（`D:\DeepSeekHarness` HEAD `4b399c3` = tag `dsh-v0.2.3-alpha.2`）与 **S1 spike 实测**（lookup 解析、strict 描述符装载、域错误透传——2026-11-28 一次性 spike 脚本输出 `S1 lookup OK: resolver RemoteError passes through as git/scope-unavailable (details.sessionId kept)`；该 spike 不在库内，本仓脚本无法复现此行）。真机装载门禁（`verify:load` / `verify:install` dev-tree 列）结果以 §6 回填为准——未回填前不宣称「实测支持」。
-- **0.2.1-rc.5 与 0.2.2 线低于新下限**：engines-first 宿主按 `engines.dsh` 单独裁决 ⇒ 拒载；出路 = 升级 dsh ≥ 0.2.3-alpha.2（npm 上 0.4.1 及更早的插件版本仍可在旧宿主上使用，版本并存不冲突）。下限抬升是声明修正而非回归：0.5.0 的 lookup 面在旧宿主上无法工作。0.2.2 线（alpha.2/alpha.3/rc.1）在 0.4.x 时期做过逐符号快查（2026-11-07，两版 pass）并登记过未验证缺口——自 0.5.0 起该线低于下限不再放行，缺口登记随之失效。
+- **0.2.1-rc.5 与 0.2.2 线低于新下限**：engines-first 宿主按 `engines.dsh` 单独裁决 ⇒ 拒载；出路 = 升级 dsh ≥ 0.2.3-alpha.2（npm 上 0.4.0 及更早的插件版本仍可在旧宿主上使用，版本并存不冲突）。下限抬升是声明修正而非回归：0.5.0 的 lookup 面在旧宿主上无法工作。0.2.2 线（alpha.2/alpha.3/rc.1）在 0.4.x 时期做过逐符号快查（2026-11-07，两版 pass）并登记过未验证缺口——自 0.5.0 起该线低于下限不再放行，缺口登记随之失效。
 - **npm 上 0.2.3-alpha.2 已发布**（2026-11-28 `npm view @deepseek-ai/dsh versions`）⇒ CI 与 release 工作流的 npm 列钉 `DSH_SPEC=@deepseek-ai/dsh@0.2.3-alpha.2`，保持严格门。
 - **两代宿主校验语义（不变）**：0.2.1 线起（rc.2 世代）宿主为 engines-first——manifest 声明 `engines.dsh` 时由它单独裁决（`includePrerelease:true`），peerDependencies 不参与；0.2.0 及更早为 peer-only——忽略 engines、按 peerDependencies 裁决，旧宿主上 **host 半拒载、UI 半照常载入**，识别特征 = 「Git 入口在、状态永远『检查中』、所有 git/* RPC 失败」。出路：升级 dsh ≥ 0.2.3-alpha.2，或 `dsh plugin allow-version` + `--accept-risk` 豁免（风险自担：豁免只救 host 半装载，运行期行为未验证）。
 - **peer 加法对齐**：peerDependencies 追加 0.2.3 线（dsh-llm / dsh-timeout / dsh-typert-protocol：`^0.2.1-rc.5 || ^0.2.2-alpha.2 || ^0.2.3-alpha.2`；cordis：追加 `~4.2.0-alpha.1`），旧区间保留——engines 才是 engines-first 宿主的真实闸门，peer 只服务 peer-only 世代的安装期裁决，收窄区间没有 gate 覆盖。
@@ -235,7 +235,7 @@ host 服务的 Config（schemastery；profile 层补丁示例）：
 pnpm --dir dsh-git-plugin install         # workspace 安装
 pnpm --dir dsh-git-plugin run typecheck   # host tsdown 构建（含 typert 生成产物）+ 根聚合 / host 面 / client 面 tsc
 pnpm --dir dsh-git-plugin run build       # host typert/remote 产物 + client bundle + 单包发布面一致性检查
-pnpm --dir dsh-git-plugin test            # vitest run（73 文件 = 33 host + 38 client（tests/client）+ 2 root；1303 用例，0.5.0 实测——解析器快照、真仓库集成、合规守卫）
+pnpm --dir dsh-git-plugin test            # vitest run（77 文件 = 33 host + 42 client（tests/client）+ 2 root；1388 用例，0.5.0 实测——解析器快照、真仓库集成、合规守卫）
 pnpm --dir dsh-git-plugin run verify:load   # 全断言联调：构建 → 单包直装 → web 启动 → RPC 往返（status/commit 链路、strict 注册判别）
 pnpm --dir dsh-git-plugin run verify:install  # 发布门禁（两相）：working-copy 相——全新 DSH_HOME/profile → 单条 packages/host 安装 → dump-config 单行 insert → web → status() ready → HTML 含单包 client 条目；clean-clone 相——git clone 本仓库（取已提交 HEAD）→ pnpm install --frozen-lockfile + build → 同一断言链
 ```
@@ -298,7 +298,7 @@ DSH_BIN=<dsh包根>/lib/bin.js node scripts/verify-install.mjs       # 现成可
 - **事件传输 = `followStatus` 流 + 写后失效**：dsh 对出树插件无事件广播（spec §②），状态经 typert stream 推送
   （`.git/index` / `.git/HEAD` / 仓库根 depth 0 的 fs watch + 150ms 防抖 + ≤60s 兜底轮询）——嵌套目录下的改动
   只能由兜底轮询捕获。
-- **多 session 单仓库口径与写保护**：0.5.0 起读写同源——每个请求显式携带会话作用域（wire `gitRepoScopeId` → ScopeResolver 解析），状态面按会话分片、面板跟随在屏会话；写作用域缺失或不可解析时 fail-closed 拒绝（工具无 agent 上下文 ⇒ `git/scope-required` no-session-context；会话/目录不可解析 ⇒ `git/scope-unavailable`）。0.4.1 的进程级写守卫（`writeGuard`）已删除——逐请求 scope 下无歧义可守，保留会误拒多会话写。`autoFetch` 仍在 override 空时暂停（按活跃会话重设计归 Phase 3）。子模块仓库不展开。
+- **多 session 单仓库口径与写保护**：0.5.0 起读写同源——每个请求显式携带会话作用域（wire `gitRepoScopeId` → ScopeResolver 解析），状态面按会话分片、面板跟随在屏会话；写作用域缺失或不可解析时 fail-closed 拒绝（工具无 agent 上下文 ⇒ `git/scope-required` no-session-context；会话/目录不可解析 ⇒ `git/scope-unavailable`）。原 0.4.1 Phase 0 的进程级写守卫（`writeGuard`）已删除——逐请求 scope 下无歧义可守，保留会误拒多会话写。`autoFetch` 仍在 override 空时暂停（按活跃会话重设计归 Phase 3）。子模块仓库不展开。
 - **命令面板/全局快捷键**（清单 51）：**已交付客户端半**——'/' 菜单贡献「打开变更面板」「提交图」
   （纯 UI 动作，`ctx.commandUi.register`）+ 全局快捷键 `Ctrl/Cmd+Shift+E` / `Ctrl/Cmd+Shift+G`
   （`ctx.shortcuts.register`；可在 dsh 设置 → 快捷键改键，命令自动进快捷键参考页）。仍存的限制：
