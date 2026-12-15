@@ -14,6 +14,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ChangeRow } from '../changes-view-model.js'
 import type { AttributionBadgeView } from '../checkpoint-view.js'
 import type { NS } from '../locales.js'
+import { RowActionsMenu, changeRowActionItems } from './RowActionsMenu.js'
 
 export interface ChangeCardProps {
   /** 行渲染模型（组 + 动作可见性已折算）。 */
@@ -128,43 +129,25 @@ export function ChangeCard(props: ChangeCardProps): ReactNode {
           <Counts row={row} />
         </button>
         <span className='dsh-git-change-card__actions' data-git-change-actions=''>
-          {row.actions.unstage && (
-            <button type='button' className='dsh-git-change-card__action' data-git-change-action='unstage' onClick={onUnstage}>
-              {t('changes.unstage')}
-            </button>
-          )}
-          {row.actions.stage && (
-            <button type='button' className='dsh-git-change-card__action' data-git-change-action='stage' onClick={onStage}>
-              {t('changes.stage')}
-            </button>
-          )}
-          {row.actions.discard && (
-            <button type='button' className='dsh-git-change-card__action' data-git-change-action='discard' onClick={onDiscard}>
-              {t('changes.discard')}
-            </button>
-          )}
-          {onHistory !== undefined && (
-            <button
-              type='button'
-              className='dsh-git-change-card__action'
-              data-git-change-action='history'
-              aria-label={t('changes.fileHistory')}
-              onClick={onHistory}
-            >
-              {t('changes.fileHistory')}
-            </button>
-          )}
-          {change.submodule && onSubmoduleDetails !== undefined && (
-            <button
-              type='button'
-              className='dsh-git-change-card__action'
-              data-git-change-action='submodule'
-              aria-label={t('submodule.details')}
-              onClick={onSubmoduleDetails}
-            >
-              {t('submodule.details')}
-            </button>
-          )}
+          {/* UI 批次 D · WS-B：文字动作（取消暂存 / 暂存 / 丢弃 / 文件历史 / 子模块详情）
+              收进 ⋯ 溢出菜单；行级快捷键 Space / Delete 仍由父级 onRowKeyDown 在本卡片
+              主按钮（data-git-change-toggle）上接管。 */}
+          <RowActionsMenu
+            surface='change'
+            t={t}
+            items={changeRowActionItems(
+              row.actions,
+              { history: onHistory !== undefined, submodule: change.submodule && onSubmoduleDetails !== undefined },
+              t,
+            )}
+            onSelect={(id) => {
+              if (id === 'unstage') onUnstage()
+              else if (id === 'stage') onStage()
+              else if (id === 'discard') onDiscard()
+              else if (id === 'history') onHistory?.()
+              else if (id === 'submodule') onSubmoduleDetails?.()
+            }}
+          />
         </span>
       </div>
       {expanded && diffArea !== undefined && (

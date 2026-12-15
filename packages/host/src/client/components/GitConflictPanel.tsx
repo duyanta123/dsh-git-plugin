@@ -41,6 +41,7 @@ import {
 import type { ConflictRowView, ContinueState } from '../conflict-view-model.js'
 import { GitConfirmDialog } from './GitConfirmDialog.js'
 import { GitErrorNotice } from './GitErrorNotice.js'
+import { RowActionsMenu, conflictRowActionItems } from './RowActionsMenu.js'
 
 export interface GitConflictPanelProps {
   /** false = 不渲染（父层条件挂载——stash 面板同款；关闭即重置内部状态）。 */
@@ -258,54 +259,24 @@ export function GitConflictPanel(props: GitConflictPanelProps): ReactNode {
       )}
       {selected !== undefined ? (
         <div className='dsh-git-conflict__actions' data-git-conflict-actions={selected.path}>
-          {selected.ddSymmetric ? (
-            <>
-              <button
-                type='button'
-                className='dsh-git-conflict__dd'
-                data-git-conflict-dd=''
-                disabled={busy}
-                onClick={() => { runDdAccept(selected) }}
-              >
-                {busyKind === 'resolve' ? t('conflict.resolving') : t('conflict.ddAccept')}
-              </button>
-              {ddArmed === selected.path && (
-                <p className='dsh-git-conflict__dd-hint' data-git-conflict-dd-hint=''>
-                  {t('conflict.ddConfirmHint')}
-                </p>
-              )}
-            </>
-          ) : (
-            <>
-              <button
-                type='button'
-                className='dsh-git-conflict__side'
-                data-git-conflict-ours=''
-                disabled={!selected.oursEnabled || busy}
-                onClick={() => { runResolve(selected, 'ours') }}
-              >
-                {t('conflict.ours')}
-              </button>
-              <button
-                type='button'
-                className='dsh-git-conflict__side'
-                data-git-conflict-theirs=''
-                disabled={!selected.theirsEnabled || busy}
-                onClick={() => { runResolve(selected, 'theirs') }}
-              >
-                {t('conflict.theirs')}
-              </button>
-            </>
+          {/* UI 批次 D · WS-B：严格全收——接受删除 / 保留我方 / 采用对方 / 标记已解决
+              全部进 ⋯ 溢出菜单；dd 两段式确认提示（__dd-hint）留在菜单外。 */}
+          <RowActionsMenu
+            surface='conflict'
+            t={t}
+            items={conflictRowActionItems(selected, busy, busyKind === 'resolve', t)}
+            onSelect={(id) => {
+              if (id === 'dd-accept') runDdAccept(selected)
+              else if (id === 'ours') runResolve(selected, 'ours')
+              else if (id === 'theirs') runResolve(selected, 'theirs')
+              else if (id === 'mark-resolved') runMarkResolved(selected)
+            }}
+          />
+          {selected.ddSymmetric && ddArmed === selected.path && (
+            <p className='dsh-git-conflict__dd-hint' data-git-conflict-dd-hint=''>
+              {t('conflict.ddConfirmHint')}
+            </p>
           )}
-          <button
-            type='button'
-            className='dsh-git-conflict__mark'
-            data-git-conflict-mark=''
-            disabled={busy}
-            onClick={() => { runMarkResolved(selected) }}
-          >
-            {t('conflict.markResolved')}
-          </button>
         </div>
       ) : (
         rows.length > 0 && (

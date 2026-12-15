@@ -526,6 +526,8 @@ export const gitZh = {
   'common.reload': '刷新页面',
   'common.details': '详情',
   'common.close': '关闭',
+  // UI 批次 D · WS-B：密集行文字动作的 ⋯ 溢出菜单触发器可访问名。
+  'common.moreActions': '更多操作',
   // ── UI 批次 C5/C6：提交对话框脏态关闭确认（4 键）+ 成功播报（变更面板 3 键 /
   //    header 直跑 5 键；直推复用既有 push.done）──
   'commit.close.title': '放弃这次提交？',
@@ -1053,6 +1055,8 @@ export const gitEn = {
   'common.reload': 'Reload page',
   'common.details': 'Details',
   'common.close': 'Close',
+  // UI batch D · WS-B: accessible name of the dense-row `⋯` overflow trigger.
+  'common.moreActions': 'More actions',
   // ── UI batch C5/C6: commit-dialog dirty-close confirm (4 keys) + success
   //    announcements (3 changes-panel keys / 5 header direct-run keys; the direct push
   //    reuses the existing push.done) ──

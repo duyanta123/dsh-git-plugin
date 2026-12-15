@@ -3191,3 +3191,24 @@
   color: var(--dsw-alias-label-primary);
   font-size: var(--dsw-font-s-14-font-size);
 }
+
+/* ── UI 批次 D · WS-B：密集行文字动作收进 ⋯ 溢出菜单（触发按钮）──
+ * 命中区保持 ≥24px（D1a 同口径，⋯ 字形宽度不足 24px 故补 min-width）。 */
+.dsh-git-overflow-trigger {
+  flex: none;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  cursor: pointer;
+  padding: 0 6px;
+  min-height: 24px;
+  min-width: 24px;
+}
+
+.dsh-git-overflow-trigger:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}

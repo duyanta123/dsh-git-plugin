@@ -41,6 +41,7 @@ import {
 } from '../stash-view-model.js'
 import { GitConfirmDialog } from './GitConfirmDialog.js'
 import { GitErrorNotice } from './GitErrorNotice.js'
+import { RowActionsMenu, stashRowActionItems } from './RowActionsMenu.js'
 
 // ── Phase 2·client：stash 三连的载荷类型（泛型签名拆行别名——check-locale 的行级
 // JSX 扫描会把「同一行内 `>`…`<` 相邻」误判成裸文本，拆行规避）。 ──
@@ -175,24 +176,16 @@ export function GitStashPanel(props: GitStashPanelProps): ReactNode {
                   <li key={row.index} className='dsh-git-changes__stash-item' data-git-changes-stash-item={row.index}>
                     <span className='dsh-git-changes__stash-message'>{row.message}</span>
                     <span className='dsh-git-changes__stash-oid'>{row.shortOid}</span>
-                    <button
-                      type='button'
-                      className='dsh-git-changes__stash-action'
-                      data-git-changes-stash-pop=''
-                      disabled={stashBusy}
-                      onClick={() => { runStashPop(entry) }}
-                    >
-                      {t('stash.pop')}
-                    </button>
-                    <button
-                      type='button'
-                      className='dsh-git-changes__stash-action'
-                      data-git-changes-stash-drop=''
-                      disabled={stashBusy}
-                      onClick={() => { setPendingDrop(entry) }}
-                    >
-                      {t('stash.drop')}
-                    </button>
+                    {/* UI 批次 D · WS-B：应用 / 删除收进 ⋯ 溢出菜单（busy 时菜单项禁用）。 */}
+                    <RowActionsMenu
+                      surface='stash'
+                      t={t}
+                      items={stashRowActionItems(stashBusy, t)}
+                      onSelect={(id) => {
+                        if (id === 'pop') runStashPop(entry)
+                        else if (id === 'drop') setPendingDrop(entry)
+                      }}
+                    />
                   </li>
                 )
               })}

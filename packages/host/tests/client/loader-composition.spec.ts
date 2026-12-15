@@ -28,19 +28,29 @@
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import gitRemote from 'dsh-gitkit/remote'
 import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   GATEWAY_UNAVAILABLE, GIT_NAMESPACE_METHODS, GIT_SCOPE_EXEMPT_METHODS, GIT_SCOPE_METHODS,
   createGitRpcClient,
 } from '../../src/client/remote/mount.ts'
 import { ERROR_MAP, GATEWAY_MAP, REFRESH_HINT_CODES, UNAVAILABLE_CODES, errorMapEntry } from '../../src/client/error-map.ts'
 import { headerMenuItems, headerViewModel } from '../../src/client/ui-model.ts'
+import {
+  ROW_ACTION_DANGER_SEPARATOR_ID, buildRowActionEntries, changeRowActionItems,
+  conflictRowActionItems, stashRowActionItems,
+} from '../../src/client/components/RowActionsMenu.tsx'
 import type { GitStatusSourceState } from '../../src/client/store/git-status-source.ts'
 import type { GitStatusSnapshot } from 'dsh-gitkit/types'
+import { zhT } from './support.ts'
 
 import type { GitRemoteContext } from '../../src/client/remote/mount.ts'
+
+// UI 批次 D · WS-B：RowActionsMenu 运行期只从 ui-primitives 取 Menu（桩提供 anchor），
+// MenuItem/MenuEntry 为 type-only 导入；菜单内容断言走纯函数（见文末 describe）。
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => (await import('./support.ts')).uiPrimitivesStub())
 
 /**
  * 假 Context（生产读法）：命名空间经 `ctx.get('remote.git')` 领取——`ctx.remote.git`
@@ -356,6 +366,168 @@ describe('M10 提交链路 UI 桩接线（无未加载桩行，ask ①/②）', 
     const items = headerMenuItems(headerViewModel(state))
     expect(items.map((item) => item.id)).toEqual(['init-repo'])
     expect(items.every((item) => item.enabled)).toBe(true)
+  })
+})
+
+// =====================================================================
+// UI 批次 D · WS-B — 密集行文字动作收进 ⋯ 溢出菜单（D1b）。
+// Menu 桩只渲染 anchor（菜单项在静态渲染中不可见）——菜单内容一律用纯函数
+// （buildRowActionEntries / changeRowActionItems / stashRowActionItems /
+// conflictRowActionItems）或源码锚断言，不靠 SSR。
+// =====================================================================
+
+/** 真词典 t（zh 权威；test-only 断言用）。 */
+const menuT = zhT as unknown as TranslateNS<'git'>
+
+describe('WS-B 行内溢出菜单 — 纯函数菜单内容 + 源码锚', () => {
+  it('changeRowActionItems：取消暂存 / 暂存 / 丢弃 / 文件历史 / 子模块详情，仅 discard 为 danger', () => {
+    const unstaged = changeRowActionItems(
+      { stage: true, unstage: false, discard: true },
+      { history: true, submodule: false },
+      menuT,
+    )
+    expect(unstaged).toEqual([
+      { id: 'stage', label: '暂存' },
+      { id: 'discard', label: '丢弃', danger: true },
+      { id: 'history', label: '文件历史' },
+    ])
+    // 子模块行追加 submodule 项；无 onHistory 装配时 history 缺席。
+    const submodule = changeRowActionItems(
+      { stage: true, unstage: false, discard: true },
+      { history: false, submodule: true },
+      menuT,
+    )
+    expect(submodule.map((item) => item.id)).toEqual(['stage', 'discard', 'submodule'])
+    expect(submodule.at(-1)).toEqual({ id: 'submodule', label: '子模块详情' })
+    // staged 组仅 unstage（无 discard）。
+    const staged = changeRowActionItems(
+      { stage: false, unstage: true, discard: false },
+      { history: true, submodule: false },
+      menuT,
+    )
+    expect(staged).toEqual([
+      { id: 'unstage', label: '取消暂存' },
+      { id: 'history', label: '文件历史' },
+    ])
+  })
+
+  it('buildRowActionEntries：≥3 项在破坏性项前插 separator；<3 项不插；disabled 仅 true 时透传', () => {
+    // 3 项 + danger ⇒ 在 discard 前插一条 separator（id 固定）。
+    const entries = buildRowActionEntries(changeRowActionItems(
+      { stage: true, unstage: false, discard: true },
+      { history: true, submodule: false },
+      menuT,
+    ))
+    expect(entries).toEqual([
+      { id: 'stage', label: '暂存' },
+      { type: 'separator', id: ROW_ACTION_DANGER_SEPARATOR_ID },
+      { id: 'discard', label: '丢弃', danger: true },
+      { id: 'history', label: '文件历史' },
+    ])
+    // 3 项但无 danger ⇒ 不插 separator。
+    const noDanger = buildRowActionEntries(changeRowActionItems(
+      { stage: false, unstage: true, discard: false },
+      { history: true, submodule: true },
+      menuT,
+    ))
+    expect(noDanger.some((entry) => 'type' in entry && entry.type === 'separator')).toBe(false)
+    expect(noDanger.map((entry) => entry.id)).toEqual(['unstage', 'history', 'submodule'])
+    // 2 项 + danger（stash）⇒ 项数不足 3，不插 separator。
+    expect(buildRowActionEntries(stashRowActionItems(false, menuT))).toEqual([
+      { id: 'pop', label: '应用' },
+      { id: 'drop', label: '删除', danger: true },
+    ])
+    // disabled:true 透传；busy 时 stash 整组禁用。
+    expect(buildRowActionEntries(stashRowActionItems(true, menuT))).toEqual([
+      { id: 'pop', label: '应用', disabled: true },
+      { id: 'drop', label: '删除', danger: true, disabled: true },
+    ])
+  })
+
+  it('stashRowActionItems：应用 / 删除（drop 为 danger），busy 时两项均 disabled', () => {
+    expect(stashRowActionItems(false, menuT)).toEqual([
+      { id: 'pop', label: '应用', disabled: false },
+      { id: 'drop', label: '删除', danger: true, disabled: false },
+    ])
+    expect(stashRowActionItems(true, menuT).every((item) => item.disabled === true)).toBe(true)
+  })
+
+  it('conflictRowActionItems：严格全收——DD 对称行收为 dd-accept(danger)+mark-resolved；非对称行 ours/theirs/mark-resolved', () => {
+    const dd = { ddSymmetric: true, oursEnabled: false, theirsEnabled: false }
+    expect(conflictRowActionItems(dd, false, false, menuT)).toEqual([
+      { id: 'dd-accept', label: '接受删除（双方均已删除，两向同效）', danger: true, disabled: false },
+      { id: 'mark-resolved', label: '我已手动编辑，标记已解决', disabled: false },
+    ])
+    // resolve 在途时 dd 文案切 conflict.resolving（原按钮行为保真）；busy 整组禁用。
+    expect(conflictRowActionItems(dd, true, true, menuT)).toEqual([
+      { id: 'dd-accept', label: '处理中…', danger: true, disabled: true },
+      { id: 'mark-resolved', label: '我已手动编辑，标记已解决', disabled: true },
+    ])
+    // UU：双侧可用；无 danger（2 项以上也不出现 separator）。
+    const uu = { ddSymmetric: false, oursEnabled: true, theirsEnabled: true }
+    expect(conflictRowActionItems(uu, false, false, menuT)).toEqual([
+      { id: 'ours', label: '保留我方（ours）', disabled: false },
+      { id: 'theirs', label: '采用对方（theirs）', disabled: false },
+      { id: 'mark-resolved', label: '我已手动编辑，标记已解决', disabled: false },
+    ])
+    // 单侧存在（AU）：不可用侧禁用（不可向禁用原样保真）。
+    const au = { ddSymmetric: false, oursEnabled: true, theirsEnabled: false }
+    expect(conflictRowActionItems(au, false, false, menuT).map((item) => [item.id, item.disabled])).toEqual([
+      ['ours', false], ['theirs', true], ['mark-resolved', false],
+    ])
+    expect(conflictRowActionItems(uu, true, false, menuT).every((item) => item.disabled === true)).toBe(true)
+    expect(buildRowActionEntries(conflictRowActionItems(dd, false, false, menuT))
+      .some((entry) => 'type' in entry && entry.type === 'separator')).toBe(false)
+  })
+
+  it('源码锚：RowActionsMenu 契约（触发器/三属性/portal+align=end+dense/type-only 导入/纯符号 ⋯）', async () => {
+    const menu = await readText(clientSrc('components/RowActionsMenu.tsx'))
+    expect(menu).toContain("import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'")
+    expect(menu).toContain("import type { MenuEntry, MenuItem } from '@deepseek-ai/dsh-client-ui-primitives'")
+    expect(menu).toContain("className='dsh-git-overflow-trigger'")
+    expect(menu).toContain("data-git-row-actions=''")
+    expect(menu).toContain('data-git-row-actions-surface={surface}')
+    expect(menu).toContain("aria-haspopup='menu'")
+    expect(menu).toContain('aria-expanded={open}')
+    expect(menu).toContain("aria-label={t('common.moreActions')}")
+    expect(menu).toContain("{'⋯'}")
+    expect(menu).toContain('\n      portal\n')
+    expect(menu).toContain("\n      align='end'\n")
+    expect(menu).toContain('\n      dense\n')
+    expect(menu).not.toContain('\n      compact\n')
+    expect(menu).toContain("export type RowActionsSurface = 'change' | 'stash' | 'conflict'")
+  })
+
+  it('源码锚：三处挂载面接线 + 行内旧动作按钮锚收口 + checkpoint 恢复例外不外扩', async () => {
+    const changeCard = await readText(clientSrc('components/ChangeCard.tsx'))
+    expect(changeCard).toContain("<RowActionsMenu")
+    expect(changeCard).toContain("surface='change'")
+    expect(changeCard).not.toContain('data-git-change-action=')
+    expect(changeCard).toContain("data-git-change-toggle=''")
+
+    const stash = await readText(clientSrc('components/GitStashPanel.tsx'))
+    expect(stash).toContain("surface='stash'")
+    expect(stash).toContain('stashRowActionItems(stashBusy, t)')
+    expect(stash).not.toContain("data-git-changes-stash-pop=''")
+    expect(stash).not.toContain("data-git-changes-stash-drop=''")
+
+    const conflict = await readText(clientSrc('components/GitConflictPanel.tsx'))
+    expect(conflict).toContain("surface='conflict'")
+    expect(conflict).toContain('conflictRowActionItems(selected, busy, busyKind === \'resolve\', t)')
+    for (const retired of ['data-git-conflict-ours', 'data-git-conflict-theirs', 'data-git-conflict-dd=', 'data-git-conflict-mark']) {
+      expect(conflict, `conflict 行内动作锚应已收进菜单: ${retired}`).not.toContain(retired)
+    }
+    expect(conflict).toContain('data-git-conflict-dd-hint')
+
+    // 行级快捷键守卫（WS-B 伴生修复）：只在 target 是行主按钮时接管 Space/Delete。
+    const changesTab = await readText(clientSrc('components/GitChangesTab.tsx'))
+    expect(changesTab).toContain('target instanceof HTMLButtonElement')
+    expect(changesTab).toContain("target.dataset['gitChangeToggle'] === undefined")
+
+    // checkpoint「恢复此回合」例外：保持可见按钮、不建单项 ⋯ 菜单。
+    const checkpoint = await readText(clientSrc('components/GitCheckpointTimeline.tsx'))
+    expect(checkpoint).toContain("data-git-checkpoint-restore=''")
+    expect(checkpoint).not.toContain('RowActionsMenu')
   })
 })
 

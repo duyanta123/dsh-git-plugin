@@ -511,7 +511,12 @@ function GitChangesTabBody(props: GitChangesTabBodyProps): ReactNode {
    */
   const onRowKeyDown = (row: ChangeRow, event: ReactKeyboardEvent): void => {
     const target = event.target
-    if (target instanceof HTMLInputElement && target.type === 'checkbox') return
+    // UI 批次 D · WS-B（伴生修复）：只在 target 是行主按钮（data-git-change-toggle，
+    // 见 ChangeCard.tsx）时接管 Space/Delete。菜单浮层虽 portal 到 document.body，
+    // React 合成事件仍沿 React 树冒泡回卡片的 onKeyDown——不限定 target 时，菜单行的
+    // keydown 会被 preventDefault() 并改写成「切换暂存」，菜单项因此点不动（React 18
+    // 在根容器监听，早于 Menu 的 document 监听，Menu 见 defaultPrevented 直接放弃）。
+    if (!(target instanceof HTMLButtonElement) || target.dataset['gitChangeToggle'] === undefined) return
     if (event.key === ' ') {
       event.preventDefault() // 阻断行按钮的 Space 原生激活（激活语义让位给暂存切换）
       onCheck(row)
