@@ -349,3 +349,50 @@ export function processFromHookError(error: GitErrorLike | null): ProcessOutputV
     truncated: stderr.length > PROCESS_TAIL_MAX_CHARS,
   }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// UI 批次 C6：脏态关闭守卫纯函数缝（WS-E 从 GitCommitDialog 原样抽出）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 提交对话框脏态判据输入（C6）。skipHooks 不是入参——勾选无文本输入，丢失代价可忽略。 */
+export interface CommitDialogDirtyInput {
+  /** `commitDialogView(...).messageEmpty`（trim 口径，与提交闸同源）。 */
+  messageEmpty: boolean
+  amend: boolean
+  /** `trailerLines(trailers).length`（空白行剔除——与实际入参同源）。 */
+  trailerCount: number
+  /** 护栏豁免勾选态（protected override）。 */
+  overrideAcknowledged: boolean
+}
+
+/**
+ * 提交对话框脏态判据：`!messageEmpty || amend || trailerCount > 0 || overrideAcknowledged`。
+ * 原 GitCommitDialog 的 `isDirty` 闭包逐义抽出（行为保真：仅换实现来源）。
+ */
+export function commitDialogDirty(input: CommitDialogDirtyInput): boolean {
+  return !input.messageEmpty || input.amend || input.trailerCount > 0 || input.overrideAcknowledged
+}
+
+/** 关闭请求裁决：'blocked' = 在途禁止关闭；'close' = 直接关；'confirm' = 脏态弹确认。 */
+export type CommitCloseDecision = 'blocked' | 'close' | 'confirm'
+
+/** 关闭请求裁决输入。 */
+export interface CommitCloseDecisionInput {
+  pending: CommitPending
+  /** 终态（已提交）——提交已落库，无可丢输入。 */
+  succeeded: boolean
+  dirty: boolean
+}
+
+/**
+ * 关闭请求裁决（Esc / 遮罩 / 关闭钮 / 取消四处同走）：
+ * - `pending !== false`（在途）恒 'blocked'；
+ * - 终态（succeeded）或非脏态 'close'；
+ * - 其余脏且非终态 'confirm'（D-001 口径：弹脏态关闭确认）。
+ * 原 GitCommitDialog 的 `requestClose` 闭包逐义抽出（行为保真：仅换实现来源）。
+ */
+export function commitCloseDecision(input: CommitCloseDecisionInput): CommitCloseDecision {
+  if (input.pending !== false) return 'blocked'
+  if (input.succeeded || !input.dirty) return 'close'
+  return 'confirm'
+}

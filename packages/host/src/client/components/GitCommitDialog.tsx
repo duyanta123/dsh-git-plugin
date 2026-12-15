@@ -66,8 +66,9 @@ import type { CommitScanResult, GeneratedCommitMessage, GitIdentityResult, GitSt
 import type { GitCommitDialogFace, HeadCommitInfo } from '../commit-dialog-face.js'
 import type { CommitDialogView, CommitPending, GuardScanPhase, GuardScanView, ProcessOutputView } from '../commit-view-model.js'
 import {
-  commitAllowedByGuard, commitDialogView, commitOptionsOf, guardScanView, invalidTrailerLine,
-  processFromHookError, processOutputView, pushOptionsOf, trailerLines, violationsSignature,
+  commitAllowedByGuard, commitCloseDecision, commitDialogDirty, commitDialogView, commitOptionsOf,
+  guardScanView, invalidTrailerLine, processFromHookError, processOutputView, pushOptionsOf,
+  trailerLines, violationsSignature,
 } from '../commit-view-model.js'
 import type { GitErrorLike, RemoteResult } from '../remote/mount.js'
 import type { ErrorAction } from '../error-map.js'
@@ -693,16 +694,22 @@ export function GitCommitDialog(props: GitCommitDialogProps): ReactNode {
   const guard = guardScanView(scanPhase, scan)
   const busyLabel = t(BUSY_LABEL_KEYS[pending === false ? 'pull' : pending])
 
-  // ── UI 批次 C6：脏态关闭守卫 ──
+  // ── UI 批次 C6：脏态关闭守卫（判据/裁决收敛到 commit-view-model 纯函数）──
   // isDirty = 消息非空 || amend || trailers 非空 || 护栏豁免勾选。消息空判复用
   // view.messageEmpty（trim 口径，与提交闸同源），trailers 复用 trailerLines（空白行
   // 剔除——与实际入参同源）。skipHooks 不计入（勾选无文本输入，丢失代价可忽略）。
-  const isDirty = !view.messageEmpty || amend || trailerLines(trailers).length > 0 || overrideAcknowledged
+  const dirty = commitDialogDirty({
+    messageEmpty: view.messageEmpty,
+    amend,
+    trailerCount: trailerLines(trailers).length,
+    overrideAcknowledged,
+  })
   /** 关闭请求守卫（Esc / 遮罩 / 关闭钮 / 取消四处同走）：在途直接禁止关闭；终态或非脏态
    *  直接关（终态提交已落库，无可丢输入）；其余脏态弹确认（D-001 口径）。 */
   const requestClose = (): void => {
-    if (pending !== false) return
-    if (view.succeeded || !isDirty) {
+    const decision = commitCloseDecision({ pending, succeeded: view.succeeded, dirty })
+    if (decision === 'blocked') return
+    if (decision === 'close') {
       onClose()
       return
     }

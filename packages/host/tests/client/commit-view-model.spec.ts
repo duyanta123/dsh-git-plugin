@@ -11,6 +11,8 @@ import {
   CONVENTIONAL_HINT_RE,
   amendRewritesPushedHistory,
   commitAllowedByGuard,
+  commitCloseDecision,
+  commitDialogDirty,
   commitDialogView,
   commitOptionsOf,
   guardScanView,
@@ -21,6 +23,7 @@ import {
   trailerLines,
   violationsSignature,
 } from '../../src/client/commit-view-model.ts'
+import type { CommitDialogDirtyInput } from '../../src/client/commit-view-model.ts'
 
 function mkSnapshot(overrides: Partial<GitStatusSnapshot> = {}): GitStatusSnapshot {
   return {
@@ -415,5 +418,87 @@ describe('评审修复③：豁免 TOCTOU 闸——violationsSignature + 签名�
   it('overrideSignature 缺省 → 既有两参语义零变化；scan null → 放行不变', () => {
     expect(commitAllowedByGuard(envScan, true)).toBe(true)
     expect(commitAllowedByGuard(null, false)).toBe(true)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// UI 批次 D · WS-E：C6 脏态关闭守卫纯函数（commitDialogDirty / commitCloseDecision）
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('UI 批次 D · WS-E：commitDialogDirty 脏态判据（8 行真值表）', () => {
+  // [messageEmpty, amend, trailerCount, overrideAcknowledged, expected]
+  const ROWS: ReadonlyArray<readonly [boolean, boolean, number, boolean, boolean]> = [
+    [true, false, 0, false, false], // 全净：空消息 + 非 amend + 无 trailer + 未勾选豁免
+    [false, false, 0, false, true], // 消息非空
+    [true, true, 0, false, true], // amend
+    [true, false, 1, false, true], // trailer 非空
+    [true, false, 0, true, true], // 护栏豁免勾选
+    [false, true, 0, false, true], // 消息 + amend
+    [true, true, 2, true, true], // amend + trailers + 豁免
+    [true, false, 3, true, true], // trailers + 豁免
+  ]
+
+  it.each(ROWS)(
+    'messageEmpty=%s amend=%s trailerCount=%d overrideAcknowledged=%s ⇒ %s',
+    (messageEmpty, amend, trailerCount, overrideAcknowledged, expected) => {
+      expect(commitDialogDirty({ messageEmpty, amend, trailerCount, overrideAcknowledged })).toBe(expected)
+    },
+  )
+
+  it('OR 公式全组合核对（16 组合与 !messageEmpty || amend || trailerCount>0 || overrideAcknowledged 一致）', () => {
+    for (let mask = 0; mask < 16; mask++) {
+      const input: CommitDialogDirtyInput = {
+        messageEmpty: (mask & 1) === 0,
+        amend: (mask & 2) !== 0,
+        trailerCount: (mask & 4) === 0 ? 0 : 1 + ((mask >> 2) & 3),
+        overrideAcknowledged: (mask & 8) !== 0,
+      }
+      expect(
+        commitDialogDirty(input),
+        JSON.stringify(input),
+      ).toBe(!input.messageEmpty || input.amend || input.trailerCount > 0 || input.overrideAcknowledged)
+    }
+  })
+
+  it('skipHooks 不是入参：类型面拒绝 + 运行期多余键不使空对话框变脏', () => {
+    // 类型面：CommitDialogDirtyInput 键集不含 skipHooks（若加入则下面赋值类型报错）。
+    type DirtyKeys = keyof CommitDialogDirtyInput
+    const skipHooksNotAKey: 'skipHooks' extends DirtyKeys ? never : true = true
+    expect(skipHooksNotAKey).toBe(true)
+    // 运行期：全净入参 + skipHooks:true 仍为 false（勾选无文本输入，不构成脏态）。
+    const withSkipHooks = {
+      messageEmpty: true, amend: false, trailerCount: 0, overrideAcknowledged: false, skipHooks: true,
+    }
+    expect(commitDialogDirty(withSkipHooks)).toBe(false)
+  })
+})
+
+describe('UI 批次 D · WS-E：commitCloseDecision 关闭裁决', () => {
+  const PENDING_VALUES = ['commit', 'push', 'fetch', 'pull'] as const
+
+  it("在途（pending !== false 全值）⇒ 恒 'blocked'（与 succeeded/dirty 无关）", () => {
+    for (const pending of PENDING_VALUES) {
+      for (const succeeded of [true, false]) {
+        for (const dirty of [true, false]) {
+          expect(
+            commitCloseDecision({ pending, succeeded, dirty }),
+            `pending=${pending} succeeded=${succeeded} dirty=${dirty}`,
+          ).toBe('blocked')
+        }
+      }
+    }
+  })
+
+  it("终态（pending=false + succeeded=true）⇒ 'close'（脏态也直接关——提交已落库）", () => {
+    expect(commitCloseDecision({ pending: false, succeeded: true, dirty: true })).toBe('close')
+    expect(commitCloseDecision({ pending: false, succeeded: true, dirty: false })).toBe('close')
+  })
+
+  it("非脏态（pending=false + dirty=false）⇒ 'close'（未终态也直接关）", () => {
+    expect(commitCloseDecision({ pending: false, succeeded: false, dirty: false })).toBe('close')
+  })
+
+  it("脏且非终态（pending=false + succeeded=false + dirty=true）⇒ 'confirm'（弹脏态关闭确认）", () => {
+    expect(commitCloseDecision({ pending: false, succeeded: false, dirty: true })).toBe('confirm')
   })
 })
