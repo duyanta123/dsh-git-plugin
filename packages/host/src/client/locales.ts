@@ -97,6 +97,8 @@ export const gitZh = {
   // P3-4（v2 plan §10）：死键 'graph.head' 双删——无 t('graph.head') 调用；detached
   // 判别值在消费方以字面量 'HEAD' 表达（graph-view-model rowRefChips 同注释）。
   'graph.loadMore': '加载更多提交…',
+  // UI 批次 D · WS-C：图分页的键盘可达按钮文案（与在途段落的 graph.loadMore 键分置）。
+  'graph.loadMoreAction': '加载更多提交',
   'graph.noCommits': '没有提交。',
   'graph.loading': '加载中…',
   // UI 批次 C1：会话钩子三态（无会话坐标 / 池终结 disposeAll）。
@@ -622,6 +624,8 @@ export const gitEn = {
   // t('graph.head') call exists; the detached marker is the literal 'HEAD' at the
   // consumers (rowRefChips/detailViewModel keep their own comment).
   'graph.loadMore': 'Loading more commits…',
+  // UI batch D · WS-C: label of the keyboard-reachable graph pagination button.
+  'graph.loadMoreAction': 'Load more commits',
   'graph.noCommits': 'No commits.',
   'graph.loading': 'Loading…',
   // UI batch C1: three-state session hook (no session coordinate / pool disposed).

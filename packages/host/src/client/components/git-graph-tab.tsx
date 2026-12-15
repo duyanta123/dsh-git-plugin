@@ -505,6 +505,7 @@ function GitGraphTabBody(props: GitGraphTabBodyProps): ReactNode {
           }}
         />
       ) : (
+        <>
         <div
         className='dsh-git-graph__list'
         data-git-graph-list=''
@@ -573,6 +574,21 @@ function GitGraphTabBody(props: GitGraphTabBodyProps): ReactNode {
           })}
         </div>
       </div>
+        {/* UI 批次 D · WS-C：图分页的键盘可达「加载更多」按钮——列表闭合标签后的
+            兄弟节点（不在滚动容器/虚拟化层内，onKeyDownList 不覆盖它）；与滚动自动
+            加载共存（仅在 hasMore && !inFlight 窗口出现，点击走同一 loadMore 闭包，
+            store 侧 single-writer 闸去重）。 */}
+        {hasMore && !inFlight && (
+          <button
+            type='button'
+            className='dsh-git-graph__load-more'
+            data-git-graph-load-more=''
+            onClick={() => { loadMore() }}
+          >
+            {t('graph.loadMoreAction')}
+          </button>
+        )}
+        </>
       )}
       {selectedOid !== null && (
         <CommitDetailPanel

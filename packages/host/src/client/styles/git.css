@@ -3212,3 +3212,26 @@
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
+
+/* ── UI 批次 D · WS-C：提交图分页「加载更多」按钮（列表下方常驻条，键盘可达）── */
+.dsh-git-graph__load-more {
+  flex: none;
+  align-self: center;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  cursor: pointer;
+  padding: 2px 12px;
+  min-height: 24px;
+}
+
+.dsh-git-graph__load-more:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dsh-git-graph__load-more:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+}
