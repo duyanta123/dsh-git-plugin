@@ -66,7 +66,10 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const clientSrc = (rel: string): string => path.join(repoRoot, 'packages', 'host', 'src', 'client', rel)
 
 async function readText(abs: string): Promise<string> {
-  return readFile(abs, 'utf8')
+  // 源码锚断言按 LF 字面量书写；CI 的 windows-latest checkout 会给出 CRLF（仓库无 .gitattributes），
+  // 这里统一归一化，使断言只关心代码结构而不关心行尾。
+  const text = await readFile(abs, 'utf8')
+  return text.replace(/\r\n/g, '\n')
 }
 
 /** host src/index.ts 的 REMOTE_METHODS 字面量解析（源面权威——不依赖构建产物）。 */
