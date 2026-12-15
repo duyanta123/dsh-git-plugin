@@ -272,7 +272,7 @@ describe('auto-commit [42] — turn/end(completed) + 脏区', () => {
   })
 
   it('identity 缺失 ⇒ 跳过（零提交 + audit git/identity-missing）', async () => {
-    const repo = await scratchRepo('dshgit-auto-cmt-idl-', cleanups) // 无 local 身份；全局已被隔离
+    const repo = await scratchRepo('dshgit-auto-cmt-idl-', cleanups, null) // 无 local 身份（显式 opt-out；全局已被隔离）
     const service = makeService(repo, { autoCommitMode: 'turn-end' })
     await writeFile(join(repo, 'x.txt'), 'x\n', 'utf8')
 

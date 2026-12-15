@@ -157,7 +157,7 @@ describe('git.commit — 正常路径（spec §1.4）', () => {
 
 describe('git.commit — 守卫链（spec §1.4 顺序：身份 → 空提交保护 → 消息校验）', () => {
   it('identity 缺失 [清单 55]：GIT_CONFIG_GLOBAL 隔离后无 local/全局身份 → git/identity-missing', async () => {
-    const repo = await scratchRepo('dshgit-commit-idless-', cleanups) // 无本地身份
+    const repo = await scratchRepo('dshgit-commit-idless-', cleanups, null) // 无本地身份（显式 opt-out）
     const harness = makeService(repo)
     await writeFile(join(repo, 'a.txt'), 'x\n', 'utf8')
     const error = await harness.service.commit(scopeOf(repo), { message: 'feat: x\n', amend: false, skipHooks: false }).then(
@@ -412,10 +412,6 @@ describe('commit — 双仓同 oid（scope 隔离）', () => {
   })
   it('双仓同 oid：scope A 的 commit 只落 A 的 HEAD（B 不动）', async () => {
     const { a, b, oid } = await twinRepos('dshgit-cm-twin-', cleanups)
-    // commit 引擎的身份守卫读 repo 级 config——A 仓显式配置（隔离的 GIT_CONFIG_GLOBAL
-    // 不提供键，twinRepos 的 -c 注入不落盘）。
-    git(a, 'config', 'user.name', 't')
-    git(a, 'config', 'user.email', 't@example.com')
     await writeFile(join(a, 'seed.txt'), 'staged in A\n', 'utf8')
     git(a, 'add', 'seed.txt')
     const runners = createGitRunners(localSubprocess(), {

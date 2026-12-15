@@ -623,7 +623,12 @@ describe('conflicts — 双仓同 oid（scope 隔离）', () => {
     git(a, 'checkout', '-q', 'main')
     await writeFile(join(a, 'seed.txt'), 'main line\n', 'utf8')
     git(a, 'commit', '-qam', 'main edit')
-    spawnSync('git', ['merge', 'side'], { cwd: a, stdio: 'ignore' })
+    const merge = gitLoose(a, 'merge', 'side')
+    // 夹具前置条件：A 仓确实造出了 seed.txt 的 unmerged index 记录、B 仓没有——
+    // 否则 conflictList 为空是夹具没造出冲突（例如缺身份 merge exit 128），不是引擎故障。
+    expect(merge.status, `fixture merge must exit 1 on conflict (stderr: ${merge.stderr})`).toBe(1)
+    expect(worldUnmerged(a)).toEqual(['seed.txt'])
+    expect(worldUnmerged(b)).toEqual([])
     const runners = createGitRunners(localSubprocess(), {
       gitCommand: 'git', fastTimeoutMs: 15_000, commitTimeoutMs: 15_000, networkTimeoutMs: 15_000,
       outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,

@@ -41,16 +41,25 @@ export async function scratchDir(prefix: string, cleanups: Array<() => Promise<u
   return dir
 }
 
-/** A temporary git repository (`git init -q -b main`，可选本地身份配置)。 */
+/**
+ * A temporary git repository (`git init -q -b main`).
+ *
+ * 身份三态：
+ * - `identity === undefined` → 写入夹具默认仓库级身份（t / t@example.com，与 `git()` 的 -c 同值）：
+ *   引擎子进程（scrubbed env、无 -c）执行 revert/merge 等创建提交的命令时不依赖机器全局配置。
+ * - 显式对象 → 只写给定键（身份查询用例造"部分身份"夹具）。
+ * - `null` → 明确不写任何仓库级身份（依赖身份缺失的负向用例）。
+ */
 export async function scratchRepo(
   prefix: string,
   cleanups: Array<() => Promise<unknown>>,
-  identity?: { name?: string; email?: string },
+  identity?: { name?: string; email?: string } | null,
 ): Promise<string> {
   const dir = await scratchDir(prefix, cleanups)
   git(dir, 'init', '-q', '-b', 'main')
-  if (identity?.name !== undefined) git(dir, 'config', 'user.name', identity.name)
-  if (identity?.email !== undefined) git(dir, 'config', 'user.email', identity.email)
+  const resolved = identity === undefined ? { name: 't', email: 't@example.com' } : identity
+  if (resolved?.name !== undefined) git(dir, 'config', 'user.name', resolved.name)
+  if (resolved?.email !== undefined) git(dir, 'config', 'user.email', resolved.email)
   return dir
 }
 

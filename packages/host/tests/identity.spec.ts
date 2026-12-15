@@ -96,7 +96,7 @@ describe('git/identity（带参 @Remote 方法；spec §1.4 前置校验 1 的�
   })
 
   it('scope=local 只读仓库本地配置（机器全局被受控文件隔离后仍互不干扰）', async () => {
-    const repo = await scratchRepo('dshgit-id-local-', cleanups) // 无本地身份
+    const repo = await scratchRepo('dshgit-id-local-', cleanups, null) // 无本地身份（显式 opt-out）
     const { service } = makeService(repo)
     const result = await service.identity(scopeOf(repo), 'local')
     expect(result.name).toBeNull()
@@ -105,7 +105,7 @@ describe('git/identity（带参 @Remote 方法；spec §1.4 前置校验 1 的�
   })
 
   it('scope=global 读受控全局文件', async () => {
-    const repo = await scratchRepo('dshgit-id-glob-', cleanups)
+    const repo = await scratchRepo('dshgit-id-glob-', cleanups, null) // 本地身份与 global 视角无关
     const { service } = makeService(repo)
     const result = await service.identity(scopeOf(repo), 'global')
     expect(result.name).toBe('global-name')
