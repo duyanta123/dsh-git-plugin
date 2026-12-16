@@ -2,6 +2,8 @@
 
 dsh（DeepSeek Harness）的 **Git 插件** —— 让 dsh 会话「看清工作区改动 + 提交 + 推送 + 看提交图」。
 代码版本 **v0.5.0**（会话级作用域版：单包 `dsh-gitkit` 双面形态不变；每请求显式携带 `GitRepoScope`，读、写、状态流同源。含 v0.2.0 / v0.3.0 / v0.4.0 全部内容，原 0.4.1 Phase 0 内容已并入本版（0.4.1 未单独发版）；门禁实跑口径见 §6）。
+**已发布面 = npm `dsh-gitkit@0.5.0` = tag `v0.5.0`（commit `92ec268`）**：下方标了「**〔main，未发布〕**」的条目在 `main` 上，**不在**已发布的 0.5.0 里，逐条见 `CHANGELOG.md` 的 `[Unreleased]`。
+**相关文档**：`CHANGELOG.md`（发布历史与未发布项）· `CONTRIBUTING.md`（门禁命令与硬约束）· `SECURITY.md`（漏洞报告口径与代码里真实存在的安全边界）。
 
 **v0.5.0 变更（会话级作用域；docs/dsh-gitkit-会话级改造计划-v3.md v3.0 全量落地）**：
 
@@ -10,9 +12,9 @@ dsh（DeepSeek Harness）的 **Git 插件** —— 让 dsh 会话「看清工作
 - **读、写、流同一 scope（不变量 4/5）**：`followStatus` 按会话分片（每帧重解析）；写操作作用域缺失或不可解析即零命令拒绝；`git/scope-required` 自本版起只剩 `no-session-context`（工具运行上下文无 agent 身份）一种来源。
 - **作用域只来自可信来源（不变量 6）**：UI 槽位 sessionId、`ToolRunContext.agent.id`、自动化事件 sessionId——**绝不接受模型参数里的 sessionId**。
 - **客户端每会话一份数据面**：会话池（状态源 + 6 store + 4 动作面）按 sessionId acquire/release，tab 地址会话域化（同 HEAD oid 的两仓天然隔离）；0.4.x 的静态图地址只读兼容一版。lookup 面四码（`gateway/arguments-invalid` / `lookup-unavailable` / `lookup-not-found` / `provider-mismatch`）统一提示「先刷新页面；如果仍然无效，请完全重启 DSH」。
-- **协议握手与升级护栏**：`ping` 返回 `protocolVersion`；client RPC 层对 lookup 面四码失败调用 `ping` 校验协议——运行中的宿主仍缓存旧 Typert 描述符时，归一化为 `client/host-outdated` 并明确提示重启 DSH（不再只给「刷新页面」的无效循环）。DSH 的 typert-loader 对已导入 manifest 做进程级缓存，因此**更新插件后必须重启 DSH 宿主，仅刷新页面不够**（见 §2 安装说明）。
-- **状态面与刷新体验**：状态源有错误且无快照时不再保持「检查中」；错误提示与加载态分离，无快照时提交/stash/冲突等写入口禁用（`hasSnapshot` 门控）。变更面板增加手动刷新按钮；窗口重新聚焦或页面恢复可见时，客户端去抖后对所有在池会话发一次 R5 manual 刷新（不改宿主轮询成本，缓解嵌套目录改动最长 60 秒才可见的问题）。
-- **兼容性下限与当前线**：`engines.dsh` 由 `>=0.2.1-rc.5` 抬到 `>=0.2.3-alpha.2`（口径见 §2）；peerDependencies 追加 0.2.3 与 0.3 线（旧区间保留，加法对齐）；CI/release npm 列同时验证下限 `@deepseek-ai/dsh@0.2.3-alpha.2` 与当前线 `@deepseek-ai/dsh@0.3.0-rc.2`，并运行 `check:locale`。verify 脚本对低于下限的宿主列记 `SKIPPED-ENGINES-FLOOR`（不安装不启动、永不记 pass）。
+- **协议握手与升级护栏**（**〔main，未发布〕**）：`ping` 返回 `protocolVersion`；client RPC 层对 lookup 面四码失败调用 `ping` 校验协议——运行中的宿主仍缓存旧 Typert 描述符时，归一化为 `client/host-outdated` 并明确提示重启 DSH（不再只给「刷新页面」的无效循环）。DSH 的 typert-loader 对已导入 manifest 做进程级缓存，因此**更新插件后必须重启 DSH 宿主，仅刷新页面不够**（见 §2 安装说明）。
+- **状态面与刷新体验**（**〔main，未发布〕**）：状态源有错误且无快照时不再保持「检查中」；错误提示与加载态分离，无快照时提交/stash/冲突等写入口禁用（`hasSnapshot` 门控）。变更面板增加手动刷新按钮；窗口重新聚焦或页面恢复可见时，客户端去抖后对所有在池会话发一次 R5 manual 刷新（不改宿主轮询成本，缓解嵌套目录改动最长 60 秒才可见的问题）。
+- **兼容性下限与当前线**：`engines.dsh` 由 `>=0.2.1-rc.5` 抬到 `>=0.2.3-alpha.2`（口径见 §2）；verify 脚本对低于下限的宿主列记 `SKIPPED-ENGINES-FLOOR`（不安装不启动、永不记 pass）——以上随 0.5.0 发布。peerDependencies 追加 0.3 线（旧区间保留，加法对齐）、CI/release npm 列扩为下限 `@deepseek-ai/dsh@0.2.3-alpha.2` 与当前线 `@deepseek-ai/dsh@0.3.0-rc.2` 两列并运行 `check:locale` 属 **〔main，未发布〕**。
 
 **0.4.1 Phase 0 变更（未单独发版，已并入 v0.5.0；docs/dsh-gitkit-会话级改造计划-v3.md §4 Phase 0）**：
 
@@ -414,7 +416,7 @@ DSH_BIN=<dsh包根>/lib/bin.js node scripts/verify-install.mjs       # 现成可
 | verify:install | `pnpm run verify:install` | **dev-tree 列两相 PASS**（working-copy + clean-clone；dump-config 插入行位于 `# == dsh-gitkit` 层下，无退役行） |
 | verify:install（npm 列） | `$env:DSH_SPEC='@deepseek-ai/dsh@0.2.1-rc.5'; node scripts/verify-install.mjs` | **npm 列两相 PASS**（未设 `DSH_VERIFY_INSTALL_SKIP_CLONE` / `DSH_VERIFY_ALLOW_SKIP`；该宿主版本的 dump-config 不带层标签，按列降级为全文 id 行判据） |
 
-**0.5.0 会话级改造验收实跑（2026-12-11 复跑，本机；仅本地提交，未 push / 未发布）**：
+**0.5.0 会话级改造验收实跑（2026-12-11 复跑，本机；当时 0.5.0 尚未发布，随后已打 tag `v0.5.0` 并发布 npm `dsh-gitkit@0.5.0`）**：
 
 | 门禁 | 命令 | 结果 |
 |---|---|---|
@@ -427,7 +429,7 @@ DSH_BIN=<dsh包根>/lib/bin.js node scripts/verify-install.mjs       # 现成可
 | verify:install（npm 列） | `$env:DSH_SPEC='@deepseek-ai/dsh@0.2.3-alpha.2'; node scripts/verify-install.mjs` | **npm 列两相 PASS**（2026-12-11 本机；未设 `DSH_VERIFY_INSTALL_SKIP_CLONE` / `DSH_VERIFY_ALLOW_SKIP`；working-copy served 929424 / clean-clone served 929450，均逐字节断言通过，无 WARN；`RESULT: outcome=PASS exit=0 target=npm: @deepseek-ai/dsh@0.2.3-alpha.2`） |
 | engines 下限闸行为 | `DSH_SPEC=@deepseek-ai/dsh@0.2.1-rc.2` / `@0.1.7-rc.2` / `@latest` / 无版本 + `node scripts/verify-install.mjs` | 前两项 **SKIPPED-ENGINES-FLOOR**（低于 `engines.dsh >=0.2.3-alpha.2`），后两项 **SKIPPED-FLOOR-UNVERIFIED**（未钉精确版本、装前不可判定）——四者均在装前短路（不安装不启动）、exit 0、永不记 pass，`DSH_VERIFY_ALLOW_SKIP=1` 不改变结局 |
 
-**0.5.0 协议握手 / 体验加固迭代验收实跑（2026-12-16，本机；仅本地提交，未 push / 未发布）**：
+**0.5.0 协议握手 / 体验加固迭代验收实跑（2026-12-16，本机；对应 `main` 上的握手与体验加固迭代 —— 该迭代不在已发布的 0.5.0 里，见 `CHANGELOG.md` 的 `[Unreleased]`）**：
 
 | 门禁 | 命令 | 结果 |
 |---|---|---|

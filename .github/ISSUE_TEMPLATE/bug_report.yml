@@ -1,0 +1,57 @@
+name: 问题报告 / Bug report
+description: 报告 dsh-gitkit 的行为问题（状态、diff、提交、推送、提交图、冲突、UI）
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先搜既有 Issue。**不要粘贴未脱敏的 stderr 原文、`.env` 内容、token 或真实提交正文**——手贴内容不经过插件的 `sanitizeStderr`（`packages/host/src/error-codes.ts`）。安全漏洞请按仓库根 `SECURITY.md` 私密报告，不要开公开 Issue，也不要发「顺手修」的 PR。
+  - type: textarea
+    id: what-happened
+    attributes: {label: 出了什么问题, description: 一到三句事实描述，不要猜原因。}
+    validations: {required: true}
+  - type: textarea
+    id: repro
+    attributes: {label: 复现步骤, description: 从干净状态开始；git 命令请用代码块包裹。}
+    validations: {required: true}
+  - type: textarea
+    id: expected
+    attributes: {label: 期望结果}
+    validations: {required: true}
+  - type: textarea
+    id: actual
+    attributes: {label: 实际结果, description: 有域错误码（形如 `git/xxx`）请写出，这是最有效的定位线索。}
+    validations: {required: true}
+  - type: input
+    id: plugin-version
+    attributes: {label: 插件版本, description: "已发布版本号（`npm view dsh-gitkit version` 或你 profile 里装的版本）；源码构建请写 commit 短 sha 与日期。", placeholder: "例：0.5.0，或 main@<短 sha>"}
+    validations: {required: true}
+  - type: dropdown
+    id: dsh-version
+    attributes: {label: dsh 宿主版本, description: "声明下限 `engines.dsh >= 0.2.3-alpha.2`；低于下限请先升级宿主再报告。", options: [请选择, 0.2.3-alpha.2, 0.3.0-rc.2, 其他（请在补充里写明）]}
+    validations: {required: true}
+  - type: dropdown
+    id: install-form
+    attributes: {label: 安装形态, options: [请选择, "npm（dsh plugin add dsh-gitkit）", "file: 本地目录", "源码构建（clone + pnpm run build）", 不确定]}
+    validations: {required: true}
+  - type: dropdown
+    id: os
+    attributes: {label: 操作系统, options: [请选择, Windows, macOS, Linux, 其他]}
+    validations: {required: true}
+  - type: dropdown
+    id: write-impact
+    attributes: {label: 是否涉及写操作, description: "写操作 = stage / unstage / discard / commit / push / pull / 分支标签 worktree / stash / 冲突解决 / 时间旅行。", options: ["（请选择）", 只读面（status / diff / log / 提交图）, "涉及写操作，未造成数据损失", "涉及写操作，且仓库状态被改坏或有数据损失", 不确定]}
+    validations: {required: true}
+  - type: textarea
+    id: extra
+    attributes: {label: 补充（配置取值 / 日志 / 影响面）, description: "相关 Config 取值（`agentTools`、`autoCommitMode`、`workspaceOverride`、`pollIntervalMs`）——确认没有密钥再贴。", render: yaml}
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 已移除粘贴内容里的 token、凭证、`.env` 值与不必要的提交正文
+          required: true
+        - label: 已写明问题出现在哪个版本（已发布版本号或 main 最新提交）
+          required: true
