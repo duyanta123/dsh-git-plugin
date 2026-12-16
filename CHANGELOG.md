@@ -10,9 +10,9 @@
 
 ## [Unreleased]
 
-以下变更已在 `main`（HEAD `bdbced2`，2026-12-16），**不在** npm 已发布的 `dsh-gitkit@0.5.0` 里 —— 0.5.0 对应 tag `v0.5.0` = commit `92ec268`；`git log --oneline v0.5.0..HEAD` 为 `e26a17f`、`bdbced2` 两个提交。发布下一版时，把本节改写成对应版本号小节。
+以下变更已在 `main`，**不在** npm 已发布的 `dsh-gitkit@0.5.0` 里 —— 0.5.0 对应 tag `v0.5.0` = commit `92ec268`；截至 2026-12-16，`git log --oneline v0.5.0..HEAD` 为 `e26a17f`、`bdbced2`、`f7b5e7d` 三个提交。发布下一版时，把本节改写成对应版本号小节。
 
-来源：`git show --stat bdbced2`、`git show --stat e26a17f` 与源码核对（2026-12-16）。
+来源：`git show --stat bdbced2`、`git show --stat e26a17f`、`git show --stat f7b5e7d` 与源码核对（2026-12-16）。
 
 **仓库公开面（本轮新增，同样只在 `main`）**
 
