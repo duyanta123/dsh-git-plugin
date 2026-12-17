@@ -13,10 +13,21 @@ permissions:
 jobs:
   gate:
     runs-on: windows-latest
-    # 45 → 60：与 release.yml 同档。两列 npm 装机的脚本预算各 15 min（2026-12-17 实测
-    # 单列 install ≈445s，旧 600s 上限让下限列撞死），再加 pnpm 安装/门禁链约 7 min；
-    # 45 min 会在最坏路径上把作业本身砍断，得到一个连因都读不出来的红。
-    timeout-minutes: 60
+    # 45 → 60 → 75 → **90**（2026-12-17 三轮加固）。推导必须把**整列**算进去，不只是 npm 装：
+    #   · verify-target（scripts/verify-target.mjs）：view 预算 + install 预算（同一步两次尝试
+    #     共用同一笔墙上时间，超时不刷新，见该文件的 runNpm）
+    #     − 下限列 180 s + 1500 s = 28 min；当前线列 180 s + 900 s = 18 min
+    #   · verify-install 的列内相位（一手核对 scripts/verify-install.mjs:100-104）：
+    #     plugin add 300 s + dump-config 120 s + host boot 180 s + 4 次 fetch ×30 s = 12 min/列
+    #   ⇒ 两列最坏 ≈ (28+12) + (18+12) = 70 min，加 pnpm 安装与 typecheck/locale/test/build
+    #     ≈ 7 min（实测）与 runner 起步 ≈ 2 min ⇒ 最坏 ≈ 79 min，故 75 仍是负余量，取 90。
+    # 之前几版注释只算 npm 装（「两列 ≈47 min ⇒ 最坏 ≈56 min」），漏了列内相位 —— 复核自曝，
+    # 登记在 docs/verification-log.md §5.9。实际路径里下限列一旦失败会终止作业，两列同时烧满
+    # 是罕见的，但作业超时把作业砍断会得到一个连因都读不出来的红，所以按上界留余量。
+    # 2026-12-17 实测标定：run 49993565743 成功列 install ≈445 s、下限列撞满旧 600 s 被杀；
+    # run 50030766748（带 900 s 预算）下限列仍撞满 902 s。门禁链本身实测 ≈4-7 min。
+    # release.yml 另带 Publish 与 tarball 侦探步，取 115。
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -54,12 +65,23 @@ jobs:
       # + pnpm run build，CI 时长近乎翻倍；干净 clone 相保持本地发布门禁定位。
       # NPM_CONFIG_FETCH_* 只喂给 verify 脚本 spawn 的 npm（runner 冷缓存 + 一次性 registry
       # 抖动）：让 npm 自己按退避重拉单个请求，比脚本层重装整棵依赖树便宜一个数量级。
+      # 取 npm 默认值的收紧组合：fetch-timeout 300000→120000（卡住的请求早点放弃重试，
+      # 但单个请求仍远大于 ≈6.7MB 的 dsh 包体）、fetch-retry-maxtimeout 60000→30000。
+      # fetch-retries 2→3 而不是 5：单请求 120s × (1+3) + 退避 ≈540s 必须明显小于脚本
+      # install 预算 900s，否则 registry 持续卡顿时一个请求就能烧完整列预算（5 次重试的
+      # 包络 ≈840s 已逼近 900s，等于把超时从脚本层挪进 npm 层，分类白做）。
+      # install/view 预算默认 900s/180s（run 50030766748 一手实测：下限列撞满 900s 仍没装完，
+      # 起 10:27:11.30Z→终 10:42:13.16Z = 902s，而同 run 当前线列 install ≈445s）。下限列单独
+      # 抬到 1500s 是**标定尝试而非实测结论**——runner 冷缓存对该 spec 到底要多久未知，抬预算的
+      # 同时脚本会把 npm 自身 debug 日志（npm 10 行形如 `<seq> <level> <text>`）的末尾记录行附进
+      # 失败标题，下一跑要么过、要么读出砍在哪一段。
       - name: Verify install matrix（npm 列 · 0.2.3-alpha.2）
         run: node scripts/verify-install.mjs
         env:
           DSH_SPEC: '@deepseek-ai/dsh@0.2.3-alpha.2'
           DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
-          NPM_CONFIG_FETCH_RETRIES: '5'
+          DSH_NPM_INSTALL_TIMEOUT_MS: '1500000'
+          NPM_CONFIG_FETCH_RETRIES: '3'
           NPM_CONFIG_FETCH_TIMEOUT: '120000'
           NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'
 
@@ -68,6 +90,6 @@ jobs:
         env:
           DSH_SPEC: '@deepseek-ai/dsh@0.3.0-rc.2'
           DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
-          NPM_CONFIG_FETCH_RETRIES: '5'
+          NPM_CONFIG_FETCH_RETRIES: '3'
           NPM_CONFIG_FETCH_TIMEOUT: '120000'
           NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'

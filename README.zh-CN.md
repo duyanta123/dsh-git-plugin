@@ -182,12 +182,16 @@ dsh --profile <profile> --dump-config
 - 测试规模：**78 spec 文件 / 1397 用例〔main，未发布〕**——已发布的 tag `v0.5.0` 处是 **77** 个 spec 文件。
   locale 键数：420〔main，未发布〕，发布包为 416。
 - CI 的 npm 列 = 下限 `@deepseek-ai/dsh@0.2.3-alpha.2` + 当前线 `@deepseek-ai/dsh@0.3.0-rc.2`
-  〔main，未发布——发布面的 workflow 只跑下限一列〕。2026-12-17 那次 run 的实况：当前线列真启了宿主
-  （装载标记 + `ping`/`status` 往返），下限列在 runner 上装包失败、只因 skip 退出码缺陷才报了绿
-  （已由 `c4f4847` 修）——所以**下限线不算 CI 实测过**，它的证据 = 源码级逐符号核对 + dev-tree 装载
-  + 本机以与 runner 同版本 node/npm 跑通的 npm 形态实装启动（2026-12-17，这不等于 CI 该列已实测）。
-  该列失败本体是 npm install 超时，〔main，未发布〕已加固（预算抬到 900s、快速失败重试一次、
-  超时不重试、新增 `npm-timeout` 分类）。逐条见
+  〔main，未发布——发布面的 workflow 只跑下限一列〕。实况：当前线列在 runner 上真启了宿主
+  （装载标记 + `ping`/`status` 往返，run `49993565743`），而**下限列从未在 runner 上过**——
+  早先那次只是因 skip 退出码缺陷才报了绿（已由 `c4f4847` 修），加固之后仍然失败
+  （run `50030766748`：`npm-timeout`，在 900 s install 预算处被砍，`exit 2`）——所以**下限线不算
+  CI 实测过**，它的证据 = 源码级逐符号核对 + dev-tree 装载 + 本机以与 runner 同一条 node/npm 线
+  （本机 22.21.0/10.9.4，runner 22.24.0/10.9.9）跑通的 npm 形态实装启动（2026-12-17，
+  这不等于 CI 该列已实测）。加固真正换来的是诊断：可读的 `npm-timeout` 与 `EBUSY` 签名，
+  不再是被 EBADENGINE 顶掉的误导性 `npm-unreachable`；预算还做成了按列可调的 env 旋钮
+  （`DSH_NPM_*_TIMEOUT_MS`），失败标题会引 npm 自身 debug 日志的末尾记录行，下限列现设
+  1500 s install 预算——这是**标定尝试而非实测结论**〔main，未发布〕。逐条见
   [`docs/verification-log.md`](docs/verification-log.md) §5.8 / §5.9。
 - 发布锚定：tag `v<version>` == 两份 manifest == npm 版本，构建门禁 fail-closed 断言，
   发布后再做 tarball 逐字节比对。

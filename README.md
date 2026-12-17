@@ -206,13 +206,17 @@ or credential handling of our own.
 - Test scale: **78 spec files / 1397 cases 〔main, unreleased〕** — the released tag `v0.5.0` sits at
   **77** spec files. Locale key count: 420 〔main, unreleased〕 vs 416 on the published package.
 - CI npm column: floor `@deepseek-ai/dsh@0.2.3-alpha.2` + current line `@deepseek-ai/dsh@0.3.0-rc.2`
-  〔main, unreleased — the published workflows run the floor column only〕. Observed on the 2026-12-17
-  run: the current-line column boots a real host (load marker + `ping`/`status` round-trips), while the
-  floor column failed to install on the runner and only reported green because of a skip exit-code bug that
-  `c4f4847` fixed — so the floor line is **not** CI-verified; its evidence is source-level comparison,
-  the dev-tree load runs and a local npm-form install + boot pass on the same node/npm as the runner
-  (2026-12-17), which is not the CI column. The failure itself was an npm install timeout, now hardened
-  (900 s budget, one retry for fast failures, a distinct `npm-timeout` classification) 〔main, unreleased〕.
+  〔main, unreleased — the published workflows run the floor column only〕. Observed: the current-line
+  column boots a real host on the runner (load marker + `ping`/`status` round-trips, run `49993565743`),
+  while the **floor column has never passed there** — the earlier run only reported green because of a
+  skip exit-code bug that `c4f4847` fixed, and after the hardening it still fails (run `50030766748`:
+  `npm-timeout`, killed at the full 900 s install budget, `exit 2`). So the floor line is **not**
+  CI-verified; its evidence is source-level comparison, the dev-tree load runs and a local npm-form
+  install + boot pass on the same node/npm line as the runner (2026-12-17) — which is not the CI column.
+  What the hardening did change is the diagnosis: a readable `npm-timeout` plus `EBUSY` signature
+  instead of a misleading `npm-unreachable`, and per-column budget knobs (`DSH_NPM_*_TIMEOUT_MS`) with
+  npm's own debug-log record lines quoted in the failure title; the floor step now carries a
+  1500 s install budget as a **calibration attempt, not a measured conclusion** 〔main, unreleased〕.
   Details in [`docs/verification-log.md`](docs/verification-log.md) §5.8 / §5.9.
 - Publish anchoring: tag `v<version>` == both manifests == npm version, asserted fail-closed in the build
   gate, with a byte-for-byte tarball comparison after publish.

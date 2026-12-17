@@ -214,8 +214,11 @@ job `gate`，06:38:05Z 起、07:01:22Z 结束，`gh run watch` exit 0，run 结�
 `outcome=SKIPPED-ALLOWED`（永不记 pass）。
 
 **下限列失败的性质 = runner 侧 npm 失败，不是引擎拒绝、也不是包缺失**：
-`0.2.3-alpha.2` 与 `0.3.0-rc.2` 同样声明 `engines.node ^24.22.3 || >=26.13.1`，而 CI 与本机同为
-node `v22.21.0` / npm `10.9.4` ⇒ EBADENGINE 只是 warning（当前线列在同版本 node 上装成并启动）；
+`0.2.3-alpha.2` 与 `0.3.0-rc.2` 同样声明 `engines.node ^24.22.3 || >=26.13.1`，而 CI runner 一手回显
+node `v22.24.0` / npm `10.9.9`（run 50030766748 的 EBADENGINE 行）、本机 shell node `v22.21.0` /
+npm `10.9.4` —— **同为 22.x + npm 10.9.x 线，但不是同一补丁号**（此前本节写「CI 与本机同为
+22.21.0」是未经一手核对的推断，已由 run 日志更正）；EBADENGINE 因此只是 warning：当前线列在
+runner 自己的 22.x 上装成并启动过。
 2026-12-17 本机用同 node 对同 spec 装临时 prefix **exit 0**（仅 EBADENGINE + deprecated 警告），
 且该包 115 项依赖 registry 全部可解析（0 个 404）；CI 该步还伴随
 `could not remove npm prefix … EBUSY: resource busy or locked`。故判为 GitHub runner 侧
@@ -225,31 +228,113 @@ npm/临时目录故障面，修复后再遇同类失败该列会 exit 2 让 CI �
 
 §5.8 的下限列红料把死因锁定在 **install 超时被杀**（06:42:33Z→06:52:35Z = 正好 600 s），
 而同一 run 的成功列 `0.3.0-rc.2` 光 install 就用 ≈445 s（06:52:41Z→07:00:06Z）——
-旧预算对 runner 冷缓存是「勉强不够」，不是「网络挂了」。据此改四处，全部 fail-toward-honest：
+旧预算对 runner 冷缓存是「勉强不够」，不是「网络挂了」。据此改四处，全部 fail-toward-honest
+（下表已含 2026-12-17 只读复核后的修正，复核条目见本节末）：
 
 | 落点 | 改动 | 依据 |
 |---|---|---|
-| `scripts/verify-target.mjs` | `NPM_INSTALL_TIMEOUT_MS` 600 s → **900 s** | 成功列实测 ≈445 s，600 s 撞死 |
-| `scripts/verify-target.mjs` | `npm view` / `npm install` 快速失败重试 1 次（`NPM_ATTEMPTS=2`、间隔 15 s）；**超时不重试** | 超时是预算问题，重来只再烧同样的时间 |
-| `scripts/verify-target.mjs` | install 加 `--no-audit --no-fund`；`classifyNpmFailure` 新增 **`npm-timeout`** 原因并改取 **stderr 尾 6 行** | 旧口径取首行 ⇒ EBADENGINE 警告顶掉真实死因（§5.8 的 `npm-unreachable` 就是这么来的） |
-| `.github/workflows/ci.yml` / `release.yml` | 两个 verify 步加 `NPM_CONFIG_FETCH_RETRIES=5`、`NPM_CONFIG_FETCH_TIMEOUT=120000`、`NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=30000`；job `timeout-minutes` 45→**60** / 60→**75** | 让 npm 自己按退避重拉单个请求；作业预算须大于两列最坏 install 预算，否则红得读不出因 |
+| `scripts/verify-target.mjs` | `NPM_INSTALL_TIMEOUT_MS` 600 s → **900 s**；`NPM_VIEW_TIMEOUT_MS` 120 s → **180 s** | 成功列实测 ≈445 s，600 s 撞死；view 预算须大于 npm 单请求 fetch-timeout（120 s）+ 一次退避（10 s），否则 registry 卡顿时稳定被脚本计时器先砍，每跑都是 `npm-timeout` |
+| `scripts/verify-target.mjs` | `npm view` / `npm install` 最多 `NPM_ATTEMPTS=2` 次尝试（间隔 15 s），**各次共用同一笔预算**（第一次尝试前定死 `deadline`，后续只拿剩余；不足 `NPM_ATTEMPT_MIN_BUDGET_MS=60 s` 不再起跑）；**超时不重试、spawn 失败不重试** | 复核发现「每次尝试独立计时」会让最坏耗时翻倍：非超时失败在 ≈899 s 到达仍可拿满 900 s，加 view 的 255 s ⇒ ≈34.5 min/列、两列 ≈69 min，直接越过 ci.yml 的 60 min。共用预算后 `NPM_*_TIMEOUT_MS` 才是真硬上限，文档里的作业预算推导才成立 |
+| `scripts/verify-target.mjs` | install 加 `--no-audit --no-fund`；`classifyNpmFailure` 新增 **`npm-timeout`**、优先级 = 超时 > `spec-not-found` > `npm-unreachable`；证据从「stderr 尾 6 行取前 600 字符」改为「各次尝试合并输出取**末尾** 600 字符」；`spec-not-found` 由裸 `/E404\|not found\|404/` 收紧为锚定形 | 旧口径取首行 ⇒ EBADENGINE 警告顶掉真实死因（§5.8 的 `npm-unreachable` 就是这么来的）；`.slice(0, 600)` 会把最该看见的尾行（哨兵 / `npm error 404`）截掉；裸 `404` 会让端口 `127.0.0.1:4040`、版本 `1.404.0` 被误判成「钉的 spec 不存在」；超时排第一是因为被杀那一跑输出里什么杂串都可能出现 |
+| `scripts/verify-target.mjs` | 预算改由 env 决定：`DSH_NPM_VIEW_TIMEOUT_MS` / `DSH_NPM_INSTALL_TIMEOUT_MS`（合法区间 60 s~60 min，越界或非法值**抛错 → exit 1**，不静默回落）；失败标题另附 npm 最新一份 debug 日志的末尾记录行（`npmLogsDir` 按 `<cache>/_logs` 优先，滤掉含 auth/token/password 的行） | 慢列（CI 下限列）要在**不改码**的前提下单独标定；被杀进程不打印收尾，光看 stdout 读不出砍在哪一段 |
+| `.github/workflows/ci.yml` / `release.yml` | 两个 verify 步加 `NPM_CONFIG_FETCH_RETRIES=3`、`NPM_CONFIG_FETCH_TIMEOUT=120000`、`NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=30000`；下限列另设 `DSH_NPM_INSTALL_TIMEOUT_MS=1500000`；job `timeout-minutes` ci **75** / release **90** | 让 npm 自己按退避重拉单个请求。retries 取 3（npm 默认 2）而非 5：单请求 120 s × (1+3) + 退避 ≈540 s 明显小于 900 s install 预算，取 5 的包络 ≈840 s 等于把超时从脚本层挪进 npm 层。作业预算按「下限列 view 180 s + install 1500 s ≈ 28 min、当前线列 ≈ 18 min ⇒ 两列 ≈ 47 min + 门禁链 ≈ 7 min + runner 起步 ≈ 2 min ⇒ 最坏 ≈ 56 min」取 75；release 再加 Publish 与 tarball 侦探步取 90。**下限列的 1500 s 是标定尝试而非实测结论**（runner 冷缓存到底要多久未知），1500 s 之前它撞满 900 s 仍没装完 |
 
-**实证（本机，不联网即可复现的假 npm）**：以 `DSH_NPM_CLI_JS` 指向桩脚本走
-`node scripts/verify-install.mjs` 的同一码路径，四组结局逐一命中——
+**实证（本机，不联网即可复现的假 npm）**：桩脚本已入库为
+`scripts/fixtures/fake-npm-cli.mjs`（头注列出全部十个形态与一条示例命令；不在 `files` 发布面、不在任何
+tsconfig 的 include 面），以 `DSH_NPM_CLI_JS` 指向它走
+`node scripts/verify-install.mjs` 的同一码路径，九个形态逐一命中（`okinstall` 除外——它走
+下面「成功解析面」那条直调 `npmInstallToPrefix` 的用例），下表即**第三轮收口后按最终码重跑**的输出
+（2026-12-17 19:09→19:23 +08:00，标题已是 `output tail:` 新形态）：
 
 | 桩形态 | 期望并实测 |
 |---|---|
-| install 打印超时哨兵后 exit 1 | `SKIP (exit 2): npm-timeout: … after 1 attempt(s): 超时被杀（stderr tail: … process timed out after 900000ms）`、`RESULT: outcome=SKIPPED exit=2`、**未重试** |
-| install 以 `ECONNRESET` 快速失败 | 先 `[verify-target] npm install attempt 1/2 exit=1 … 15000ms 后重试`，再 `SKIP (exit 2): npm-unreachable: … after 2 attempt(s)`、`exit=2` |
+| install 打印超时哨兵后 exit 1 | `SKIP (exit 2): npm-timeout: … after 1 attempt(s): 超时被杀（output tail: [attempt 1] … process timed out after 900000ms）`、`RESULT: outcome=SKIPPED exit=2`、**未重试** |
+| install 以 `ECONNRESET` 快速失败 | 先 `[verify-target] npm install attempt 1/2 exit=1 … 15000ms 后重试`，再 `SKIP (exit 2): npm-unreachable: … after 2 attempt(s) … (output tail: [attempt 1] npm error code ECONNRESET \| [attempt 2] npm error code ECONNRESET)`、`exit=2` —— 两次尝试的输出都进分类，第一次的死因不被第二次顶掉 |
 | install 以 `E404` 失败 | `SKIP (exit 2): spec-not-found: … after 2 attempt(s)`、`exit=2` |
+| install **同时**打印超时哨兵与 `E404` | `SKIP (exit 2): npm-timeout: … after 1 attempt(s)` —— 超时优先级压过 404 杂串，实测分类不被带偏 |
+| install 只打印 `ECONNREFUSED 127.0.0.1:4040 dependency SomeDep@1.404.0` | `npm-unreachable`（**不是** `spec-not-found`）—— 锚定正则的回归用例，旧 `/404/` 会误标 |
+| install 打 6 行 140+ 字符噪声后以 `npm error code E404` 结尾 | 分类 `spec-not-found`，且打印的 output tail **末尾仍含 `npm error code E404`**（一手全文：`… (output tail: xxx…xxx \| npm http fetch GET …/dsh-4.tgz 200 xxx… \| …/dsh-5.tgz 200 xxx… \| npm error code E404)`，头部噪声被 600 字符窗截掉、尾部证据保住）—— 尾截（`.slice(-600)`）生效，旧 `.slice(0, 600)` 会把它截掉 |
+| install 空输出 exit 1 | `npm-unreachable … after 2 attempt(s)`，合并输出为 `[attempt 1] \| [attempt 2]`，无异常抛出 |
 | 超时桩 + `DSH_VERIFY_ALLOW_SKIP=1` | `SKIP-ALLOWED … outcome=SKIPPED-ALLOWED`、**exit 0**（仍永不记 pass） |
 
-npm env 覆盖形态亦一手核对：同三个 `NPM_CONFIG_FETCH_*` 变量下
-`npm config ls -l` 回显 `fetch-retries = 5` / `fetch-retry-maxtimeout = 30000` /
-`fetch-timeout = 120000`（本机 shell node `v22.21.0` + 自带 npm `10.9.4`，与 CI runner 同版本）。
+**真挂钟超时与「共用预算」的挂钟实证（非桩自报哨兵）**：把桩 `view` 改成永不返回（`setInterval`
+保持事件循环），由脚本计时器 `killTree` 收割。四条实测（都用 `DSH_NPM_VIEW_TIMEOUT_MS` 把预算压到
+分钟级，免得为验证计时器真等 15 min）：
+
+| 桩形态 + 预算 | 一手输出 | 结论 |
+|---|---|---|
+| `FAKE_NPM_MODE=sleep`（view 永不返回），`DSH_NPM_VIEW_TIMEOUT_MS=90000` | 起 10:47:14 → `npm-timeout: … after 1 attempt(s) (budget 90000ms) … [verify-target] process timed out after 90000ms`、`exit=2`、**未重试** | `killTree` 在 win32 真能收掉挂死的 node 子进程；超时不重试 |
+| `FAKE_NPM_MODE=slowfail`（第 1 次 20 s 后 `ECONNRESET`，第 2 次挂死），预算 `120000` | 首轮：起 10:51:54 → 终 10:53:59；收口后按最终码重跑：起 11:21:31 → 终 11:23:36 +0（挂钟 125 s）；`npm-timeout: … after 2 attempt(s) (budget 120000ms) … 超时被杀（output tail: [attempt 1] … ECONNRESET \| [attempt 2] … \| [verify-target] process timed out after `**`84888ms`**`，首轮同形测得 `84911ms`）` | **共用预算的证据**：第 2 次拿到的 `timeoutMs` = 120000 − 已耗 ≈35.1 s = **84888 ms**，不是满额 120000；挂钟总额钉在预算上（首轮缺陷「各自计时」在此形上会被读成 120000） |
+| 同上 `slowfail`，预算 `60000` | `npm-unreachable: … after 1 attempt(s) (budget 60000ms)`、挂钟 41 s | **重试剩余预算 <60 s 不起跑**的闸生效：第 2 次被拒绝，标题按第 1 次的真实死因分类（`ECONNRESET` → unreachable），不把「没机会重试」伪装成超时 |
+| `FAKE_NPM_MODE=sleep`，预算取合法区间**下限** `60000` | 起 11:02:26 → 终 11:03:32；`npm-timeout: … after 1 attempt(s) (budget 60000ms) … process timed out after 60000ms`、`exit=2` | 首次尝试不受该闸约束：预算压到区间下限也真跑了一次并被收割。修前形态是「零次起跑 + `budget 已用尽` 的假死因」——把文档承诺的 `[60 s, 60 min]` 下限变成陷阱（见下表末行） |
+
+**入库桩的自证（`date -u` 11:09→11:23，即本机 19:09→19:23 +08:00，全部走库内路径
+`scripts/fixtures/fake-npm-cli.mjs`）**：`notfound` / `both` / `timeout` / `bogus404` / `longout` /
+`emptyfail` / `fastfail` 七个 install 形态 + `sleep`、`slowfail` 两个 view 形态 +
+`DSH_VERIFY_ALLOW_SKIP=1` 组合全部重跑，皆命中期望分类（前九个 exit 2、ALLOW 组合 exit 0），
+其中 `timeout` → `npm-timeout` 且 1 次尝试、`longout` → `spec-not-found` 且 tail 末尾含
+`npm error code E404`、`bogus404` → `npm-unreachable`、`sleep` + 预算 60 s →
+`timed out after 60000ms`、`slowfail` + 预算 120 s → `timed out after 84888ms`——即上表的结论
+可由任何人离线复现。
+
+**成功解析面（`npm view` 只吃 stdout）的直调证据**：`okinstall` 形态让 `npm install` 真的成功
+（在 `--prefix` 下伪造 `node_modules/@deepseek-ai/dsh/lib/bin.js`），view 分支照常往 **stderr**
+打一条 `npm warn EBADENGINE …` 再往 stdout 打版本号。直调导出函数
+`npmInstallToPrefix('@deepseek-ai/dsh@0.2.3-alpha.2', <mkdtemp>, { env })` 实测回
+`{"viewVersion":"0.2.3-alpha.2","cliArgs":["bin.js"]}` 且进程 **exit 0**（脚本
+`%TEMP%\qoder-cli\probe-view-parse.mjs`，一次性探针、不入库）。口径如实：这条走的是**函数级**码路径，
+不是 `verify-install` 整列——整列的 `npm column ready … → <version>` 行在桩下**永远不会打印**
+（`okinstall` 之后还要真启宿主），所以先前把那条 ready 行写成本轮证据是不成立的，已按此更正。
+
+**失败标题的 npm debug 日志尾**：按最终码重跑的 `fastfail` 全文里可见
+`| npm 2026-12-17T10_48_09_757Z-debug-0.log tail: 4 silly config load:file:C:\Users\duyan\.npmrc ‖
+5 silly config load:file:…\npm\etc\npmrc ‖ 6 verbose title npm root ‖ 7 verbose argv "root" "--global" ‖
+8 verbose logfile logs-max:10 dir:…\_logs\2026-12-17T10_48_09_757Z- ‖ … ‖ 12 verbose node v22.21.0 ‖
+13 verbose npm  v10.9.4 ‖ 14 verbose exit 0 ‖ 15 info ok`——即「从最尾往前收到总长 600 封顶、
+每行再截 200」的最终形态（`8 …757Z-` 那行就是被 200 字符截断的实例，宁截行不丢行）。口径如实：
+桩形态下这份日志是 `_logs` 里**当前最新**的一份（来自此前真实 npm 调用，不是本次桩），它证明的只是
+「取文件 + 滤凭据 + 截尾」这条码路可用；真实 CI 失败里 npm 自己会写这份日志，最新一份即被砍的那次调用。
+含 `auth` / `token` / `password` 的行与 `//user:pass@` 形态的内联凭据 URL 一律滤除（本轮补了后者，
+过滤面是行级、未做值级脱敏——登记为已知边界）。
+
+npm env 覆盖形态亦一手核对（本机 shell node `v22.21.0` + 自带 npm `10.9.4`；CI runner 为
+node `v22.24.0` + npm `10.9.9`，同线不同补丁号）：
+**空 `NPM_CONFIG_*` 环境**下 `npm config ls -l` 回显默认 `fetch-retries = 2` /
+`fetch-retry-maxtimeout = 60000` / `fetch-timeout = 300000`；带上 workflow 那三个变量后回显
+`fetch-retries = 3` / `fetch-retry-maxtimeout = 30000` / `fetch-timeout = 120000`
+（前一次核对时 shell 里已带着 env，只能证明映射、证不了默认值——本次补齐）。
+
+**本节的加固分三轮（如实登记，不改写首轮口径）**：首轮 = 提交 `5f7384c`（2026-12-17 已 push），
+随后一次只读复核在**同一份 diff** 上挑出两处高危、三处中危；第二轮修正后又跑了一次只读复核，
+再挑出一处高危（作业预算）与若干中低危。上表描述的是修正后的最终形态：
+
+| 复核结论 | 首轮缺陷 | 修正 |
+|---|---|---|
+| 高危 | 两次尝试各自计时 ⇒ 非超时失败在 ≈899 s 到达仍能拿满 900 s（900+15+900 s）+ view 255 s ≈ 34.5 min/列，两列 ≈69 min 越过 ci.yml 的 60 min；而注释写的正是「作业预算大于两列最坏 install 预算」 | `runNpm` 在第一次尝试前定死 `deadline`，重试只拿剩余预算，剩余 <60 s 不再重试 ⇒ **npm 装这一步**的硬上限 = 该列 install 预算（当前线 900 s ≈ 18 min；下限列抬到 1500 s 后 ≈ 28 min）。整列另加列内相位 ≈12 min，见第三轮行 |
+| 高危 | `NPM_CONFIG_FETCH_RETRIES=5` + `fetch-timeout=120000` 的退避包络 ≈840 s ≈ install 预算；且 view 预算 120 s 小于「一次请求 + 一次退避」，registry 卡顿时稳定被脚本砍并标 `npm-timeout` | retries 降到 3（默认 2），view 预算抬到 180 s |
+| 中危 | `.slice(0, 600)` 保留的是尾部的**头部**，最该看见的哨兵/`npm error 404` 行会被截掉 | 改取合并输出的末尾 600 字符 |
+| 中危 | `runNpm` 只回传最后一次尝试的 `out`，第一次的真死因丢失 | 各次尝试带 `[attempt N]` 前缀合并后进分类 |
+| 中危 | 裸 `/E404\|not found\|404/`：端口 `:4040`、版本 `1.404.0`、传递依赖 404 都能命中 | 锚定 `SPEC_NOT_FOUND_RE` |
+| 低危 | spawn 失败（确定性）被当作可重试；`SkipError` 文档未列 `npm-timeout`；台账「四组」实为五组；AGENTS/CONTRIBUTING 仍按修正前的原因顺序描述 | 一并修 |
+| 中危（**第二轮复跑自曝**） | 新增的 npm debug 日志尾诊断取 `/^\d{4}-\d{2}-\d{2}T/` 行，而 npm 10 的记录行形如 `<seq> <level> <text>`（一手核对 `_logs` 最新文件）⇒ 诊断**静默失效**、失败标题里根本没出现这段，而台账与门面已按「附时间戳行尾」写过口径 | 改按 `^\d+ (verbose\|info\|warn\|error\|silly\|timing) ` 取末尾记录行，并**实跑证明其渲染**（见上表末段）；文档口径同步为「末尾记录行」 |
+| 高危（**第三轮复核挑出**） | 两份 workflow 的作业预算推导**只算了 npm 装**，漏了同一列在装成之后还要跑的相位：`plugin add` 300 s + `dump-config` 120 s + host boot 180 s + 4 次 fetch ×30 s ≈ **12 min/列**（一手核对 `scripts/verify-install.mjs:100-104` 与调用点）⇒ 真实上界是两列 ≈70 min + 门禁 ≈7 + 起步 ≈2 ≈ **79 min**，ci.yml 的 75 是**负余量**，release.yml 的 90 同理 | ci 取 **90**、release 取 **115**，注释逐条列出算法并注明「上一版漏列内相位」；脚本头注同步写明「两笔预算只是列的一部分」 |
+| 中危（第三轮） | `budgetFromEnv` 用 `Number.isFinite` + `Math.round`，`DSH_NPM_INSTALL_TIMEOUT_MS=1500000.7` 这类小数值会被**静默取整接受**，而文档写的是「整数毫秒，非整数 exit 1」 | 改 `Number.isInteger`，小数一律抛错。按最终码三值实跑：`DSH_NPM_VIEW_TIMEOUT_MS=45000` / `1500000.7` / `abc` ⇒ 皆 **exit 1**、`msg=must be a whole number of ms in [60000, 3600000]`（区间与越界仍是原有纪律） |
+| 中危（第三轮） | `runProcess` 把 stdout 与 stderr 混成一份，成功路径也用它 ⇒ `npm view` 的版本号取的是**合并输出的最后一行**，npm 的一条 stderr 警告就能顶掉版本号 | stdout 单独留存，成功只回 stdout；失败仍回合并输出做证据。桩的成功分支现在**故意往 stderr 打一条 EBADENGINE 警告**，用 `okinstall` 形态直调 `npmInstallToPrefix` 实证 `viewVersion === '0.2.3-alpha.2'`（见上「成功解析面」段；先前登记的「用 `npm column ready` 行实证」在桩下根本打印不出来，已更正） |
+| 低危（第三轮） | 日志尾先 `.slice(-4)` 再整体 `.slice(-600)`，行首被静默挤掉，「末尾记录行」名不副实；凭据过滤只认 `auth\|token\|password`，漏 `//user:pass@` 形态的内联凭据 URL | 改成**从最尾往前收、总长封顶 600**（宁少引几行）；过滤加 `//[^ ]*:[^ ]*@` |
+| 低危（第三轮） | 三条失败标题都写 `stderr tail:`，实际截的是 stdout+stderr 合并输出；AGENTS / CONTRIBUTING 的桩形态清单漏了 `both`（唯一支撑「超时优先级压过 404」那条证据的形态） | 标题改 `output tail:`，并按新标题把矩阵整体重跑取证（上表引用即重跑后的原文）；两份文档的形态清单补齐为**十个**（`sleep` / `slowfail` / `timeout` / `notfound` / `both` / `fastfail` / `bogus404` / `longout` / `emptyfail` / `okinstall`） |
+
+⇒ 首轮的「作业预算」推导有漏洞且已在 `origin/main` 上，这是事实，登记于此而不是回改历史。
+第二轮的自曝亦同：纸面写完 ≠ 诊断可用，是复跑失败用例把它抓出来的。
+
+**同轮复核再自曝一处边界（不在上面两轮的复核清单里，是我复跑挂钟用例时撞出来的）**：起步闸
+原先同时管「首次起跑」，于是把 `DSH_NPM_VIEW_TIMEOUT_MS` / `DSH_NPM_INSTALL_TIMEOUT_MS` 设成
+env 校验允许的**下限 60000** 时，毫秒级流逝会让 `deadline - Date.now() < 60000` 在第一次判断就成立
+⇒ 零次尝试 + 一条「预算已用尽」的假死因，正好把文档承诺的 `[60 s, 60 min]` 区间下限变成陷阱。
+修正 = 闸只约束重试（`attempt === 0` 无条件起跑），并用 `sleep` 桩在 60000 预算上实跑证明首次
+尝试真被执行并在 60 s 处被收割（见上表末行）。
 
 **下限列本机 npm 形态真跑通（2026-12-17 18:11:31→18:16:46 +08:00，本机 node `v22.21.0` + npm `10.9.4`
-= 与 CI runner 同版本，HEAD `2b6084e`）**：`DSH_SPEC=@deepseek-ai/dsh@0.2.3-alpha.2
+= 与 CI runner 同一条 22.x/npm 10.9.x 线（runner 实测 22.24.0/10.9.9，非同一补丁号），HEAD `2b6084e`）**：`DSH_SPEC=@deepseek-ai/dsh@0.2.3-alpha.2
 DSH_VERIFY_INSTALL_SKIP_CLONE=1 node scripts/verify-install.mjs` → **exit 0**、
 `RESULT: outcome=PASS exit=0 target=npm: @deepseek-ai/dsh@0.2.3-alpha.2`。整列（含 install + 装插件 +
 启宿主 + RPC）≈5 min15s。一手断言链全中：`npm column ready`（`npm view version → 0.2.3-alpha.2`）、
@@ -266,6 +351,58 @@ GitHub runner 侧的 npm/临时目录故障面，而非宿主兼容性问题。*
 本机通过不等于 CI 通过。
 
 **加固轮门禁复跑（本机串行，2026-12-17 18:19 起）**：`typecheck` / `check:locale`（zh 权威 **420 键**、en 对齐、镜像 asset 420×2、扫 30 个 `.tsx`）/ `pnpm test`（**78 文件 / 1397 用例全过**，188.43 s）/ `pnpm run build`（`lib/client.js` **971163 bytes**，与 §5.7 同尺寸）四道 **exit 0**。改动面 = `scripts/verify-target.mjs` + 两份 workflow + 门面/台账文档，无运行时与 manifest 字段变更。
+
+**第二轮修正后再跑（本机串行，2026-12-17 18:54:12→18:57:53 +08:00）**：四道依旧 **exit 0**——
+`typecheck` 19 s、`check:locale` 2 s、`pnpm test` **78 文件 / 1397 用例全过**（183.59 s）、
+`pnpm run build` 落盘 `lib/client.js` **971163 bytes**（与 §5.7 / 首轮同尺寸）并打印
+`single-package release surface verified (dsh-gitkit@0.5.0 at packages/host; host + client face)`。
+本轮改动面仍是脚本 + 两份 workflow + 文档，**无运行时面、无 manifest 字段变更**；`verify:load`
+与 clean-clone 相仍未执行，不记通过。
+
+**最终态再跑一遍（本机串行，`date -u` 11:05:01→11:08:42，即 19:05→19:08 +08:00）**：这一跑覆盖的是
+**落盘前的最后形态**（含 `runNpm` 起步闸只拦重试的修正与入库桩）。四道 **exit 0**——`typecheck` 20 s、
+`check:locale` 1 s、`pnpm test` **78 文件全过**（181.70 s）、`pnpm run build` 落盘
+`lib/client.js` **971163 bytes**（与前两轮同尺寸）+ `single-package release surface verified`。
+入库桩 `scripts/fixtures/fake-npm-cli.mjs` 的四条自证与本跑并发（桩只写临时 prefix，不碰 `lib/`）。
+
+**第三轮收口后再跑（本机串行，`date -u` 11:25:49→11:30:02，即 19:25:49→19:30:02 +08:00）**：覆盖
+收口后的落盘形态（`Number.isInteger` / stdout 分流 / 日志尾前向累加 / `output tail:` 标题 / 桩新增
+`okinstall` / `CLAUDE.md` 同步）。四道依旧 **exit 0**——`pnpm test` **78 文件 / 1397 用例全过**
+（vitest `Duration 212.65s`）、`check:locale` zh 权威 **420 键 × zh/en** 镜像 + 30 个 `.tsx` 无裸串、
+`pnpm run build` 落盘 `lib/client.js` **971163 bytes**（与前三轮逐字节同尺寸）+
+`single-package release surface verified (dsh-gitkit@0.5.0 …)`。本轮改动面 = `scripts/` + 两份
+workflow + 文档，**不含 RPC 面 / manifest 字段 / client 源**；`verify:load` 与 clean-clone 相位
+**仍未执行**，不作通过。
+
+**加固后的 CI 首跑（run `50030766748`，HEAD `5f7384c`，作业 10:23:25Z→10:42:18Z）**：门禁链
+Install / Typecheck / Check locale / Test / Build 全 ✓，**下限列仍红**——但这次红得可读：
+
+```
+10:27:11.30Z [verify-install] npm column: installing @deepseek-ai/dsh@0.2.3-alpha.2 into prefix …dshgit-install-npm-o2iXPS
+10:42:13.16Z [verify-install] SKIP (exit 2): npm-timeout: npm install --prefix … failed for @deepseek-ai/dsh@0.2.3-alpha.2
+             after 1 attempt(s): 超时被杀（stderr tail: npm warn EBADENGINE … current: { node: 'v22.24.0', npm: '10.9.9' }
+             | npm warn deprecated node-domexception@1.0.0: … | [verify-target] process timed out after 900000ms）
+10:42:13.16Z [verify-install] WARN: could not remove npm prefix …: EBUSY: resource busy or locked
+10:42:13.16Z [verify-install] RESULT: outcome=SKIPPED exit=2 target=npm: @deepseek-ai/dsh@0.2.3-alpha.2
+10:42:18.26Z ##[error]Process completed with exit code 1.
+```
+
+⇒ 三点一手结论：**(1) 分类修复在 CI 上生效** —— 同一列在 run `49993565743` 报的是被 EBADENGINE
+顶掉的 `npm-unreachable`，这次直接读出「撞满 900 s」（起 10:27:11.30Z → 终 10:42:13.16Z = **902 s**），
+且哨兵行落在输出尾的**最后一项**。口径修正（第三轮复核挑出）：该 run 跑的是**首轮码**，用的还是
+「尾 6 行取**前** 600 字符」的旧截法，这一哨兵之所以可见是因为那次的尾部拼接短于 600 字符——
+所以**不能**拿这条 CI 日志当「旧截法会砍掉它」的实证；旧截法的缺陷是对 >600 字符长尾的**静态推断**，
+对照证据是本机桩 `longout` 用例（>6×140 字符噪声后接 `npm error code E404`，新截法保住尾行）。
+**(2) 耗时问题没解决** —— runner 冷缓存下 `0.2.3-alpha.2` 的 install 需要 >900 s，而本机同 spec
+整列（install + 装插件 + 启宿主 + RPC）只用 ≈5 min15s，`EBUSY` 签名亦与 §5.8 复现一致，方向仍是
+runner 侧（Windows runner 的实时扫描/临时目录）而非宿主兼容性；**(3) 第二列 `0.3.0-rc.2`
+这一跑根本没执行** —— 该步 exit 2 终止作业，整份 run 日志里 `0.3.0-rc.2` 命中 0 次，
+所以本次既不给下限列记 pass，也不给当前线列记任何新证据。
+
+⇒ 本轮加固达成的是「死因可读 + 绝不伪装成绿」，**未达成「下限列稳定」**。随带的两项改动正是为
+下一跑准备的：预算抬升做成 env 旋钮（慢列可不改码抬预算）、失败标题附 npm 自己 debug 日志的
+**末尾记录行**（回答「900 s 之外还差多少、砍在哪一段」；首轮那版按 ISO 时间戳行过滤，实测静默
+失效，已在第二轮修好并实跑证明渲染）。**在此之前该列口径仍是「已加固、CI 未过」**。
 
 ## 6. 验收对照（A1–A10）
 

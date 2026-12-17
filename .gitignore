@@ -17,6 +17,9 @@ coverage/
 .DS_Store
 Thumbs.db
 
+# 假 npm 桩的运行态（scripts/fixtures/fake-npm-cli.mjs 的尝试计数）
+scripts/fixtures/fake-npm-view-count.txt
+
 # NOTE: pnpm-lock.yaml is intentionally NOT ignored (committed for reproducible installs).
 
 # AI tool local state (personal)

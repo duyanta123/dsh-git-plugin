@@ -34,16 +34,25 @@
   解构 skip 退出码，npm 不可达类 skip 会**静默 exit 0**，CI 步照样绿（一手观测：run `49993565743`
   下限列 `RESULT: outcome=SKIPPED exit=undefined` 而步结论 success）。`c4f4847` 归位后 skip → exit 2
   才真正让该步失败，实证见 `docs/verification-log.md` §5.8。同 run 的另一手结论：**下限列在 CI 上从未
-  真装成宿主**（runner 侧 npm 失败，≈10 min 后放弃；本机同 node/npm 装同 spec **整列 PASS**——
+  真装成宿主**（runner 侧 npm 失败，≈10 min 后放弃；本机同一条 node/npm 线装同 spec **整列 PASS**——
   装成 + 启宿主 + `GitService active` + `ping`/`status` RPC，见 §5.9，且该包 115 项依赖全可解析），
   而**当前线列 `0.3.0-rc.2` 是真跑通的**（宿主启动 + `GitService active` + `ping`/`status` RPC）。
   因此「0.2.3-alpha.2 已 CI 实测装载」这句不成立——该宿主线的一手装载证据 = 源码级逐符号核对 +
-  S1 spike + dev-tree 实跑 + **本机 npm 发布形态实装启动**（2026-12-17，仍**不等于** CI 该列已实测）。
-  死因一手定位 = **npm install 撞满 600 s 超时被杀**（同 run 成功列 `0.3.0-rc.2` 光 install 也要 ≈445 s），
-  旧分类只取 stderr 首行 ⇒ 被误标成 `npm-unreachable`。〔main，未发布〕加固见
-  `docs/verification-log.md` §5.9：install 预算 900 s、快速失败重试一次、超时不重试、新增 `npm-timeout`
-  分类取 stderr 尾、workflow 加 `NPM_CONFIG_FETCH_*` 与 job 超时上调。**下一 run 的结论未回填前，
-  该列只说「已加固、结果待观测」，不说「CI 已实测通过」**。
+  S1 spike + dev-tree 实跑 + **本机 npm 发布形态实装启动**（2026-12-17，仍**不等于** CI 该列已实测；
+  本机 node/npm = `22.21.0`/`10.9.4`，runner 一手回显 = `22.24.0`/`10.9.9`，同线不同补丁号）。
+  死因一手定位 = **npm install 撞满超时被杀**（首次 run 撞 600 s；同 run 成功列 `0.3.0-rc.2`
+  光 install 也要 ≈445 s），旧分类只取 stderr 首行 ⇒ 被误标成 `npm-unreachable`。〔main，未发布〕加固见
+  `docs/verification-log.md` §5.9：install 预算 900 s 且两次尝试**共用同一笔预算**（挂钟实证：桩「首次
+  20 s 快速失败、二次挂死」在 120 s 预算下，第 2 次的哨兵写的是剩余 84911 ms 而非满额；剩余不足 60 s
+  不再重试；首次尝试总是起跑）、超时不重试、新增 `npm-timeout` 分类取合并输出**末尾** 600 字符、workflow 加
+  `NPM_CONFIG_FETCH_*`（retries 3）与 job 超时上调至 **90（ci）/ 115（release）**——上界必须同时含
+  npm 装与 verify-install 的**列内相位**（`plugin add` 300 s / `dump-config` 120 s / boot 180 s /
+  4 次 fetch ×30 s ≈ 12 min/列，常量在 `scripts/verify-install.mjs:100-104`）；预算另做成 env 旋钮
+  `DSH_NPM_VIEW_TIMEOUT_MS` / `DSH_NPM_INSTALL_TIMEOUT_MS`（越界 exit 1），失败标题附 npm 自身 debug
+  日志的末尾记录行——下限列的 `DSH_NPM_INSTALL_TIMEOUT_MS=1500000` 是**标定尝试而非实测结论**。**加固后的 CI
+  实测已回填（run `50030766748`）：诊断面达成（该列如实报 `npm-timeout`、`exit 2`、902 s 撞满预算），
+  稳定面未达成（runner 冷缓存的 install 仍需 >900 s）——该列口径是「已加固、CI 仍红且原因可读」，
+  既不记 pass，也不说「CI 已实测通过」。**
 
 - **两代宿主校验语义（不变）**：0.2.1 线起（rc.2 世代）宿主为 engines-first——manifest 声明
   `engines.dsh` 时由它单独裁决（`includePrerelease:true`），peerDependencies 不参与；0.2.0 及更早为

@@ -20,10 +20,16 @@ permissions:
 jobs:
   publish:
     runs-on: windows-latest
-    # 60 → 75：两列 npm 装机的脚本预算各升到 15 min（2026-12-17 实测单列 ≈445s，
-    # 下限列在旧 600s 处撞死），最坏路径加上 Publish 与 tarball 侦探步会吃掉 50 min 以上；
-    # 发布作业被超时砍断比一次红更糟（可能停在 Publish 之后、侦探之前）。
-    timeout-minutes: 75
+    # 60 → 75 → 90 → **115**（2026-12-17 三轮加固）：两列 npm 装机硬上限 = 下限列 view 180s +
+    # install 1500s、当前线列 view 180s + install 900s（同一步两次尝试共用同一笔预算，
+    # 超时不刷新）≈ 47 min；**再加 verify-install 的列内相位**（plugin add 300s + dump 120s +
+    # boot 180s + 4 次 fetch ×30s ≈ 12 min/列 ⇒ 两列 ≈ 24 min，一手核对
+    # scripts/verify-install.mjs:100-104）；加门禁链 ≈ 7 min、runner 起步 ≈ 2 min，
+    # Publish 与 tarball 侦探步（两次 pack，各 600s 上限）最坏还要 ≈ 20 min
+    # ⇒ 最坏 ≈ 100 min，取 115 留余量。上一版只算 npm 装（≈75 min）而漏了列内相位——
+    # 复核自曝，登记在 docs/verification-log.md §5.9。发布作业被超时砍断比一次红更糟
+    # （可能停在 Publish 之后、侦探之前）。实测标定见 ci.yml 注释与 verification-log §5.8/§5.9。
+    timeout-minutes: 115
     steps:
       # EOL 确定性：runner 镜像的全局 core.autocrlf=true 会在 checkout 时把 LF 文本转成
       # CRLF，进 tarball 的 LICENSE/NOTICE/locale 等随 runner 环境漂移（v0.2.0 实证）——
@@ -98,12 +104,15 @@ jobs:
       # DSH_VERIFY_INSTALL_SKIP_CLONE=1 的决策同 ci.yml。
       # NPM_CONFIG_FETCH_* 与脚本侧 install 预算（900s）同源：2026-12-17 run 49993565743
       # 的下限列在 600s 处撞死，而成功列实测也要 ≈445s —— 只抬超时不修分类等于继续猜。
+      # fetch-retries 取 3 而非 5 的推导同 ci.yml（npm 单请求 120s 的退避包络必须明显
+      # 小于 900s 脚本预算，否则超时只是从脚本层挪进了 npm 层）。
       - name: Verify install matrix（npm 列 · 0.2.3-alpha.2）
         run: node scripts/verify-install.mjs
         env:
           DSH_SPEC: '@deepseek-ai/dsh@0.2.3-alpha.2'
           DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
-          NPM_CONFIG_FETCH_RETRIES: '5'
+          DSH_NPM_INSTALL_TIMEOUT_MS: '1500000'
+          NPM_CONFIG_FETCH_RETRIES: '3'
           NPM_CONFIG_FETCH_TIMEOUT: '120000'
           NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'
 
@@ -112,7 +121,7 @@ jobs:
         env:
           DSH_SPEC: '@deepseek-ai/dsh@0.3.0-rc.2'
           DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
-          NPM_CONFIG_FETCH_RETRIES: '5'
+          NPM_CONFIG_FETCH_RETRIES: '3'
           NPM_CONFIG_FETCH_TIMEOUT: '120000'
           NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'
 
