@@ -191,7 +191,8 @@ dsh --profile <profile> --dump-config
   这不等于 CI 该列已实测）。加固真正换来的是诊断：可读的 `npm-timeout` 与 `EBUSY` 签名，
   不再是被 EBADENGINE 顶掉的误导性 `npm-unreachable`；预算还做成了按列可调的 env 旋钮
   （`DSH_NPM_*_TIMEOUT_MS`），失败标题会引 npm 自身 debug 日志的末尾记录行，下限列现设
-  1500 s install 预算——这是**标定尝试而非实测结论**〔main，未发布〕。逐条见
+  1500 s install 预算——这是**标定尝试而非实测结论**，且两列改为 `fail-fast: false` 的并行
+  job，一列的红不再把另一列的证据一起吃掉〔main，未发布〕。逐条见
   [`docs/verification-log.md`](docs/verification-log.md) §5.8 / §5.9。
 - 发布锚定：tag `v<version>` == 两份 manifest == npm 版本，构建门禁 fail-closed 断言，
   发布后再做 tarball 逐字节比对。

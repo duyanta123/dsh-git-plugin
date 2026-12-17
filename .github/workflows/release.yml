@@ -7,6 +7,12 @@
 #   （合并后的首个正式版 0.4.0 才接管 latest；此前 latest 仍是双包形态的 0.3.0）。
 # 前置：GitHub 仓库 Secrets 配置 NPM_TOKEN（npm automation token，需拥有 dsh-plugin scope/org）
 # 原 dsh-gitkit-ui 包不再由本工作流发布（单包合并后退役，见 docs/single-package-merge.workflow.yaml）
+#
+# 2026-12-17 第四轮编排改造：与 ci.yml 同构——门禁链 `gate` → 两列 npm 并行 `verify-npm`
+# （`fail-fast: false`）→ `publish`。旧版把两列排在 publish 作业的同一个顺序步序列里，
+# 下限列一次 exit 2 就会让当前线列根本不执行、且把 publish 作业的预算推导逼成
+# 「两列求和」（60→75→90→115 的来历，见 docs/verification-log.md §5.9）。
+# 拆列后每个作业只需覆盖**一列的最坏**，publish 的锚定断言紧邻 Publish 步。
 name: release
 
 on:
@@ -18,18 +24,95 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  gate:
     runs-on: windows-latest
-    # 60 → 75 → 90 → **115**（2026-12-17 三轮加固）：两列 npm 装机硬上限 = 下限列 view 180s +
-    # install 1500s、当前线列 view 180s + install 900s（同一步两次尝试共用同一笔预算，
-    # 超时不刷新）≈ 47 min；**再加 verify-install 的列内相位**（plugin add 300s + dump 120s +
-    # boot 180s + 4 次 fetch ×30s ≈ 12 min/列 ⇒ 两列 ≈ 24 min，一手核对
-    # scripts/verify-install.mjs:100-104）；加门禁链 ≈ 7 min、runner 起步 ≈ 2 min，
-    # Publish 与 tarball 侦探步（两次 pack，各 600s 上限）最坏还要 ≈ 20 min
-    # ⇒ 最坏 ≈ 100 min，取 115 留余量。上一版只算 npm 装（≈75 min）而漏了列内相位——
-    # 复核自曝，登记在 docs/verification-log.md §5.9。发布作业被超时砍断比一次红更糟
-    # （可能停在 Publish 之后、侦探之前）。实测标定见 ci.yml 注释与 verification-log §5.8/§5.9。
-    timeout-minutes: 115
+    # 只跑门禁链（实测 ≈7-10 min），取 30 留余量；npm 列预算推导在 verify-npm。
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Enable pnpm (corepack, 版本钉在根 package.json packageManager)
+        run: corepack enable
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Check locale（zh/en key+placeholder parity + no bare JSX strings）
+        run: pnpm run check:locale
+
+      - name: Test（真实临时 git 仓库集成测试）
+        run: pnpm run test
+
+      - name: Build（host typert 产物 + client bundle + 单包发布面一致性）
+        run: pnpm run build
+
+  # P3 门禁矩阵：npm publish 之前对已发布 dsh 形态做安装冒烟。两列同 ci.yml。
+  # 每列自带 pnpm install + build（verify-install 装载的是盘上的 packages/host/lib 产物）。
+  verify-npm:
+    needs: gate
+    runs-on: windows-latest
+    strategy:
+      # 一列红不许吞掉另一列的证据（run 50030766748 的实际教训）。
+      fail-fast: false
+      matrix:
+        include:
+          - label: '0.2.3-alpha.2 · engines 下限列'
+            spec: '@deepseek-ai/dsh@0.2.3-alpha.2'
+            # 标定尝试而非实测结论，推导见 ci.yml 的同名注释与 verification-log §5.8/§5.9。
+            installBudgetMs: '1500000'
+          - label: '0.3.0-rc.2 · 当前线列'
+            spec: '@deepseek-ai/dsh@0.3.0-rc.2'
+            installBudgetMs: '900000'
+    # 单列上界：npm 装（下限列 view 180s + install 1500s = 28 min / 当前线列 18 min）
+    # + verify-install 列内相位（plugin add 300s + dump 120s + boot 180s + 4 次 fetch ×30s
+    # ≈ 12 min/列，一手核对 scripts/verify-install.mjs:100-104）
+    # + 本作业 pnpm install/build ≈ 5 min + runner 起步 ≈ 2 min ⇒ 最坏 ≈ 47 min，取 55。
+    # 两列并行，作业预算不求和；publish 作业的侦探步不再被卷进这条推导。
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Enable pnpm (corepack, 版本钉在根 package.json packageManager)
+        run: corepack enable
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build（verify-install 需要 packages/host/lib 的盘上产物）
+        run: pnpm run build
+
+      # 不设 DSH_VERIFY_ALLOW_SKIP ⇒ npm 列失败/skip 一律 exit 2 让本作业红。
+      - name: Verify install matrix（npm 列 · ${{ matrix.label }}）
+        run: node scripts/verify-install.mjs
+        env:
+          DSH_SPEC: ${{ matrix.spec }}
+          DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
+          DSH_NPM_INSTALL_TIMEOUT_MS: ${{ matrix.installBudgetMs }}
+          NPM_CONFIG_FETCH_RETRIES: '3'
+          NPM_CONFIG_FETCH_TIMEOUT: '120000'
+          NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'
+
+  publish:
+    needs: [gate, verify-npm]
+    runs-on: windows-latest
+    # 本作业只跑「锚定断言 + install + build + Publish + tarball 侦探」：
+    # pnpm install ≈ 5 min + build ≈ 2 min + Publish（网络）≈ 3 min + 侦探步两次 pack
+    # （各 600s 上限）与 registry 拉取 ≈ 15 min ⇒ 最坏 ≈ 25 min，取 40 留余量。
+    # 发布作业被超时砍断比一次红更糟（可能停在 Publish 之后、侦探之前），故宁留余量。
+    timeout-minutes: 40
     steps:
       # EOL 确定性：runner 镜像的全局 core.autocrlf=true 会在 checkout 时把 LF 文本转成
       # CRLF，进 tarball 的 LICENSE/NOTICE/locale 等随 runner 环境漂移（v0.2.0 实证）——
@@ -85,45 +168,8 @@ jobs:
             throw "dispatch 补发被拒绝（fail-closed）：tag $tag 指向 $tagCommit，而本次 checkout 是 ${env:GITHUB_SHA}——内容已在 tag 之后变更（v0.1.1 失配教训）"
           }
 
-      - name: Typecheck
-        run: pnpm run typecheck
-
-      - name: Check locale（zh/en key+placeholder parity + no bare JSX strings）
-        run: pnpm run check:locale
-
-      - name: Test（真实临时 git 仓库集成测试）
-        run: pnpm run test
-
       - name: Build（host typert 产物 + client bundle + 单包发布面一致性）
         run: pnpm run build
-
-      # P3 门禁矩阵：npm 列——npm publish 之前对已发布 dsh 形态做安装冒烟。两行：声明
-      # 下限 0.2.3-alpha.2 与当前 0.3.0-rc.2 线（新增 peer 0.3 线）。低于下限的
-      # DSH_SPEC 会被脚本记 SKIPPED-ENGINES-FLOOR 并 exit 0，等于静默跳过本步——必须
-      # 钉下限版本。不设 DSH_VERIFY_ALLOW_SKIP ⇒ npm 失败 exit 2 按步失败处理。
-      # DSH_VERIFY_INSTALL_SKIP_CLONE=1 的决策同 ci.yml。
-      # NPM_CONFIG_FETCH_* 与脚本侧 install 预算（900s）同源：2026-12-17 run 49993565743
-      # 的下限列在 600s 处撞死，而成功列实测也要 ≈445s —— 只抬超时不修分类等于继续猜。
-      # fetch-retries 取 3 而非 5 的推导同 ci.yml（npm 单请求 120s 的退避包络必须明显
-      # 小于 900s 脚本预算，否则超时只是从脚本层挪进了 npm 层）。
-      - name: Verify install matrix（npm 列 · 0.2.3-alpha.2）
-        run: node scripts/verify-install.mjs
-        env:
-          DSH_SPEC: '@deepseek-ai/dsh@0.2.3-alpha.2'
-          DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
-          DSH_NPM_INSTALL_TIMEOUT_MS: '1500000'
-          NPM_CONFIG_FETCH_RETRIES: '3'
-          NPM_CONFIG_FETCH_TIMEOUT: '120000'
-          NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'
-
-      - name: Verify install matrix（npm 列 · 0.3.0-rc.2）
-        run: node scripts/verify-install.mjs
-        env:
-          DSH_SPEC: '@deepseek-ai/dsh@0.3.0-rc.2'
-          DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
-          NPM_CONFIG_FETCH_RETRIES: '3'
-          NPM_CONFIG_FETCH_TIMEOUT: '120000'
-          NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'
 
       # 只发 dsh-gitkit：pnpm -r publish 会把 workspace 内所有非 private 包一起发，
       # 包括 vendored 的 @deepseek-ai/dsh-typert-protocol（不属于本仓库）。

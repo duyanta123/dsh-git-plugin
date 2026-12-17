@@ -216,7 +216,9 @@ or credential handling of our own.
   What the hardening did change is the diagnosis: a readable `npm-timeout` plus `EBUSY` signature
   instead of a misleading `npm-unreachable`, and per-column budget knobs (`DSH_NPM_*_TIMEOUT_MS`) with
   npm's own debug-log record lines quoted in the failure title; the floor step now carries a
-  1500 s install budget as a **calibration attempt, not a measured conclusion** 〔main, unreleased〕.
+  1500 s install budget as a **calibration attempt, not a measured conclusion**, and the two columns
+  run as parallel `fail-fast: false` jobs, so one column's red no longer cancels the other's evidence
+  〔main, unreleased〕.
   Details in [`docs/verification-log.md`](docs/verification-log.md) §5.8 / §5.9.
 - Publish anchoring: tag `v<version>` == both manifests == npm version, asserted fail-closed in the build
   gate, with a byte-for-byte tarball comparison after publish.

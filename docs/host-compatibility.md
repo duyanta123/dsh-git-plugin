@@ -43,9 +43,12 @@
   死因一手定位 = **npm install 撞满超时被杀**（首次 run 撞 600 s；同 run 成功列 `0.3.0-rc.2`
   光 install 也要 ≈445 s），旧分类只取 stderr 首行 ⇒ 被误标成 `npm-unreachable`。〔main，未发布〕加固见
   `docs/verification-log.md` §5.9：install 预算 900 s 且两次尝试**共用同一笔预算**（挂钟实证：桩「首次
-  20 s 快速失败、二次挂死」在 120 s 预算下，第 2 次的哨兵写的是剩余 84911 ms 而非满额；剩余不足 60 s
+  20 s 快速失败、二次挂死」在 120 s 预算下，第 2 次的哨兵写的是剩余 84911 ms 而非满额（收口后按
+  最终码重测同形 = 84888 ms）；剩余不足 60 s
   不再重试；首次尝试总是起跑）、超时不重试、新增 `npm-timeout` 分类取合并输出**末尾** 600 字符、workflow 加
-  `NPM_CONFIG_FETCH_*`（retries 3）与 job 超时上调至 **90（ci）/ 115（release）**——上界必须同时含
+  `NPM_CONFIG_FETCH_*`（retries 3），并把两列 npm 拆成 `verify-npm` 的**并行 matrix**（`fail-fast: false`；
+  一手教训 = run `50030766748` 里下限列 exit 2 直接终止作业，当前线列整跑 0 次命中），作业超时随之定为
+  **30（gate）/ 55（verify-npm）/ 40（publish）**——单作业上界只须含**一列**，但该列的两笔都要算：
   npm 装与 verify-install 的**列内相位**（`plugin add` 300 s / `dump-config` 120 s / boot 180 s /
   4 次 fetch ×30 s ≈ 12 min/列，常量在 `scripts/verify-install.mjs:100-104`）；预算另做成 env 旋钮
   `DSH_NPM_VIEW_TIMEOUT_MS` / `DSH_NPM_INSTALL_TIMEOUT_MS`（越界 exit 1），失败标题附 npm 自身 debug
