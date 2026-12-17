@@ -149,7 +149,8 @@ export default class GitService extends TypertRemoteService {
 
 ```ts
 // dsh-gitkit packages/host/src/index.ts（v1.3 归真：Config 与服务同类同文件——
-// interface index.ts:95-148 + static Config schema index.ts:160-178；不再放 types.ts）
+// interface index.ts:154-289 + static Config schema index.ts:318-356；不再放 types.ts。
+// 全 32 键；行号按 2026-12-17 工作区实测复核）
 export interface Config {
   /** git 可执行文件名或绝对路径；经 `subprocess.resolveExecutable` 解析（index.ts:96-97）。 */
   gitCommand?: string                    // 默认 'git'
@@ -189,13 +190,57 @@ export interface Config {
   logDefaultLimit?: number               // 默认 500；step(1) min 1 max 100_000
   /** log 单页上限（GitLens getGraph 默认 5000，SOURCES.md:108；limit 钳制上界） */
   logMaxLimit?: number                   // 默认 5_000；step(1) min 1 max 100_000
+  /**
+   * 会话检查点环容量（v3 批次四 [清单 39]，方案 §6.2）。环只存
+   * `(sessionId, seq, turn)` 索引行——容量不涉文件内容内存面。默认常量
+   * `DEFAULT_CHECKPOINT_MAX_TURNS = 50`（`session-watch.ts:37`）。
+   */
+  checkpointMaxTurns?: number            // 默认 50；step(1) min 1 max 10_000
+  /**
+   * 自动提交档位（v3 批次五 [清单 42]，方案 §7.2；DA=C 会话锚定）。默认 `'off'`——
+   * 自动化默认不改变既有部署行为，显式开启。`'turn-end'` = 每回合 turn/end
+   * （`reason.kind === 'completed'`）+ 工作区非干净时自动 `add -A` → secret 扫描 →
+   * 落一笔署名提交（`automation.ts`）；secret 命中 ⇒ `git reset` 全撤销 staged + audit
+   * （硬阻断不可豁免，见 `docs/known-limitations.md` 第 18 条）。
+   */
+  autoCommitMode?: 'off' | 'turn-end'    // 默认 'off'；z.union([z.const…]) 三 const 同款 agentTools 先例
+  /**
+   * 自动提交的消息来源（方案 §7.2）。默认 `'template'`（零 LLM 调用）；`'ai'` = 每次
+   * completed turn 一次 message-gen 路由，未解析/失败 ⇒ 回落模板（不阻断自动提交，
+   * §7.9 成本注记）。
+   */
+  autoCommitMessage?: 'ai' | 'template'  // 默认 'template'
+  /** 自动提交模板（方案 §7.2）。`{turn}` 占位符 = 回合号；默认常量 `DEFAULT_AUTO_COMMIT_TEMPLATE`（`automation.ts:70`）。 */
+  autoCommitTemplate?: string            // 默认 'chore: auto-commit session changes (turn {turn})'
+  /**
+   * 自动开任务分支档位（v3 批次五 [清单 43]，方案 §7.2）。默认 `'off'`。
+   * `'session-start'` = 会话首回合 + 当前分支 ∈ `autoBranchProtected` + 工作区干净时
+   * 建切 `autoBranchPrefix<短id>`（refs-admin 复用；branch-exists ⇒ 序号后缀递增）。
+   */
+  autoBranchMode?: 'off' | 'session-start'   // 默认 'off'
+  /** 自动分支名前缀（方案 §7.2）。后缀 = 会话 id 短 token。 */
+  autoBranchPrefix?: string              // 默认 'dsh/task-'
+  /** 受保护分支表（方案 §7.2）——仅这些分支上才自动开任务分支；配置为**整表覆盖**。 */
+  autoBranchProtected?: string[]         // 默认 ['main', 'master']
 }
 
-// schema = `static Config`（index.ts:160-178）：全部字段可选 + .default()；数值字段
-// 带 .step(1) 与上表 min/max 钳制（v1.3 补录——原 spec 无钳制）。
+// schema = `static Config`（index.ts:318-356）：全部字段可选 + .default()；数值字段
+// 带 .step(1) 与上表 min/max 钳制（v1.3 补录——原 spec 无钳制）。枚举档位
+// （agentTools / autoCommitMode / autoCommitMessage / autoBranchMode）走
+// `z.union([z.const(…), …])`（dsh 树 gateway websocketCompression 先例）。
 ```
 
 默认值合并发生在 schema 校验时（`host-capability-map.md:113`）。v1 不用 `.volatile()`（config 变更走 fiber 重载即可，`host-capability-map.md:187`）。
+
+> **配置面权威口径（2026-12-17 补齐）**：`Config` 实际共 **32 键**。本节此前缺自动化/检查点七键
+> （`checkpointMaxTurns` / `autoCommitMode` / `autoCommitMessage` / `autoCommitTemplate` /
+> `autoBranchMode` / `autoBranchPrefix` / `autoBranchProtected`），已在上方接口块补齐——
+> 语义与默认值一律以 `packages/host/src/index.ts:154-289`（接口）+ `:318-356`（schema）为准。
+> 另有 8 键本节不重复展开，按方法面出现在别处：`autoFetchIntervalMs`（§1.9 批次一补录）、
+> `guardLargeFileBytes` / `guardBuildPatterns` / `guardSecretPatterns`（§1.9 批次三补录）、
+> `ghCommand` / `auditMaxEntries`（§1.9 批次四补录）、`agentTools` / `agentToolBlockShellGit`（§1.10）。
+> 本节行号（`index.ts:154-289` / `:318-356`）为 2026-12-17 实测；**§1.0.1 服务骨架块与 §1.9 各批次
+> 补录里的行号是各自回填当日的快照，未随本轮复核**，与文中指向旧门面章节号的记号一并按历史口径读。
 
 #### 1.0.3 共享线路类型（`dsh-gitkit` `src/types.ts` 全量；client 仅 `import type`）
 
@@ -733,7 +778,7 @@ v3.2（2026-12-10）新增**第 6 列 `scope（0.5.0）`**：方法数不变（�
 | conflictResolve | B | fast | status 缓存作废 + R3 帧 | no-paths（choices 空）, bad-request（'path-not-conflicted'——非 fresh unmerged 零命令 / 'invalid-options'）, no-repository, session-workspace-unresolved, timeout, git-error（矩阵命令失败兜底；**多文件中途失败已成功项不回滚**——已成功清单随 details.resolved 如实分列，v3 批次一评审收口） | 首参 gitRepoScope |
 | conflictMarkResolved | B | fast | status 缓存作废 + R3 帧 | 同 conflictResolve（删除侧用户已删文件 ⇒ `git rm`）；中途失败分列同上 | 首参 gitRepoScope |
 | operationContinue | B | fast | status 缓存作废 + R3 帧 | bad-request（'conflicts-remaining'——unmerged 未清零命令 / 'invalid-options'——无中间态）, no-repository, session-workspace-unresolved, timeout, git-error（continue 非冲突失败兜底；执行 env 追加 GIT_EDITOR=true 防挂起） | 首参 gitRepoScope |
-| branchMerge | C | fast | status 缓存作废 + R3 帧 | bad-request（'unacknowledged' / 'stale-base-revision' / 'invalid-options'——fastForward 三态）, unknown-revision（`rev-parse --verify <rev>^{commit}` 预检——**剥壳**：annotated tag 不误报 ff，v3 批次二评审收口）, operation-in-progress, dirty-worktree（**从严档**——staged/unstaged/untracked/conflicted 四组全空才执行，README §5 如实）, no-branch（unborn 防御）, merge-conflict（conflicted `-z` 口径原样路径）, no-repository, session-workspace-unresolved, timeout, git-error（--ff-only 不可 ff 的 fast-forward refused） | 首参 gitRepoScope |
+| branchMerge | C | fast | status 缓存作废 + R3 帧 | bad-request（'unacknowledged' / 'stale-base-revision' / 'invalid-options'——fastForward 三态）, unknown-revision（`rev-parse --verify <rev>^{commit}` 预检——**剥壳**：annotated tag 不误报 ff，v3 批次二评审收口）, operation-in-progress, dirty-worktree（**从严档**——staged/unstaged/untracked/conflicted 四组全空才执行，`docs/known-limitations.md` 第 9 条如实）, no-branch（unborn 防御）, merge-conflict（conflicted `-z` 口径原样路径）, no-repository, session-workspace-unresolved, timeout, git-error（--ff-only 不可 ff 的 fast-forward refused） | 首参 gitRepoScope |
 | rebase | C | fast | status 缓存作废 + R3 帧 | 同 branchMerge（branch 换 upstream + onto 双预检——同款剥 `^{commit}`）；执行 env 追加 GIT_EDITOR=true | 首参 gitRepoScope |
 | agentToolsStatus | A | fast | —（只读；自身不入环） | —（观测面不抛域错误——face 缺失/未注册如实投影 mode/registered/toolsFaceAvailable） | 豁免（不读仓库） |
 | checkpointList | A | fast | —（只读） | bad-request（'invalid-options'——limit 非正整数） | 豁免（不读仓库） |
@@ -752,7 +797,7 @@ v3.2（2026-12-10）新增**第 6 列 `scope（0.5.0）`**：方法数不变（�
 
 > v2 批次四补录（2026-11-10，docs/v2-implementation-plan.md §6.3/§6.5；权威 = `REMOTE_METHODS`，`packages/host/src/index.ts:151`，38→**44** 行）：六行体验集成（引擎半 = `packages/host/src/admin-repo.ts` / `submodule.ts` / `audit.ts` / `pr.ts` / `message-gen.ts` 扩展）。形态注记：① initRepository（[清单 8]）：前置 `rev-parse` 复核**非仓库态**——已是仓库（或位于仓库内）⇒ init-failed reason='already-a-repository' 零命令（方案 §6.3 行「目录已是非空非仓库」与 §6.1 [8] 用例矛盾，按 §6.5 括注实现并登记偏差）；`git init` 无 `-b` 旗标（初始分支尊重 init.defaultBranch/用户配置），非空非仓库目录合法（[8] 真实用例 = 已打开的项目目录）；init 后回读 repoRoot/branch，服务面 afterWrite 触发 not-repository 稳定态失效（R1 首帧就绪；WorkspaceResolver 无负缓存，重解析由逐次 realpath 天然承担）。② submoduleStatus（[清单 61]）**只列不递归**（无 `--recursive`）：`git submodule status` 默认形态 + `--cached` 双读按 path 归并（默认行 = 检出侧 oid、--cached 行 = index 记录 oid）；前缀映射 空格=clean / `-`=uninitialized（oid null） / `+`=mismatch / `U`=dirty（枚举无 conflict 档——登记为方案枚举缺口的最贴近映射）/ 未知前缀=unknown；无 submodule 空数组不抛错。③ auditLog（[清单 66]）：写操作**双出口**入环（成功出口 logWrite 处 ok:true、catch 出口 logFailure 处 ok:false+域码——只挂 afterWrite 会漏全部失败审计，方案 §6.5）；环缓冲 auditMaxEntries Config 默认 500（钳 [1,10_000]）；summary 白名单字段组装（不落 message 正文/文件内容/密钥——失败出口 summary 恒空串）；查询 newest-first、limit 缺省 100 钳 [1,maxEntries]、since ISO 下界（非 ISO ⇒ bad-request 'invalid-options'）；只读方法与 auditLog 自身不入环；无事件通道（§0.4-1）故无推送面。④ generatePrDescription（[清单 46]+[70]）：输入 = staged+未提交 diff（DiffEngine 双 scope 归并去重——staged 优先，worktree 只补 staged 未含 path；untracked 无 diff 面不进）+ 最近 10 条提交（unborn ⇒ 空）+ **合并策略约定段**（[70] 只读检测：PR 模板 4 路径 / CONTRIBUTING 3 路径 / `git config --get-regexp '^(merge|pull)\.'`——三探全缺整段省略；摘录各 2k 字符封顶）；六步管线经共用 dispatch 全复用（purpose 省略口径不变）；输出 title（256 截断）+ body（4000 截断）+ conventional 标志（title 命中 CONVENTIONAL_COMMIT_RE，不阻断）；clean born 仓库合法（提交面兜底），unborn+无 diff ⇒ nothing-staged。⑤ createPr（[清单 46]，D1=A 载体 = gh CLI）：守卫链 acknowledged danger 闸（零命令）→ title 非空 + 分支参数首字符 '-' 拒绝（零命令——防 positioned arg 被当旗标解析）→ `ghCommand` Config（默认 'gh'）经 `subprocess.resolveExecutable` 解析（gitCommand 先例；失败/返回 null ⇒ pr-tool-missing）→ `gh auth status` 预检（非零 ⇒ pr-tool-missing——未装/未登录同码，方案 §6.10）→ `gh pr create --title <t> --body-file -（stdin）[--base][--head][--draft]`（body 不进 argv/进程清单）；exit 0 解析 stdout 的 PR URL（`/pull/<n>` ⇒ number，其余 URL number=null）；非零 ⇒ pr-create-failed（stderr 脱敏）；超时 networkTimeoutMs ⇒ git/timeout；**transport 结构切片**（§6.5/§6.10 定案）= 构造期 GhTransport seam（真实现包 SubprocessFace、pr.spec 注入假实现）——真宿主无 face 注入通道，verify-load 只断负路径（ghCommand 指向解析不到的固件名）；真 gh 正路径不进自动门禁（会创建真实 PR 且需网络凭证），非交互旗标行为未实测（§6.10 既有登记）。⑥ prForBranch（[69]）：head 推断 = `rev-parse --abbrev-ref <branch>@{upstream}` 剥远端前缀（无 upstream/探测失败回落 branch 本名）→ `gh pr view <branch> --json url,state`；**查询失败/无关联/JSON 不可解析 ⇒ 返回 null**（UI 静默降级不占位），gh 解析失败仍抛 pr-tool-missing。⑦ 审计挂钩面（[66]）：22 个写方法（stage…stashDrop——v1 七 + 批次一七 + 批次二/三八）+ 批次四 initRepository/createPr + 后台 autoFetchOnce 全部双出口入环（合计 25 个挂钩 op——`index.ts` auditOk/auditFail 逐对实列为准）——成功出口在 logWrite 后、失败出口在 logFailure 处，`AuditEntry{at,op,ok,code,durationMs,summary}`（wire 权威 = `packages/host/src/types.ts` 批次四段）。
 
-> v3 批次一~五补录（2026-11-18，docs/v3-implementation-plan.md §3.3/§4.3/§5.4/§6.3/§7.3；权威 = `REMOTE_METHODS`，`packages/host/src/index.ts:363`，44→**56** 行）：十二行冲突/merge-rebase/工具/检查点/自动化（引擎半 = `packages/host/src/conflicts.ts` / `merge-rebase.ts` / `agent-tools.ts` / `session-watch.ts`+`checkpoints.ts` / `automation.ts`）。形态注记：① **冲突四面**（批次一，[13]）：fresh porcelain v2 扫描（不经 TTL 缓存）+ 七码×两向命令矩阵查表（`RESOLUTION_MATRIX`——UD/DU 两行按 git 2.55 实测语义落表，方案 §3.4 已回正）+ 中间态探测提共享 `detectOperation`（CHERRY_PICK_HEAD/REVERT_HEAD/MERGE_HEAD + rebase-merge|apply 目录；**已知盲区登记**：`git am` 停止态同落 rebase-apply 错标 'rebase'——甄别器 `applying` 标记实测在场，后续扩 am 再分档）；conflictResolve/conflictMarkResolved 中途失败已成功项不回滚、清单随 git-error details.resolved 分列（§3.10）；operationContinue 执行 env GIT_EDITOR=true。② **branchMerge/rebase**（批次二，[28][29]）：守卫链 acknowledged → fresh → baseRevision 乐观并发 → `rev-parse --verify <rev>^{commit}` 预检（**剥壳**——annotated tag 不误报 ff）→ detectOperation → dirty-worktree **从严档**（四组全空——README §5）→ 执行（write runner fastTimeoutMs；rebase env GIT_EDITOR=true）；冲突 ⇒ merge-conflict（conflicted `-z` 口径——与 conflicts.scanUnmerged 统一，批次二评审收口）；git-error details.resolved 同款分列不适用（二方法无多文件循环）。③ **agentToolsStatus + 工具面**（批次三，[45]）：白名单/guard/降级口径见 **§1.10**（本 spec 新增节——tools 面首次进 spec）。④ **检查点四面**（批次四，[39][40][41]，消费式）：checkpointDiff/checkpointRestore 入参可选 `sessionId` 判别半（seq 是会话内序号——多会话碰撞裸 seq 歧义硬拒、回传收窄单会话环，批次四评审收口）；CheckpointEntry.reason = turn/end reason.kind 过线（§6.6 徽标数据半）；checkpointRestore = 逐文件 diff 反向应用 `git apply -R --whitespace=nowarn --unidiff-zero`（worktree 非 --cached；部分成功语义），**summary 封顶 restore-all fail-closed**（批次五评审收口）；attribution 四态 mtime 近似（README §5 如实）。⑤ **automationStatus**（批次五，[42][43]）：auto-commit（turn/end completed）+ auto-branch（turn/start）双自动化，守卫链含**裸冲突硬拒**（stash pop 式 UU 无中间态——`git add -A` 会静默代为解决并提交冲突标记，批次五评审收口 fail-closed）；secret 命中 ⇒ `git reset` 全撤销 staged + audit（DD=A）；失败不投 UI——audit + automationStatus 双路可查（§7.3）。
+> v3 批次一~五补录（2026-11-18，docs/v3-implementation-plan.md §3.3/§4.3/§5.4/§6.3/§7.3；权威 = `REMOTE_METHODS`，`packages/host/src/index.ts:363`，44→**56** 行）：十二行冲突/merge-rebase/工具/检查点/自动化（引擎半 = `packages/host/src/conflicts.ts` / `merge-rebase.ts` / `agent-tools.ts` / `session-watch.ts`+`checkpoints.ts` / `automation.ts`）。形态注记：① **冲突四面**（批次一，[13]）：fresh porcelain v2 扫描（不经 TTL 缓存）+ 七码×两向命令矩阵查表（`RESOLUTION_MATRIX`——UD/DU 两行按 git 2.55 实测语义落表，方案 §3.4 已回正）+ 中间态探测提共享 `detectOperation`（CHERRY_PICK_HEAD/REVERT_HEAD/MERGE_HEAD + rebase-merge|apply 目录；**已知盲区登记**：`git am` 停止态同落 rebase-apply 错标 'rebase'——甄别器 `applying` 标记实测在场，后续扩 am 再分档）；conflictResolve/conflictMarkResolved 中途失败已成功项不回滚、清单随 git-error details.resolved 分列（§3.10）；operationContinue 执行 env GIT_EDITOR=true。② **branchMerge/rebase**（批次二，[28][29]）：守卫链 acknowledged → fresh → baseRevision 乐观并发 → `rev-parse --verify <rev>^{commit}` 预检（**剥壳**——annotated tag 不误报 ff）→ detectOperation → dirty-worktree **从严档**（四组全空——`docs/known-limitations.md` 第 9 条）→ 执行（write runner fastTimeoutMs；rebase env GIT_EDITOR=true）；冲突 ⇒ merge-conflict（conflicted `-z` 口径——与 conflicts.scanUnmerged 统一，批次二评审收口）；git-error details.resolved 同款分列不适用（二方法无多文件循环）。③ **agentToolsStatus + 工具面**（批次三，[45]）：白名单/guard/降级口径见 **§1.10**（本 spec 新增节——tools 面首次进 spec）。④ **检查点四面**（批次四，[39][40][41]，消费式）：checkpointDiff/checkpointRestore 入参可选 `sessionId` 判别半（seq 是会话内序号——多会话碰撞裸 seq 歧义硬拒、回传收窄单会话环，批次四评审收口）；CheckpointEntry.reason = turn/end reason.kind 过线（§6.6 徽标数据半）；checkpointRestore = 逐文件 diff 反向应用 `git apply -R --whitespace=nowarn --unidiff-zero`（worktree 非 --cached；部分成功语义），**summary 封顶 restore-all fail-closed**（批次五评审收口）；attribution 四态 mtime 近似（`docs/known-limitations.md` 第 11 条如实）。⑤ **automationStatus**（批次五，[42][43]）：auto-commit（turn/end completed）+ auto-branch（turn/start）双自动化，守卫链含**裸冲突硬拒**（stash pop 式 UU 无中间态——`git add -A` 会静默代为解决并提交冲突标记，批次五评审收口 fail-closed）；secret 命中 ⇒ `git reset` 全撤销 staged + audit（DD=A）；失败不投 UI——audit + automationStatus 双路可查（§7.3）。
 
 ### 1.10 Agent 工具面白名单（v3 批次三；tools 面首次进 spec——plan §5.4 权威表投影，`agent-tools.ts` 为实现权威）
 
@@ -776,7 +821,7 @@ v3.2（2026-12-10）新增**第 6 列 `scope（0.5.0）`**：方法数不变（�
 
 **执行与错误语义**：execute 直调引擎层（不走 RPC 自调）；返回**纯 JSON**（wire 序列化纪律同源）；**失败以工具结果文本 `{ok:false, error, message}` 返回**（makeTool.execute 统一 try/catch → `toolError`——批次五评审收口；域错误带 `git/<name>` 码，非域错误收敛 `gateway/internal`）；写工具挂 audit 双出口（op 名 = 工具名，与同名 RPC op 区分）；model-facing 描述固定英文串（模型面非 UI 面——不进 locale）。
 
-**guard（可选）**：Config `agentToolBlockShellGit: boolean`（默认 false）⇒ 注册 `tools/pre-execute` guard——shell 类工具（名称匹配 `bash|shell|pwsh`）的参数做 `git` 命令模式匹配，命中 ⇒ deny（reason 引导改用 git_* 工具）。**引导性防线非安全边界**（多行脚本/启发式可绕过，误报面如实登记——README §5）。
+**guard（可选）**：Config `agentToolBlockShellGit: boolean`（默认 false）⇒ 注册 `tools/pre-execute` guard——shell 类工具（名称匹配 `bash|shell|pwsh`）的参数做 `git` 命令模式匹配，命中 ⇒ deny（reason 引导改用 git_* 工具）。**引导性防线非安全边界**（多行脚本/启发式可绕过，误报面如实登记——`docs/known-limitations.md` 第 10 条）。
 
 **高危写不进白名单**（D-γ=A/§8 定案）：merge/rebase/cherry-pick/reset 等历史改写类不开放给模型——模型经由自动化或用户 UI 触发；放开需在方案 §8 重拍板。
 
@@ -1239,7 +1284,7 @@ dsh-git-plugin/                          # workspace 根（本仓库，构建于
   },
   "files": ["lib", "locale", "cordis.patch.yml", "LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md"],
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
-  "engines": { "dsh": ">=0.2.1-rc.5" },              // 0.1.2 定稿口径：下限 = 唯一做过逐符号源码级对照的已发布版本（npm dist-tags latest；静态对照，真机装载为发版前置门禁——README §2 兼容性口径段）
+  "engines": { "dsh": ">=0.2.1-rc.5" },              // 0.1.2 定稿口径（历史快照，0.5.0 已抬至 `>=0.2.3-alpha.2`）：下限 = 唯一做过逐符号源码级对照的已发布版本（npm dist-tags latest；静态对照，真机装载为发版前置门禁——口径见 `docs/host-compatibility.md` §1）
   "dependencies": {
     "@deepseek-ai/schemastery": "<真实 range，npm view 核实>"
   },
