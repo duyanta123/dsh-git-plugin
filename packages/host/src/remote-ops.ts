@@ -182,7 +182,7 @@ export class RemoteOpsEngine {
    * v2 批次一扩展（docs/v2-implementation-plan.md §3.2/§3.5）：
    *   - `force=true && acknowledged!==true` ⇒ git/bad-request 'force-unacknowledged'，
    *     **零命令执行**（discard acknowledged 守卫同款纪律）；
-   *   - force=true 跳过 diverged 预检（语义即覆盖远端，README §5 注记），upstream
+   *   - force=true 跳过 diverged 预检（语义即覆盖远端，`SECURITY.md` §2.3 双闸登记），upstream
    *     存在性预检（三态判定）保留；
    *   - 显式 `options.remote`：直查该 remote 存在性（不存在 ⇒ git/no-remote，
    *     details.remotes 带全量清单），**不走** origin/唯一 remote 解析链——推送对话框

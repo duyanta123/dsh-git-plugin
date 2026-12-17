@@ -27,8 +27,8 @@
  *   PHASE working-copy —— 本工作副本（REPO）走一遍完整安装断言链（下列 ①-⑥）；
  *   PHASE clean-clone —— prepareCleanClone()：`git clone` 本仓库到临时目录（取已提交
  *     HEAD，未提交改动不在其内——语义即「用户拿到的是仓库 HEAD」）→ 断言无
- *     node_modules / packages/host/lib → 按 README §2 全新
- *     clone 前提 `pnpm install --frozen-lockfile` + `pnpm run build`（win32 下 pnpm 是
+ *     node_modules / packages/host/lib → 按 `README.md` §2「Install」步
+ *     骤 4「From source」的全新 clone 前提 `pnpm install --frozen-lockfile` + `pnpm run build`（win32 下 pnpm 是
  *     .cmd 垫片，Node ≥18.20 无 shell 直启 .cmd 返回 EINVAL → run() shell 透传；
  *     参数为固定常量，无注入面）→ 走与工作副本相同的单条 file: add 断言链。
  *     prepareCleanClone 自包含清理（mkdtemp 后任何失败路径先删目录再抛出）；clone 目录
@@ -220,7 +220,7 @@ async function prepareCleanClone(repoRoot) {
     assert(!existsSync(join(cloneDir, 'packages', 'client-ui')) && !existsSync(join(cloneDir, 'git-bundle')),
       'clean clone unexpectedly contains the retired packages/client-ui or git-bundle directory')
     step('clean clone: no node_modules, no committed lib/ build artifacts')
-    step('clean clone: pnpm install --frozen-lockfile（README §2 全新 clone 前提，与 ci.yml/发布门禁同口径）')
+    step('clean clone: pnpm install --frozen-lockfile（README.md §2「Install」全新 clone 前提，与 ci.yml/发布门禁同口径）')
     const pnpmInstall = await run('pnpm', ['install', '--frozen-lockfile'], {
       cwd: cloneDir, env: process.env, timeoutMs: INSTALL_TIMEOUT_MS,
       shell: process.platform === 'win32', // pnpm 是 .cmd 垫片：无 shell 直启在 Node ≥18.20 返回 EINVAL

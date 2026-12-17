@@ -11,7 +11,7 @@
  * fresh 扫描纪律（§3.2）：conflictList/conflictResolve/conflictMarkResolved/
  * operationContinue 的守卫世界一律**独立 fresh porcelain v2 扫描**（不经 StatusEngine
  * 的 1.5s TTL 缓存——解决动作必须基于此刻的世界）。v2 porcelain 自 git 2.11 起可用，
- * 本插件目标 git 2.55（README 工具链口径）；不支持 v2 的极老 git 在此落 git-error
+ * 本插件目标 git 2.55（`docs/verification-log.md` §1 工具链口径）；不支持 v2 的极老 git 在此落 git-error
  * （StatusEngine 的 v1 回退不复制进本引擎——冲突面的 XY 七码语义以 v2 为准）。
  *
  * 解决命令矩阵（§3.4，**查表实现**——批次二 merge-rebase.ts 消费同一函数，禁止在

@@ -4,15 +4,27 @@
 
 **版本锚定口径**：一次正式发布应当同时满足 —— git tag `v<version>`、根 `package.json` 的 `version`、`packages/host/package.json` 的 `version`、npm 上已发布的 `dsh-gitkit@<version>` 四处同值，且 tag 解析到发布所用的 commit。该断言由 `scripts/build-client.mjs`（push CI 构建门禁）与 `.github/workflows/release.yml`（tag / 手动补发两条路径）执行。锚定机制建立之前有两处历史例外，逐条登记在下文「历史例外」小节，不做粉饰。
 
-**条目依据**：日期取自 `git tag` 与 `npm view dsh-gitkit time`（2026-12-16 实测）；变更内容取自对应区间的 `git log`；测试规模、client bundle 体积、locale 键数等实测数字一律注明其 `README.md` §6 实跑回填表中的日期；未回填的项不写数字。
+**条目依据**：日期取自 `git tag` 与 `npm view dsh-gitkit time`（2026-12-16 实测）；变更内容取自对应区间的 `git log`；测试规模、client bundle 体积、locale 键数等实测数字一律注明其 `docs/verification-log.md` §5 实跑回填表中的日期；未回填的项不写数字。
 
 ---
 
 ## [Unreleased]
 
-以下变更已在 `main`，**不在** npm 已发布的 `dsh-gitkit@0.5.0` 里 —— 0.5.0 对应 tag `v0.5.0` = commit `92ec268`；截至 2026-12-16，`git log --oneline v0.5.0..HEAD` 为 `e26a17f`、`bdbced2`、`f7b5e7d` 三个提交。发布下一版时，把本节改写成对应版本号小节。
+以下变更已在 `main`，**不在** npm 已发布的 `dsh-gitkit@0.5.0` 里 —— 0.5.0 对应 tag `v0.5.0` = commit `92ec268`；`git log --oneline v0.5.0..HEAD` 是权威提交清单（本节前四条来自 `11be0c8`、`f7b5e7d`、`bdbced2`、`e26a17f`，其后是 2026-12-17 门面重构轮的提交）。发布下一版时，把本节改写成对应版本号小节。
 
-来源：`git show --stat bdbced2`、`git show --stat e26a17f`、`git show --stat f7b5e7d` 与源码核对（2026-12-16）。
+来源：`git show --stat 11be0c8`、`git show --stat bdbced2`、`git show --stat e26a17f`、`git show --stat f7b5e7d` 与源码核对（2026-12-17）。
+
+**双语门面与文档台账重构（本轮新增，同样只在 `main`）**
+
+- `README.md` 重写为英文产品门面（471→**263 行**，2026-12-17 实数，§1 能力概览 / §2 安装 / §3 配置 / §4 边界与不做 / §5 证据 / §6 架构 / §7 许可·版本·联系），新建逐节镜像 `README.zh-CN.md`（**232 行**，同口径含嵌图与图注；两语 `^#{1,3} ` 计数 9=9、main-only 标注 8=8，评审轮补标后重测）；两语均保留 `v0.5.0` 版本锚与「商业授权与联系」小节名（`SECURITY.md` 的联系渠道依赖后者）。
+- 门面面板示意图资产：新增 `docs/assets/git-panel-overview.png`（959 379 bytes，2026-12-17 实测），英文门面 `README.md:28` 与中文门面 `README.zh-CN.md:25` 各以带 alt 文本的行内图嵌入**标题区之后、§1 之前**，图注两语均明写「示意图，非真实运行截图 / illustrative mock-up, not a screenshot of a running build」并点明文件清单与 diff 正文为编造。**该图只在仓库门面可见**——`docs/assets/` 不在 `packages/host/package.json` 的 `files` 白名单内，npm 包页刻意不嵌图（否则包页引用会 404）。
+- 深度台账下沉 `docs/` 三份：`docs/known-limitations.md`（132 行，旧 §5 全量 18 条 + 非目标 + 图例）、`docs/host-compatibility.md`（116 行：兼容口径 / 为何必须重启宿主 / npm 发布锚定链 / 包形态沿革）、`docs/verification-log.md`（191 行：工具链 / verify 列口径 / 六张实跑表 / A1–A10 验收 / 规模对照）。门面对应章节只留摘要 + 指针。
+- `docs/capability-spec.md` §1.0.2 的 `Config` 块补全至源码真实 **32 键**（权威 = `packages/host/src/index.ts:154` 起的 `export interface Config`），并加「配置面权威口径」引用块；未新建 `docs/configuration.md`。
+- 全仓 `README §N` 跳引用清扫：`CHANGELOG.md` / `SECURITY.md` / `CONTRIBUTING.md` / `AGENTS.md` / `CLAUDE.md` / `.github/ISSUE_TEMPLATE/feature_request.yml` / `docs/capability-spec.md` 的旧门面节号指针逐条改指新落点；host 源码/测试与 `scripts/verify-install.mjs` 里的 10 处旧门面指针（8 个文件：`src/index.ts` ×2、`src/remote-ops.ts`、`src/merge-rebase.ts`、`src/conflicts.ts`、`src/checkpoints.ts`、`src/guard-scan.ts`、`tests/client/locales.spec.ts`、`scripts/verify-install.mjs` ×2）同步改指 `docs/known-limitations.md` 条目号 / `docs/verification-log.md` §1 / `SECURITY.md` §2.3 / `README.md` §2「Install」。
+- 历史台账（`docs/v2-implementation-plan.md`、`docs/v3-implementation-plan.md`、`docs/dsh-gitkit-会话级改造计划-v3.md`、`docs/single-package-merge.workflow.yaml`、`docs/host-wiring-notes.md`）**正文不改**，各加一行顶部过期注记：文中 `README §N` 与精确行号按 2026-12-16 版门面读。
+- 事实勘误：`packages/host/CONTRACT.md` 的 `engines.dsh` 行由 `>=0.2.1-rc.5` 归真为 `>=0.2.3-alpha.2`（0.5.0 提交 `17fe861` 抬升，`git show v0.5.0:packages/host/package.json` 与当前 manifest 双向核对一致）；`packages/host/README.md`（npm 包页，49→201 行）改为单文件双语（English 段在前、`## 中文` 段在后，顶部 `English | [中文](#中文)` 同页锚点），并纠正两处旧叙述——`dsh-gitkit-bundle` **从未发布到 npm**（2026-12-17 实测 registry 404），「先 remove 薄包」只适用于当年 `file:` 装过旧双包的 profile；`dsh-gitkit-ui` 弃用改为完成态（registry 实测文案已上线）。
+- 纯文档轮：不改运行时代码、不改任何门禁断言、不改两份 manifest 的 `files` 与版本号；`pnpm --dir` 提示从门面移除后，`CONTRIBUTING.md` / `AGENTS.md` / `CLAUDE.md` 的相应措辞改为自述。
+- 全新只读评审轮修订（2026-12-17；采纳 5 条、核为误报 2 条）：门面 §5 的发布门禁链补标 `check:locale` 为〔main，未发布〕——一手实测 `git show v0.5.0:.github/workflows/ci.yml` 与 `...release.yml` 均无该步（只有 typecheck / test / build / verify 单个 npm 列），同段 CI 双列已打标，属漏标而非口径冲突。`docs/host-compatibility.md` 的排障指纹由「状态永远『检查中』」改回词典真实串 `header.checking` = 「Git…」（`locales.ts:28/569`，原串在词典 0 命中，门面 §2 用的是正确串）。中文门面 §1 的 hook 勾选项改用 zh 真实串「跳过 hooks（--no-verify）」（`locales.ts:383`——原文误引英文串，而该节开头声明「下面的文案都是 UI 真实渲染的原文」）。`docs/known-limitations.md` 的轮询默认值行号改指 `packages/host/src/watcher.ts:85` 的 `DEFAULT_POLL_INTERVAL_MS`（原写 `:59`，该行是 `watch()`）。门面 §6 的「6 个豁免方法」括注列全（ping + Agent 工具状态 / 审计日志 / 自动化状态 / 检查点列表与差异）。否掉的两条：npm 包页「`0.3.0-rc.2` 已被 CI verify-install 列覆盖」在 `main` 上成立（`.github/workflows/ci.yml:61` 确有该列，peer 区间与 CI 列是两回事，与 `npm view` 的 peer 差异不构成矛盾）；「中英门面 §4/§7 某边多一句」经逐行比对两边对称。同时补 `docs/verification-log.md` §5.6 本轮门禁实跑行并同步 §4 规模口径。
 
 **仓库公开面（本轮新增，同样只在 `main`）**
 
@@ -37,7 +49,7 @@
 - `.github/workflows/ci.yml` 新增 `pnpm run check:locale` 步；verify-install 的 npm 列由一行扩为两行，分别钉 `@deepseek-ai/dsh@0.2.3-alpha.2`（声明下限）与 `@deepseek-ai/dsh@0.3.0-rc.2`（当前运行线）。`.github/workflows/release.yml` 同步为两列。
 - locale 新增 `refresh.hostOutdated` / `header.hostOutdated` 等键，zh 权威、en 同步。
 
-**本迭代实测口径**（2026-12-16 本机，见 `README.md` §6「0.5.0 协议握手 / 体验加固迭代验收实跑」表）
+**本迭代实测口径**（2026-12-16 本机，见 `docs/verification-log.md` §5.5「0.5.0 协议握手 / 体验加固迭代实跑」表〔main，未发布〕）
 
 - `pnpm run typecheck` exit 0；`pnpm run check:locale` exit 0（420 键 zh 权威，en aligned，30 tsx 无裸串）。
 - `pnpm run test` exit 0，**1397 用例全过**（**78** spec 文件 = 33 host 顶层 + 43 client + 2 root；380.91 s）。
@@ -81,8 +93,8 @@ tag `v0.5.0` = commit `92ec268`（tag 日期 2026-12-15）；npm `dsh-gitkit@0.5
 **本版发布时实测口径**
 
 - spec 文件 **77**（33 host 顶层 + 42 client + 2 root，按 `git ls-tree -r --name-only v0.5.0 -- packages/host/tests tests` 计数 = 75 + 2）。
-- 2026-12-11 本机复跑（`README.md` §6「0.5.0 会话级改造验收实跑」表）：typecheck / build / check:locale 均 exit 0；**1303 用例**全过（73 文件，279.38 s）；落盘 client bundle **929357 bytes**；locale **381 键** zh 权威；`verify:load` dev-tree 列 `outcome=PASS`（stream 面真跑，非 `PASS-DEGRADED`）；`verify:install` dev-tree 两相与 npm 列（`0.2.3-alpha.2`）两相 PASS。
-- §7.4 手工矩阵宿主侧补跑结论：**6/9 通过**；A8「改动→帧 ≤1 s」本机 Windows 实测未达标（≈1.81 s，根因是平台 `subprocess-local` 每 spawn ≈0.75 s），遗留至 Phase 3（`README.md` §6 验收对照段）。
+- 2026-12-11 本机复跑（`docs/verification-log.md` §5.4「0.5.0 会话级改造验收实跑」表）：typecheck / build / check:locale 均 exit 0；**1303 用例**全过（73 文件，279.38 s）；落盘 client bundle **929357 bytes**；locale **381 键** zh 权威；`verify:load` dev-tree 列 `outcome=PASS`（stream 面真跑，非 `PASS-DEGRADED`）；`verify:install` dev-tree 两相与 npm 列（`0.2.3-alpha.2`）两相 PASS。
+- §7.4 手工矩阵宿主侧补跑结论：**6/9 通过**；A8「改动→帧 ≤1 s」本机 Windows 实测未达标（≈1.81 s，根因是平台 `subprocess-local` 每 spawn ≈0.75 s），遗留至 Phase 3（`docs/verification-log.md` §6「验收对照（A1–A10）」段）。
 
 ---
 
@@ -90,7 +102,7 @@ tag `v0.5.0` = commit `92ec268`（tag 日期 2026-12-15）；npm `dsh-gitkit@0.5
 
 tag `v0.4.0` = commit `7dae312`（2026-11-25）；npm `dsh-gitkit@0.4.0` 发布于 2026-11-25T11:56Z。**本节与下一节（`0.4.0-rc.0`）内容实质相同**：`git log --oneline v0.4.0-rc.0..v0.4.0` 只有 `7dae312 chore(release): v0.4.0` 一个版本位提交；正式版接管 `latest`，rc 版留在 `next`。
 
-- **单包合并（本版主线）**：host 与 web 两半并入同一个 npm 包 `dsh-gitkit`；原 client 包 `dsh-gitkit-ui` 与安装薄包 `dsh-gitkit-bundle` 退役（提交 `3f5b348`）。安装入口收敛为一条：`dsh plugin --profile <p> add dsh-gitkit`（npm 形态，见 `README.md` §2）或 `dsh plugin --profile <p> add file:<repo>/packages/host`（源码形态）。
+- **单包合并（本版主线）**：host 与 web 两半并入同一个 npm 包 `dsh-gitkit`；原 client 包 `dsh-gitkit-ui` 与安装薄包 `dsh-gitkit-bundle` 退役（提交 `3f5b348`）。安装入口收敛为一条：`dsh plugin --profile <p> add dsh-gitkit`（npm 形态，见 `README.md` §2「Install」）或 `dsh plugin --profile <p> add file:<repo>/packages/host`（源码形态）。
 - 包面由 `exports["./client"]` + `dsh.client`（`platform: web`）交付 Web 半；`dsh.client.inject` 不再含包自身（同包后自身条目会形成 boot 图自依赖边）。
 - 修复 client 挂载：`remote.git` 自挂命名空间改为经 `ctx.get` 反射读（`60111eb`）。
 - Phase 1–3 简化重构（11 段 60 项，计划跳过 11 项，`c1a7432`）与评审修复批（push refspec 的 src 侧本地名、`stash -z` 第四处收口、agent 写工具的 R3 刷新、prepack 死键清理，`9ceacf3`）。
@@ -103,7 +115,7 @@ tag `v0.4.0` = commit `7dae312`（2026-11-25）；npm `dsh-gitkit@0.4.0` 发布�
 
 tag `v0.4.0-rc.0` = commit `b553189`（2026-11-25）；npm 发布于 2026-11-25T10:53Z，dist-tag `next`。内容即上一节的单包合并，发布形态为预发布候选版。
 
-**候选版发布前门禁实跑**（2026-11-24 本机，`README.md` §6「单包合并验收实跑」表）
+**候选版发布前门禁实跑**（2026-11-24 本机，`docs/verification-log.md` §5.3「单包合并验收实跑」表）
 
 - `pnpm install --frozen-lockfile` exit 0，lockfile 只剩 `packages/host`、`packages/typert-protocol` 两个 importer。
 - typecheck / build / check:locale exit 0；**1147 用例**全过（71 文件 = 32 host + 37 client + 2 root，289 s，默认 6 worker 一次通过）；client bundle **754452 bytes**；locale **376 键**。
@@ -125,7 +137,7 @@ tag `v0.3.0` = commit `1ddaab5`（2026-11-18）；npm `dsh-gitkit@0.3.0` 发布�
 - 域错误码 37（0.2.0）→ **38**（0.3.0）——按 `packages/host/src/error-codes.ts` 中 `'git/<code>':` 条目去重计数（2026-12-16 实测）。
 - 发布链修复（`3a662ac`）：侦探脚本两处环境缺口（`tar -f` 裸文件名绕开 Windows 盘符远端语法、registry CDN 复制延迟的 `ETARGET` 重试）；`release.yml` 在 checkout 前钉死 `git config --global core.autocrlf false` —— runner 默认 `autocrlf=true` 会把 LICENSE/NOTICE/locale 转成 CRLF。
 
-**本版实跑口径**（2026-11-18 本机 dev-tree 列，`README.md` §6「v0.3.0 批次五收口实跑」表；发布终检以 tag 批实跑为准）
+**本版实跑口径**（2026-11-18 本机 dev-tree 列，`docs/verification-log.md` §5.2「v0.3.0 批次五收口实跑」表；发布终检以 tag 批实跑为准）
 
 - typecheck / build / check:locale exit 0；**1042 用例**全过（65 文件 = 31 host + 32 client + 2 root）；client bundle **755734 bytes**；locale **376 键**、23 tsx 无裸串；`verify:load` dev-tree 列 `outcome=PASS`。
 - `verify:install` 当时未回填（属发布批动作，随 tag `v0.3.0` 流程执行）。
@@ -145,10 +157,10 @@ tag `v0.2.0` = commit `f1c92f7`，tag 日期 2026-11-11；npm `dsh-gitkit@0.2.0`
 - **评审修复批**（`7b1f748`）：覆盖兼容基线、样式管线、门禁矩阵、发布防线与文档归真 —— 该提交把 manifest 版本位写成 `0.1.2`，但 `0.1.2` 既无 tag 也无 npm 发布，故本文件不将其登记为版本（见「历史例外」）。
 - 干净 checkout 可装可测（`f0771a1`）：补 npm 客户端依赖、`immer`、容量与门禁；测试夹具的平台适配（`60d42e2` Windows 临时目录规范化、`61788ff` 冲突用例不依赖全局 git identity、`266d1cf` 命令退出后解绑 abort 监听）。
 - 发布链收口（`db8c7b5`）：修通 npm 发布产物与 `workflow_dispatch` 手动补发通道。
-- 发布准备（`53e506c`）：四 manifest 升版、`docs/capability-spec.md` v2 增补、README §6 门禁表按实跑回填。
+- 发布准备（`53e506c`）：四 manifest 升版、`docs/capability-spec.md` v2 增补、当时 README 的门禁表按实跑回填（该表现位于 `docs/verification-log.md` §5）。
 - 发布后两处夹具修复（`1837e39` CI runner 无全局 git identity 时 cherry-pick/revert 用例炸；`f1c92f7` GH runner 的 8.3 TEMP 短名与 git 规范长名不一致导致 npm 列 `repoRoot` 断言误红）。
 
-**本版终检实跑**（2026-11-10，`README.md` §6 v0.2.0 表）
+**本版终检实跑**（2026-11-10，`docs/verification-log.md` §5.1 v0.2.0 表）
 
 - typecheck / test / build / check:locale 全部 exit 0；**820 用例**全过（57 文件 = 26 host + 29 client + 2 root）。
 - `verify:install` dev-tree 列两相 PASS；npm 列与现成可执行列本次未回填。
@@ -187,5 +199,5 @@ tag `v0.1.0` = commit `14d0402`（2026-11-01）。**该 tag 没有对应的 npm 
 两条锚定机制建立之前的偏差，以及两个只出现在 manifest 版本位、从未发布的号：
 
 1. **tag `v0.1.0` 无对应 npm 发布。** npm 上 `dsh-gitkit` 的最早版本是 `0.0.0-stage`（2026-11-01T10:49Z），其 `description` 为 "Temporary package placeholder for staged publishing"，是占位试发、不承载功能；紧随其后的是 `0.1.1`（10:50Z）。因此「有 tag v0.1.0」与「npm 有 0.1.0」不成立。
-2. **npm `0.1.1` 与 tag `v0.1.1` 内容不一致。** 该包是从 `main` HEAD 提交 `266d1cf` 经手动通道发布的；tag 版的 host `files` 缺 `lib/*.d.ts`，当时的 client 包 devDependencies 里是本机绝对路径。这是锚定恢复前的唯一例外，依据 `README.md` §2「npm 包（dsh-gitkit）」段的原文注记。**0.1.2 起恢复「已发布 == 已打 tag」** —— 这句话指的是锚定口径恢复，不是一次发布：npm 上没有 0.1.2，tag 也没有 `v0.1.2`。
-3. **`0.1.2` 与 `0.4.1` 只是 manifest 版本位，不是发布版本。** `7b1f748` 把两份 manifest 写成 `0.1.2`，`38def0c` 写成 `0.4.1`；两者都既无 tag 也无 npm 发布（`npm view dsh-gitkit versions` 2026-12-16 实测无此二值）。0.4.1 的 Phase 0 内容（多工作区 fail-closed 写守卫、autoFetch 暂停、后台写者不串仓、面板显示绑定仓库）后来并入 0.5.0，其中的写守卫在 0.5.0 收口时又被删除（`README.md` §1 里标着「0.4.1 Phase 0 变更（未单独发版，已并入 v0.5.0）」的那段，以及提交 `2ac3a4a` + `ef70624`）。
+2. **npm `0.1.1` 与 tag `v0.1.1` 内容不一致。** 该包是从 `main` HEAD 提交 `266d1cf` 经手动通道发布的；tag 版的 host `files` 缺 `lib/*.d.ts`，当时的 client 包 devDependencies 里是本机绝对路径。这是锚定恢复前的唯一例外，依据 `docs/host-compatibility.md` §3「npm 发布机制与锚定链」的历史注记。**0.1.2 起恢复「已发布 == 已打 tag」** —— 这句话指的是锚定口径恢复，不是一次发布：npm 上没有 0.1.2，tag 也没有 `v0.1.2`。
+3. **`0.1.2` 与 `0.4.1` 只是 manifest 版本位，不是发布版本。** `7b1f748` 把两份 manifest 写成 `0.1.2`，`38def0c` 写成 `0.4.1`；两者都既无 tag 也无 npm 发布（`npm view dsh-gitkit versions` 2026-12-16 实测无此二值）。0.4.1 的 Phase 0 内容（多工作区 fail-closed 写守卫、autoFetch 暂停、后台写者不串仓、面板显示绑定仓库）后来并入 0.5.0，其中的写守卫在 0.5.0 收口时又被删除（该口径现登记在 `docs/known-limitations.md` 第 5 条与上文 0.5.0「进程级写守卫退役」行，以及提交 `2ac3a4a` + `ef70624`）。

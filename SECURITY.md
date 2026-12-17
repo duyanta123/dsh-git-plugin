@@ -9,7 +9,7 @@
 1. **优先走 GitHub 的私有漏洞报告**：仓库页 **Security → Advisories → Report a vulnerability**（GitHub 称之为 Private vulnerability reporting）。该入口会把报告限制在你和维护者之间。
    > 现状注记（2026-12-16 用 `gh api repos/duyanta123/dsh-git-plugin/private_reporting` 探测返回 404）：本仓库当前**无法确认**该功能已启用。如果页面上看不到这个按钮，请走第 2 步，不要因此放弃报告。
 2. **入口不可用时**：开一个**不含敏感细节**的 Issue，标题与正文只写「发现一个安全问题，需要私密沟通渠道」，把复现细节留在外面；维护者账号是 [duyanta123](https://github.com/duyanta123)。
-3. **希望直接私下联系时**：用 `README.md` §7「商业授权与联系」里**已公开发布**的联系方式（GitHub @duyanta123 / 3351868726@qq.com）。本文件不另设一套渠道——那处即权威；邮件主题写「安全问题」即可，正文同样先按上面口径脱敏。
+3. **希望直接私下联系时**：用 `README.zh-CN.md` §7「商业授权与联系」里**已公开发布**的联系方式（GitHub @duyanta123 / 3351868726@qq.com）。本文件不另设一套渠道——那处即权威；邮件主题写「安全问题」即可，正文同样先按上面口径脱敏。（同一小节在英文门面 `README.md` §7「Commercial licensing and contact」。）
 4. 已有公告：`gh api repos/duyanta123/dsh-git-plugin/security-advisories` 目前为空数组（2026-12-16 实测）——也就是说本仓库还没有发布过安全公告，也没有 CVE 编号历史。
 
 **报告时请尽量给出**：插件版本（`packages/host/package.json` 的 `version`，或 `npm view dsh-gitkit version`）、dsh 宿主版本、`agentTools` / `autoCommitMode` / `workspaceOverride` 的配置取值、最小复现步骤。
@@ -84,12 +84,12 @@ force / 覆盖 / 删除类动作要 **UI danger 勾选确认 + host `acknowledge
 
 按有效性从高到低：
 
-1. **用 `workspaceOverride` 钉死工作区**（配置见 `README.md` §3）。这是最省心的隔离方式：解析链第 1 级先于会话校验，任何 sessionId 都只会解析到这个目录，作用域歧义从根上消失。同时注意——`autoFetch` 仅在 `workspaceOverride` 非空时运行，所以钉死之后 ahead/behind 才会自动刷新。
+1. **用 `workspaceOverride` 钉死工作区**（配置入口见 `README.md` §3「Configure」；`Config` 全 32 键的权威归口是 `docs/capability-spec.md` §1.0.2「Host Config」——该节接口块展开 24 键，其余 8 键按该节末「配置面权威口径」注记指向 §1.9 / §1.10 的补录行）。这是最省心的隔离方式：解析链第 1 级先于会话校验，任何 sessionId 都只会解析到这个目录，作用域歧义从根上消失。同时注意——`autoFetch` 仅在 `workspaceOverride` 非空时运行，所以钉死之后 ahead/behind 才会自动刷新。
 2. **不要把 `agentTools` 开到 `readwrite`，除非你信任该会话里的模型**。默认 `off`；只读排查用 `readonly`。需要模型改代码时，让它走 stage/commit 之外的人工确认路径。
-3. **保留提交护栏**（默认开）。`guardSecretPatterns` 只能**追加**特征、叠在内置表上，不能替换内置表；不要用配置把 secret 类绕过——secret 类本来就是 `overridable: false`。注意自动提交的 secret 命中会撤销 **index 全部条目**（手工暂存的其他文件会一并退回 unstaged，见 `README.md` §5）。
+3. **保留提交护栏**（默认开）。`guardSecretPatterns` 只能**追加**特征、叠在内置表上，不能替换内置表；不要用配置把 secret 类绕过——secret 类本来就是 `overridable: false`。注意自动提交的 secret 命中会撤销 **index 全部条目**（手工暂存的其他文件会一并退回 unstaged，见 `README.md` §4「Limits & non-goals」与 `docs/known-limitations.md` 第 18 条）。
 4. **敏感场景把 `autoCommitMode` 设为 `off`**（默认即 `off`），避免回合结束自动落提交；`autoCommitMessage` 保持默认 `template`，否则每回合会多一次 LLM 调用。
 5. **`autoBranchProtected` 收窄自动建分支的启用面**（默认 `main` / `master`），避免任务分支蔓延；已建的分支不会被自动删除，需要手动清理。
-6. 生产部署前跑一次 `pnpm run verify:install`（两相）与 `pnpm run verify:load`，并把结果按 `README.md` §6 的实跑回填表登记——**未实跑的项不要当作已通过**。
+6. 生产部署前跑一次 `pnpm run verify:install`（两相）与 `pnpm run verify:load`，并把结果按 `docs/verification-log.md` §5 的实跑回填表登记——**未实跑的项不要当作已通过**。
 
 ## 5. 范围外
 

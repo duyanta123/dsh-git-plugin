@@ -182,7 +182,7 @@ describe('locale 词典（NS=git；zh 权威）', () => {
       expect(keys.has(key), `死键 ${key} 应已删除`).toBe(false)
     }
     // V3 评审定案 (c)：面板单文件提交（§3.7）下 conflict.partial 文案不可达——随
-    // 死函数 partialResolveView 一并移除（部分失败在 UI 仅以错误条呈现，README §5）。
+    // 死函数 partialResolveView 一并移除（部分失败在 UI 仅以错误条呈现，docs/known-limitations.md 第 8 条）。
     expect(keys.has('conflict.partial'), '死键 conflict.partial 应已删除').toBe(false)
   })
 

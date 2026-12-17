@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提议前请先看 README.md §1 功能清单与 §5 已知限制、`docs/capability-spec.md`（接口权威）、`docs/feature-checklist.md`（需求清点），确认这不是已有能力、也不是已如实登记的已知限制。也请搜一遍既有 Issue。
+        提议前请先看 README.md §1「What you get」能力清单与 §4「Limits & non-goals」、`docs/known-limitations.md`（已知限制台账）、`docs/capability-spec.md`（接口权威）、`docs/feature-checklist.md`（需求清点），确认这不是已有能力、也不是已如实登记的已知限制。也请搜一遍既有 Issue。
   - type: textarea
     id: problem
     attributes: {label: 想解决的问题, description: "描述你在真实使用里碰到的痛点与频次，而不是直接描述功能名称。一两个具体场景比抽象需求有用。"}
@@ -35,7 +35,7 @@ body:
     attributes:
       label: 提交前确认
       options:
-        - label: 已查过 README §1/§5 与 docs 里的能力清单，这不是已有能力或已登记的已知限制
+        - label: 已查过 README.md §1/§4 与 `docs/known-limitations.md`、docs 里的能力清单，这不是已有能力或已登记的已知限制
           required: true
         - label: 理解新增 @Remote 方法会改变 wire 描述符，需要重启 dsh 宿主才能生效
           required: true

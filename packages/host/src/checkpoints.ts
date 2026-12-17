@@ -23,7 +23,7 @@
  * apply" 拒绝（probe 夹具：`@@ -2,1 +2,1 @@` 无上下文 hunk）。位置精确性边界：零上下文
  * hunk 按行号定位，turn 后的并发编辑若只增删了目标区间之后的行，patch 仍会以原行号
  * 应用（恢复的是该回合自身的改动，回合后追加的行保留）——逐文件部分成功语义的固有
- * 近似，README 如实。
+ * 近似，`docs/known-limitations.md` 第 12 条如实。
  *
  * 归因口径（[清单 40]，plan §6.3）：status 快照全路径 × turn→files 现读映射。
  * 'agent' = 回合记录命中且文件 mtime ≤ 最近命中回合的 endedAt；'mixed' = 命中但回合

@@ -20,7 +20,7 @@
  *      探测直接消费，本批不重复实现**；拒绝叠操作，治愈路径 = abortOperation /
  *      批次一冲突面板）；
  *   6. fresh status 非干净 ⇒ git/dirty-worktree（**从严档**：git 本身允许部分脏合并，
- *      插件口径要求干净才可预测——§4.9 口径争议项，README 如实注明；snapshot.clean
+ *      插件口径要求干净才可预测——§4.9 口径争议项，`docs/known-limitations.md` 第 9 条如实注明；snapshot.clean
  *      = staged/unstaged/untracked/conflicted 四组全空，任意非空即拒）；
  *   7. 防御性：unborn HEAD（branch.oid=null）⇒ git/no-branch（无提交可合并/变基——
  *      time-travel 防御兜底同款；detached 按方案不拦，git 语义自答）。

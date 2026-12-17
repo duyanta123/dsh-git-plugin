@@ -254,7 +254,7 @@ export interface Config {
    * SHELL_TOOL_NAME_RE，批次五评审收口对齐）的调用参数做 git 命令模式匹配，命中 ⇒
    * deny（文案引导改用 git_* 工具）。**误报/漏报面如实登记**：多行脚本/间接执行不在
    * 拦截面内；`git -c key=val commit` 形态（旗标后跟配置赋值）会漏拦（批次五评审
-   * 登记）——引导性防线非安全边界（README §5 注明）。
+   * 登记）——引导性防线非安全边界（`docs/known-limitations.md` 第 10 条注明）。
    */
   agentToolBlockShellGit?: boolean
   /**
@@ -1907,7 +1907,8 @@ export class GitService extends TypertRemoteService {
   /**
    * 定时 fetch 的单次执行面（[清单 58] interval 回调复用；测试可直接 await）：
    * 后台 fetch（remote=null 走 upstream 三态缺省解析链，remote-ops 复用）；失败仅
-   * logger.warn 不投 UI 错误（后台任务不得弹窗打扰——GCM 弹窗面 README §5 既有注记）；
+   * logger.warn 不投 UI 错误（后台任务不得弹窗打扰——GCM 弹窗面见
+   * `docs/known-limitations.md` 第 2 条）；
    * 成功走 afterWrite 语义刷新 behind（R3 帧，R2 去重下净零变化不推帧）。并发防抖：
    * 上一轮未完成则跳过本轮。**本函数绝不 reject**（c4 及以前由 withWrite 的 swallow
    * 面兜底、c5 起后台 scope 解析的失败出口也走同款 logFailure + auditFail 后吞掉

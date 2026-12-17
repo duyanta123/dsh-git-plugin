@@ -31,7 +31,7 @@
 | `dsh.client.immediately` | （不设） | 可选布尔（runbook §3.C，manifest.ts:182-191）；v1 无需立即装载 |
 | `dsh.client.external` | （不设） | **基线 externals 不要写进来**：react/react-dom/@tanstack/react-virtual/@deepseek-ai/dsh-client-* 属 dsh 预置外部依赖（spec §⑦ 清单注意，spec 转引 host-capability-map.md:78）；`@tanstack/react-virtual` 进 devDependencies 走 npm（spec §3.3.3） |
 | `files` | lib / cordis.patch.yml / LICENSE / NOTICE.md / THIRD_PARTY_NOTICES.md | 封闭覆盖全部运行时产物（spec §⑦，spec 转引 host-capability-map.md:77）；三份合规文件 = spec §5.2 发布要求 |
-| `engines.dsh` | `>=0.2.1-rc.5` | spec §⑦；0.1.2 定稿口径——下限 = 唯一做过逐符号源码级对照的已发布 dsh 版本（npm dist-tags latest；静态对照，真机装载为发版前置门禁）。两代宿主校验语义：engines-first 宿主（0.2.1 线起）由 `engines.dsh` 单独裁决（includePrerelease:true）、peerDependencies 不参与；peer-only 旧宿主（≤0.2.0.x）忽略 engines、按 peerDependencies 裁决（host 半拒载、client 半照常载入）——详见 README §2 兼容性口径段 |
+| `engines.dsh` | `>=0.2.3-alpha.2`（0.5.0 抬升后的现行下限） | spec §⑦；本行原记 0.1.2 定稿口径 `>=0.2.1-rc.5`（历史基线，非现行值）——下限 = 当时唯一做过逐符号源码级对照的已发布 dsh 版本（npm dist-tags latest；静态对照，真机装载为发版前置门禁）。0.5.0 因 wire 面新增 typert lookup 参数，把下限抬到 `>=0.2.3-alpha.2`（`git show v0.5.0:packages/host/package.json` 与工作副本 `packages/host/package.json` 双向核对，2026-12-17 实测同为该值）。两代宿主校验语义：engines-first 宿主（0.2.1 线起）由 `engines.dsh` 单独裁决（includePrerelease:true）、peerDependencies 不参与；peer-only 旧宿主（≤0.2.0.x）忽略 engines、按 peerDependencies 裁决（host 半拒载、client 半照常载入）——详见 `docs/host-compatibility.md` §1 |
 
 ## 2. client 半插槽与注入面（client 地基模块现状，spec §③）
 

@@ -8,9 +8,9 @@
 
 | 项 | 值 | 依据 |
 |---|---|---|
-| Node | v22.21.0 | `README.md` §4「工具链（本机实测）」 |
+| Node | v22.21.0 | `docs/verification-log.md` §1「工具链（本机实测）」 |
 | pnpm | 11.8.0 | 根 `package.json` 的 `packageManager`；CI 用 `corepack enable` 取同一版本 |
-| git | 2.55.0.windows.2 | 本发布的实测环境（`README.md` §4）；测试大量依赖真实 git 子进程 |
+| git | 2.55.0.windows.2 | 本发布的实测环境（`docs/verification-log.md` §1）；测试大量依赖真实 git 子进程 |
 | 平台 | windows-latest | `.github/workflows/ci.yml` 与 `release.yml` 同口径 |
 
 **pnpm 是唯一入口**。仓库根执行：
@@ -28,7 +28,7 @@ pnpm install --frozen-lockfile   # CI / 复现（与两条工作流一致）
 
 ## 2. 门禁命令
 
-全部从仓库根执行（`README.md` 里写的 `pnpm --dir dsh-git-plugin …` 形式假设你在上一级目录，在仓库根请直接去掉 `--dir`）。
+全部从仓库根执行。若在仓库根的**上级**目录操作本项目，请把每条命令加上 `--dir dsh-git-plugin`（例如 `pnpm --dir dsh-git-plugin test`），否则 pnpm 找不到这个 workspace。
 
 | 目的 | 命令 | 说明 |
 |---|---|---|
@@ -86,7 +86,7 @@ npm 列不设 `DSH_VERIFY_ALLOW_SKIP`，所以失败或跳过都会让该步红�
 
 1. **生成物不得手改**：`packages/host/lib/typert.host.js` / `typert.host.d.ts` / `typert.remote-client.js` / `typert.remote-client.d.ts(.map)` 由 typert 生成器写出。要改它们，改 `packages/host/src/index.ts` 的 `@Remote` 签名后重跑 `pnpm run build`。
 2. **三份方法清单必须同值**：host 的 `REMOTE_METHODS`、生成描述符的 `methods` 键集、client 的 `GIT_NAMESPACE_METHODS` / `GitRpcFace` / `GitNamespaceFace`。漂移由 `packages/host/tests/client/loader-composition.spec.ts` 拦下。
-3. **单包发布面 fail-closed**：`scripts/build-client.mjs` 在 `pnpm run build` 里断言——两份 manifest 版本相等、根 `description` 与根 `README.md` 都锚住 `v<version>`、包名 == bundle id == `dsh-gitkit`、`exports` 的 `./typert`/`./remote`/`./client` 形状、`dsh.bundle.patch` + `dsh.client`（`platform: web`、`inject` 不含包自身）、`cordis.patch.yml` 恰一行 insert 且 id/name 与身份一致、`files` 清单、许可三件套在场、退役目录缺席、bundle 注册 id 正确且不含退役身份、`require("react")` 与 `data-plugin-css` 注入器都在产物里。升版要**同时**改根与 `packages/host` 的 `version`、根 description 与 README 的版本锚，否则构建红。
+3. **单包发布面 fail-closed**：`scripts/build-client.mjs` 在 `pnpm run build` 里断言——两份 manifest 版本相等、根 `description` 与根 `README.md` 都锚住 `v<version>`、包名 == bundle id == `dsh-gitkit`、`exports` 的 `./typert`/`./remote`/`./client` 形状、`dsh.bundle.patch` + `dsh.client`（`platform: web`、`inject` 不含包自身）、`cordis.patch.yml` 恰一行 insert 且 id/name 与身份一致、`files` 清单、许可三件套在场、退役目录缺席、bundle 注册 id 正确且不含退役身份、`require("react")` 与 `data-plugin-css` 注入器都在产物里。升版要**同时**改根与 `packages/host` 的 `version`、根 description 与 README 的版本锚，否则构建红。版本锚**只校验 `README.md`**（脚本读的就是这一个文件）——中文镜像 `README.zh-CN.md` 不在门禁内，它的 `v<version>` 与节号对齐靠人工与评审保证，改门面时请两语同改。
 4. **生成顺序不可颠倒**：`build:client` 依赖 `build:host` 产出的 `lib/typert.remote-client.js`（该 codec 被**内联**进 bundle，不是 external）。脚本对该文件做存在性与 mtime 双重检查，陈旧即抛错。
 5. **locale zh 权威**：`packages/host/src/client/locales.ts` 必须**保持零 import**（`scripts/check-locale.mjs` 直接求值该文件）。每个键与每个 `{placeholder}` 都要同时存在于 `gitZh` 与 `gitEn`；JSX 里不允许出现裸的用户可见串。`pnpm run check:locale` 与 `packages/host/tests/client/locales.spec.ts` 双向守。
 6. **移植登记**：任何移植/对照第三方材料的文件都要在 `NOTICE.md` §2 与 `PORTING.md` 登记 A/B/C 级（级别定义见 `PORTING.md` §1，文件头模板见 `NOTICE.md` §3）。A 级（代码逐行/近似逐行进入）必须带 `/*! Ported from repo@commit … License … Modifications … SPDX … */` 头。**禁用来源**：GitLens 的 `packages/plus/**`、`mhutchie/vscode-git-graph`、gitamine（GPL-3.0）——零代码进入，连边界字面量都不许出现在出货面。由 `tests/licenses.spec.ts` 强制。
@@ -98,7 +98,7 @@ npm 列不设 `DSH_VERIFY_ALLOW_SKIP`，所以失败或跳过都会让该步红�
 
 - **host 用例建真实临时 git 仓库**，断言方式是「重读世界」而不是断言 mock 被调用过。夹具在 `packages/host/tests/support.ts`：`scratchRepo` / `twinRepos`（两仓同 oid 的作用域隔离用例）、`git`（同步 spawn）、`localSubprocess`（真实 `SubprocessFace`，可带 `SpawnRecord[]` 记录）、`chokidarFsFace` / `manualFsFace` / `rejectingFsFace`（fs watch 面）、`scopeOf`、`makeGitService`。
 - **client 用例用假 RPC 面** + view-model 断言，不起真服务。
-- 用例数量与文件数会写进 `README.md` §6、`AGENTS.md`、`CHANGELOG.md`，改动测试面时请同步这些数字（并标明实测日期）。
+- 用例数量与文件数会写进 `docs/verification-log.md` §4 与 §5（权威台账）、`README.md` §5「Evidence」及其镜像 `README.zh-CN.md`、`AGENTS.md`、`CHANGELOG.md`，改动测试面时请同步这些数字（并标明实测日期）。
 - `vitest.config.ts` 把并行上限收敛为 `Math.max(1, Math.min(6, availableParallelism() - 1))`，并把全局 `testTimeout` / `hookTimeout` 定为 60 s。原因写在配置文件注释里：本仓用例大量真实 git 子进程与真实 fs/timer，vitest 默认 12 worker 会把 CPU 打满、让实时类断言在超时边缘抖动；固定 6 worker 又会在 GitHub 4 vCPU runner 上超订。**不要**把它改回固定值或调高。
 - 超时只是资源裕量问题：碰到超时时先确认不是断言问题，不要靠放宽超时来「修绿」。
 
@@ -107,7 +107,7 @@ npm 列不设 `DSH_VERIFY_ALLOW_SKIP`，所以失败或跳过都会让该步红�
 - commit 信息沿用仓库既有的中文 conventional 风格，看 `git log --oneline` 前若干条即可（`feat:` / `fix:` / `refactor!:` / `test:` / `docs:` / `chore(release):`，正文用短列点说清「做了什么、为什么」）。
 - 一次提交只做一件事；发布版本位是独立提交（历史上形如 `chore(release): v<x.y.z>`）。
 - PR 描述**必须列出你跑过的门禁命令与真实结果**（exit 码、用例数、bundle 字节数等），未跑的写「未执行」——不要把没执行项写成通过，也不要把 skip 写成 pass。
-- 改接口面（`@Remote` 签名、wire 类型、域错误码、locale 键）时，同步更新 `docs/capability-spec.md` 与 `README.md` 对应段落，否则文档与代码会立刻分叉；同时把该变更追加到 `CHANGELOG.md` 的 `[Unreleased]` 小节。
+- 改接口面（`@Remote` 签名、wire 类型、域错误码、locale 键）时，同步更新 `docs/capability-spec.md` 与 `README.md` 对应段落（以及 `README.zh-CN.md` 的镜像段），否则文档与代码会立刻分叉；同时把该变更追加到 `CHANGELOG.md` 的 `[Unreleased]` 小节。
 - 不要提交 `lib/`、`node_modules/`、`.qoder/`、`.claude/`、临时日志与备份目录。
 
 ## 7. 发布（维护者动作，贡献者不需要）

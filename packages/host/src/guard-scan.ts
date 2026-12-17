@@ -118,7 +118,7 @@ export const SECRET_PATTERNS: readonly SecretPattern[] = Object.freeze([
 
 /**
  * .env 键值行模式（凭据形 key=value；只在 env 形态文件内启用——全局套用会把
- * README 里的 `PASSWORD=示例` 文档段落误伤）。仅凭据形 key 后缀（PASSWORD/PASSWD/
+ * 文档/示例段落里的 `PASSWORD=<占位>` 这类说明行误伤）。仅凭据形 key 后缀（PASSWORD/PASSWD/
  * PWD/SECRET/TOKEN/API_KEY/ACCESS_KEY），值 ≥6 位非空白。
  */
 const ENV_SECRET_LINE_RE = /^(?:export\s+)?[A-Za-z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API_KEY|ACCESS_KEY)[A-Za-z0-9_]*\s*=\s*["']?(\S{6,})/m
