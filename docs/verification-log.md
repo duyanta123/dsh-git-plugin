@@ -70,7 +70,7 @@ DSH_BIN=<dsh包根>/lib/bin.js node scripts/verify-install.mjs       # 现成可
 | 口径 | 发布面 tag `v0.5.0` | `main`〔main，未发布〕 |
 |---|---|---|
 | spec 文件数 | **77**（host 75 + root 2） | **78**（host 76 + root 2） |
-| 用例数 | 1388（`e26a17f` 记录口径，随后 `bdbced2` 推到 1397） | **1397**（2026-12-16 与 2026-12-17 两次实跑均为 1397，见 §5.5 / §5.6） |
+| 用例数 | 1388（`e26a17f` 记录口径，随后 `bdbced2` 推到 1397） | **1397**（2026-12-16 与 2026-12-17 三次实跑均为 1397，见 §5.5 / §5.6 / §5.7） |
 | locale 键数（zh 权威） | **416** | **420** |
 | `@Remote` 方法 / lookup / 豁免 | 56 / 50 / 6 | 56 / 50 / 6（同） |
 | `git/*` 域码 | 40 | 40 |
@@ -173,6 +173,25 @@ verify 矩阵列口径见上方 §2。
 | test | `pnpm test` | **exit 0，1397 用例全过**（**78 文件通过 (78)**；Duration 179.78 s = transform 5.14 s / import 24.91 s / tests 1016.65 s） |
 | build | `pnpm run build` | **exit 0**（落盘 `packages/host/lib/client.js` **971163 bytes**，与 §5.5 逐字节同尺寸——本轮只动文档与注释，bundle 面未变；单包发布面 fail-closed 检查通过，含根 `README.md` 的 `v0.5.0` 字面锚） |
 | verify:load / verify:install | — | **本轮未执行**（不当作通过）：两者需真实宿主与 profile，而本轮约束把 `C:\Users\duyan\.dsh` 定为只读；改动面不含 RPC 面、manifest 字段或 client 源，发布面锚定由 build 的 fail-closed 链覆盖 |
+
+### 5.7 提交后推送前复跑（2026-12-17，本机；HEAD `4aee9e0`）
+
+本轮 7 个提交（`008140d`…`4aee9e0`）全部落盘、工作区干净后，按推送门禁再串行跑一遍四道门
+（日志落 `/tmp/tmp.PcCvYW07uk/`，逐道退出码见其 `results.txt`；同一时刻只跑一道，不挂并发代理）。
+
+| 门禁 | 命令 | 结果 |
+|---|---|---|
+| typecheck | `pnpm run typecheck` | **exit 0**（14:30:28→14:30:46，18 s） |
+| check:locale | `pnpm run check:locale` | **exit 0**（zh 权威 420 键、en aligned；locale 资产镜像一致；30 tsx 无裸串） |
+| test | `pnpm test` | **exit 0，1397 用例全过 / 78 文件通过 (78)**（Duration 181.69 s = transform 5.13 s / import 22.40 s / tests 1030.68 s） |
+| build | `pnpm run build` | **exit 0**（`packages/host/lib/client.js` **971163 bytes**，与 §5.5 / §5.6 逐字节同尺寸；单包发布面 fail-closed 检查通过，含根 `README.md` 的 `v0.5.0` 字面锚） |
+| verify:load / verify:install | — | **仍未执行**（不当作通过）：约束同 §5.6——`C:\Users\duyan\.dsh` 只读，且本轮改动面不含 RPC 面 / manifest 字段 / client 源 |
+
+推送后由 GitHub Actions（`.github/workflows/ci.yml`，`windows-latest`）在远端复跑同一链，结果按实况回填。
+
+口径边界：本表测的是 HEAD `4aee9e0`。其后的提交只改 `CHANGELOG.md` 与本文件的台账行——无门禁读取路径
+（`scripts/build-client.mjs` 的 fail-closed 锚只读根 `README.md`，本轮门面此后未变；`grep -rn README --include=*.spec.ts`
+只命中测试自建夹具，不读仓库门面），故不再重跑四道门；远端 CI 会在最终 HEAD 上完整复跑。
 
 ## 6. 验收对照（A1–A10）
 
