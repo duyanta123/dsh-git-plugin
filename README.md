@@ -206,7 +206,11 @@ or credential handling of our own.
 - Test scale: **78 spec files / 1397 cases 〔main, unreleased〕** — the released tag `v0.5.0` sits at
   **77** spec files. Locale key count: 420 〔main, unreleased〕 vs 416 on the published package.
 - CI npm column: floor `@deepseek-ai/dsh@0.2.3-alpha.2` + current line `@deepseek-ai/dsh@0.3.0-rc.2`
-  〔main, unreleased — the published workflows run the floor column only〕.
+  〔main, unreleased — the published workflows run the floor column only〕. Observed on the 2026-12-17
+  run: the current-line column boots a real host (load marker + `ping`/`status` round-trips), while the
+  floor column failed to install on the runner and only reported green because of a skip exit-code bug that
+  `c4f4847` fixed — so the floor line is **not** CI-verified; its evidence is source-level comparison plus
+  the dev-tree load runs. Details in [`docs/verification-log.md`](docs/verification-log.md) §5.8.
 - Publish anchoring: tag `v<version>` == both manifests == npm version, asserted fail-closed in the build
   gate, with a byte-for-byte tarball comparison after publish.
 - Host-side acceptance: the manual regression matrix is **6/9 passed**, A8 not met, A7/A10 not executed —

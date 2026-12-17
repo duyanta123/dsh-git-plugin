@@ -30,6 +30,14 @@
   （`@deepseek-ai/dsh@0.2.3-alpha.2`）且**不含** `check:locale` 步——一手复核
   `git show v0.5.0:.github/workflows/ci.yml` 与 `...release.yml`（2026-12-17）。
 
+- **「严格门」在 2026-12-17 之前是纸面上的**〔main，未发布〕：verify 脚本顶层 catch 按不存在的属性
+  解构 skip 退出码，npm 不可达类 skip 会**静默 exit 0**，CI 步照样绿（一手观测：run `49993565743`
+  下限列 `RESULT: outcome=SKIPPED exit=undefined` 而步结论 success）。`c4f4847` 归位后 skip → exit 2
+  才真正让该步失败，实证见 `docs/verification-log.md` §5.8。同 run 的另一手结论：**下限列在 CI 上从未
+  真装成宿主**（runner 侧 npm 失败，≈10 min 后放弃；本机同 node/npm 装同 spec exit 0、115 项依赖全可解析），
+  而**当前线列 `0.3.0-rc.2` 是真跑通的**（宿主启动 + `GitService active` + `ping`/`status` RPC）。
+  因此「0.2.3-alpha.2 已 CI 实测装载」这句不成立——该宿主线的一手装载证据仍只有 dev-tree 实跑与 S1 spike。
+
 - **两代宿主校验语义（不变）**：0.2.1 线起（rc.2 世代）宿主为 engines-first——manifest 声明
   `engines.dsh` 时由它单独裁决（`includePrerelease:true`），peerDependencies 不参与；0.2.0 及更早为
   peer-only——忽略 engines、按 peerDependencies 裁决，旧宿主上 **host 半拒载、UI 半照常载入**，

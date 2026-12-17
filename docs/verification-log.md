@@ -193,6 +193,34 @@ verify 矩阵列口径见上方 §2。
 （`scripts/build-client.mjs` 的 fail-closed 锚只读根 `README.md`，本轮门面此后未变；`grep -rn README --include=*.spec.ts`
 只命中测试自建夹具，不读仓库门面），故不再重跑四道门；远端 CI 会在最终 HEAD 上完整复跑。
 
+### 5.8 远端 CI 实跑回填与 skip 退出码缺陷（2026-12-17，run `49993565743`，HEAD `0e32a7e`）
+
+推送 `origin/main` `11be0c8..0e32a7e`（0/0 分歧）后由 Actions 观测：workflow `ci`、`windows-latest`、
+job `gate`，06:38:05Z 起、07:01:22Z 结束，`gh run watch` exit 0，run 结论 **completed / success**。
+逐步实况（`gh run view --log` 一手取）：
+
+| 步 | 结论 | 一手观测 |
+|---|---|---|
+| Install / Typecheck / Check locale / Test / Build | success | 与 §5.7 本机同链 |
+| Verify install（npm 列 · `@deepseek-ai/dsh@0.2.3-alpha.2`） | **步 success，实为 skip** | `[verify-install] SKIP (exit 2): npm-unreachable: npm install --prefix … failed for @deepseek-ai/dsh@0.2.3-alpha.2`（06:42:33Z→06:52:35Z，≈10 min）+ `RESULT: outcome=SKIPPED exit=undefined` —— 该列**未装成宿主、未启动**，不得记 pass |
+| Verify install（npm 列 · `@deepseek-ai/dsh@0.3.0-rc.2`） | success（真跑） | host booted `http://127.0.0.1:54336`（token acquired）、装载标记 `GitService active` present、served HTML 含 `dsh-gitkit` client 入口、bundle **971229 bytes** = 盘上 `lib/client.js` + 67 combo trailer（rev `2cb09cbd1fc2`）、`ping` → `git version 2.56.1.windows.2 protocolVersion=1`、`status` → ready snapshot、`phase result: outcome=PASS exit=0`；clean-clone 相按 CI 侧 `DSH_VERIFY_INSTALL_SKIP_CLONE=1` 跳过（既有口径，非本轮新增） |
+
+**假绿根因（已修）**：`applySkipDiscipline` 返回 `{ outcome, exit }`，两处顶层 catch 却按
+`{ outcome, exitCode }` 解构 ⇒ `exitCode` 取到 `undefined` ⇒ `process.exitCode = undefined` ⇒ 退出 0，
+`ci.yml` 的严格门被静默绕过。落点 `scripts/verify-install.mjs:630`、`scripts/verify-load.mjs:2239`
+（相位级解构 `verify-install.mjs:525` / `verify-load.mjs:553` 原本带 `exit:` 重命名，行为正确）。
+修复提交 `c4f4847`；本机走同一 SkipError 码路径实证：`verify-install` 与 `verify-load` 的 skip 均
+**exit 2** 且 `RESULT: outcome=SKIPPED exit=2`；`DSH_VERIFY_ALLOW_SKIP=1` 仍 **exit 0** 且
+`outcome=SKIPPED-ALLOWED`（永不记 pass）。
+
+**下限列失败的性质 = runner 侧 npm 失败，不是引擎拒绝、也不是包缺失**：
+`0.2.3-alpha.2` 与 `0.3.0-rc.2` 同样声明 `engines.node ^24.22.3 || >=26.13.1`，而 CI 与本机同为
+node `v22.21.0` / npm `10.9.4` ⇒ EBADENGINE 只是 warning（当前线列在同版本 node 上装成并启动）；
+2026-12-17 本机用同 node 对同 spec 装临时 prefix **exit 0**（仅 EBADENGINE + deprecated 警告），
+且该包 115 项依赖 registry 全部可解析（0 个 404）；CI 该步还伴随
+`could not remove npm prefix … EBUSY: resource busy or locked`。故判为 GitHub runner 侧
+npm/临时目录故障面，修复后再遇同类失败该列会 exit 2 让 CI 变红——那是预期信号，不是兼容性回归。
+
 ## 6. 验收对照（A1–A10）
 
 自动化证据与手工矩阵的如实状态登记在 `docs/dsh-gitkit-会话级改造计划-v3.md` §10.1。

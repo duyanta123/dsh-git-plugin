@@ -182,7 +182,10 @@ dsh --profile <profile> --dump-config
 - 测试规模：**78 spec 文件 / 1397 用例〔main，未发布〕**——已发布的 tag `v0.5.0` 处是 **77** 个 spec 文件。
   locale 键数：420〔main，未发布〕，发布包为 416。
 - CI 的 npm 列 = 下限 `@deepseek-ai/dsh@0.2.3-alpha.2` + 当前线 `@deepseek-ai/dsh@0.3.0-rc.2`
-  〔main，未发布——发布面的 workflow 只跑下限一列〕。
+  〔main，未发布——发布面的 workflow 只跑下限一列〕。2026-12-17 那次 run 的实况：当前线列真启了宿主
+  （装载标记 + `ping`/`status` 往返），下限列在 runner 上装包失败、只因 skip 退出码缺陷才报了绿
+  （已由 `c4f4847` 修）——所以**下限线不算 CI 实测过**，它的证据仍是源码级逐符号核对与 dev-tree 装载。
+  逐条见 [`docs/verification-log.md`](docs/verification-log.md) §5.8。
 - 发布锚定：tag `v<version>` == 两份 manifest == npm 版本，构建门禁 fail-closed 断言，
   发布后再做 tarball 逐字节比对。
 - 宿主侧验收：手工回归矩阵 **6/9 通过**，A8 未达标，A7/A10 未执行——按实况登记，不记 pass
