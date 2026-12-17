@@ -1,5 +1,7 @@
 # dsh-git-plugin V3 分期实施方案
 
+> **过期注记（2026-12-17 门面重构轮）**：本文是历史施工台账，正文不改。文中的 `README §N` 节号与精确行号一律按 **2026-12-16 版门面**读；重构后的现行权威落点是门面 `README.md` / `README.zh-CN.md` 加 `docs/` 台账（`verification-log.md` 实跑记录、`known-limitations.md` 已知限制、`host-compatibility.md` 兼容性口径、`capability-spec.md` 接口权威）。
+
 > 日期：2026-11-11。状态：**定案（§8 决策点 DA–DF 已于 2026-11-11 按推荐选项定案，定案说明见 §8；施工随批次推进）**。
 > 输入权威：`docs/feature-checklist.md:115` 的 v3 分期行 9 项（13, 28, 29, 39(消费式), 40, 41, 42, 43, 45）、
 > `docs/v2-implementation-plan.md`（V2 定案与遗留接收，§10）、`CLAUDE.md` 架构契约（全文）、

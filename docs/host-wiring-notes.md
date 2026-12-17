@@ -1,5 +1,7 @@
 # host 批次接线史注记（自源文件头迁入）
 
+> **过期注记（2026-12-17 门面重构轮）**：本文是历史注记，正文不改。文内引用的 `README §N` 节号与源文件精确行号按 **2026-12-16 版门面 / 当日源码**读；重构后的现行权威落点是门面 `README.md` / `README.zh-CN.md` 加 `docs/` 台账（`verification-log.md`、`known-limitations.md`、`host-compatibility.md`、`capability-spec.md`）。
+
 > 2026-11-21 迁移注记：本文 §1/§2 收编 `packages/host/src/index.ts`（服务面批次接线史，
 > 原 147 行文件头）与 `packages/host/src/error-codes.ts`（域码增补史，原 77 行文件头）中的
 > 批次史注释，正文逐字保留（仅去掉注释行首 ` * ` 前缀）；两个源文件头各留一行指向本文。

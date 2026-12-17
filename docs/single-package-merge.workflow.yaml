@@ -1,5 +1,9 @@
 # dsh-gitkit 单包合并工作流（host + client → 一个 npm 包 `dsh-gitkit`）
 #
+# 过期注记（2026-12-17 门面重构轮）：本文件是历史施工工作流，正文不改；文中的 `README §N` 节号
+# 与精确行号按 2026-12-16 版门面读，重构后的现行权威落点是门面 README.md / README.zh-CN.md
+# 加 docs/ 台账（verification-log.md、known-limitations.md、host-compatibility.md、capability-spec.md）。
+#
 # 来源：2026-11-23 采纳的「单包合并实施计划」。本文件是执行口径的单源：
 # 步骤依赖、每步的验证闸门、必须单独授权的外部动作。
 #
