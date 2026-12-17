@@ -51,6 +51,8 @@ pnpm install --frozen-lockfile   # CI / 复现（与两条工作流一致）
 
 退出码纪律：`0` = pass / `1` = fail / `2` = skip。**skip 永不记 pass**。低于 `engines.dsh` 下限（当前 `>=0.2.3-alpha.2`）的 `DSH_SPEC` 列在装前短路，记 `SKIPPED-ENGINES-FLOOR`、exit 0；`DSH_SPEC` 没钉精确版本时记 `SKIPPED-FLOOR-UNVERIFIED`——两种都不是通过。
 
+npm 列的 install 韧性同在该文件（口径来自 2026-12-17 CI run `49993565743`，见 `docs/verification-log.md` §5.8 / §5.9）：`npm view` 探活 + `npm install --prefix <tmp> --no-audit --no-fund`，install 预算 **900 s**；**快速失败重试一次**（间隔 15 s），**超时不重试**；失败按 **stderr 尾 6 行** 分类为 `spec-not-found` / `npm-timeout` / `npm-unreachable`（首行常是 EBADENGINE 警告，会把死因顶掉）。这些只改变「失败怎么被读出」和耗时，不放宽判据——重试用尽仍失败照样 exit 2。两份工作流另在 verify 步设 `NPM_CONFIG_FETCH_RETRIES=5` / `NPM_CONFIG_FETCH_TIMEOUT=120000` / `NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=30000`，并把 job `timeout-minutes` 设为 60（ci）/ 75（release），使作业预算大于两列最坏 install 预算。
+
 `verify:load` 的流面依赖运行时全局 WebSocket 的 `headers` 选项（Node ≥24 实测支持）；能力探针判定不支持时该相**未跑**，整体记 `outcome=PASS-DEGRADED`、默认 exit 1——同样**永不记 PASS**。
 
 Windows 上注意 shell 语法：`VAR=… node …` 前缀式只在 Git Bash / POSIX shell 生效，PowerShell 要用 `$env:DSH_SPEC='…'`（跑完清掉，残留会让后续命令意外落进 npm 列）。

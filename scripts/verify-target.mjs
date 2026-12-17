@@ -8,7 +8,8 @@
  *   - 缺省（无 DSH_SPEC/DSH_BIN）= dev-tree 列：与 v0.1.1 行为逐位一致 ——
  *     `node --import tsx/esm <DSH_TREE>/apps/cli/src/bin.ts`、cwd=DSH_TREE、断言面全严格
  *     （层标签 / 严格 boot 行 / 激活 marker 全串 / strict typert 全开）。
- *   - `DSH_SPEC=@deepseek-ai/dsh@<ver>` = npm 列：npm view 探活 + `npm i --prefix <tmp>`，
+ *   - `DSH_SPEC=@deepseek-ai/dsh@<ver>` = npm 列：npm view 探活 + `npm i --prefix <tmp>
+ *     --no-audit --no-fund`（两步各自有限重试），
  *     装后 `node <tmp>/node_modules/@deepseek-ai/dsh/lib/bin.js` 裸启动、cwd=<tmp>。
  *     resolveTarget 零网络：npm 列的 cli/cliCwd 先为 null，由调用方在 try 内首步
  *     npmInstallToPrefix 成功后回填（延迟解析消除双重安装与顶层 SkipError 不可达）。
@@ -44,11 +45,12 @@
  * 'bin','npm-cli.js')（官方 node 发行版布局成立；缺失 → SkipError → skip 纪律）。
  *
  * 退出码与 skip 纪律：0=pass（观测列 KNOWN-UNSUPPORTED 亦 0）；1=fail（含观测列
- * PASS-UNEXPECTED）；2=skip（npm-cli.js 缺失 / npm view|install 失败，且未设
- * DSH_VERIFY_ALLOW_SKIP=1；SkipError 原因分类 spec-not-found（stderr 匹配
- * E404/'not found'/'404'）/ npm-unreachable，附 stderr 首行）。设 ALLOW 时 exit 0 但
- * RESULT 行 outcome=SKIPPED-ALLOWED，永不把 skip 记 pass；CI/release 不设 ALLOW
- * ⇒ exit 2 即步失败。每列结束打印 RESULT 行（由调用方在统一 finally 之后打印）。
+ * PASS-UNEXPECTED）；2=skip（npm-cli.js 缺失 / npm view|install 用尽 NPM_ATTEMPTS 次
+ * 尝试仍失败，且未设 DSH_VERIFY_ALLOW_SKIP=1；SkipError 原因分类 spec-not-found（stderr
+ * 匹配 E404/'not found'/'404'）/ npm-timeout（进程被超时杀死）/ npm-unreachable，
+ * 三者一律附 stderr **末** 6 行 —— 首行常是 EBADENGINE 之类警告，会把真实死因顶掉）。
+ * 设 ALLOW 时 exit 0 但 RESULT 行 outcome=SKIPPED-ALLOWED，永不把 skip 记 pass；CI/release
+ * 不设 ALLOW ⇒ exit 2 即步失败。每列结束打印 RESULT 行（由调用方在统一 finally 之后打印）。
  *
  * bootLineMatch：dev-tree 列单一严格形 /dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=\S+)/
  * （与 verify-install.mjs / verify-load.mjs 的历史 boot 行断言逐字一致）；npm/bin 列加
@@ -72,7 +74,16 @@ export const EXIT_SKIP = 2
 export const NEGATIVE_SPECS = ['@deepseek-ai/dsh@0.1.7-rc.2', '@deepseek-ai/dsh@0.2.1-rc.2']
 
 const NPM_VIEW_TIMEOUT_MS = 120_000
-const NPM_INSTALL_TIMEOUT_MS = 600_000
+// 预算按 CI 实测标定（run 49993565743）：`0.3.0-rc.2` 列 install 用时 ≈445s，下限
+// `0.2.3-alpha.2` 列撞满旧的 600_000 被杀——runner 冷缓存的 npm install 本就在 10 分钟量级，
+// 600s 是「勉强不够」而不是「网络挂了」。抬到 900s，配合 workflow 的 npm fetch 重试与
+// --no-audit --no-fund，仍失败即如实 skip（exit 2），绝不改判 pass。
+const NPM_INSTALL_TIMEOUT_MS = 900_000
+// 加固（2026-12-17）：快速失败（registry 抖动）用一次有限重试吸收；超时不重试——
+// 那是预算问题，重来一遍只会把同一笔时间再烧一次。
+const NPM_ATTEMPTS = 2
+const NPM_RETRY_DELAY_MS = 15_000
+const TIMEOUT_SENTINEL = '[verify-target] process timed out after'
 const here = dirname(fileURLToPath(import.meta.url))
 
 /** 本包声明的 dsh 下限（`packages/host/package.json` engines.dsh 的首个 `>=` 版本）。 */
@@ -297,13 +308,23 @@ export function resolveTarget(env = process.env) {
   }
 }
 
-/** npm view/install 的失败分类：spec-not-found（E404/'not found'/'404'）或 npm-unreachable。 */
+/**
+ * npm view/install 的失败分类：spec-not-found（E404/'not found'/'404'）、
+ * npm-timeout（runProcess 超时哨兵 —— 2026-12-17 CI run 49993565743 下限列就是撞满
+ * NPM_INSTALL_TIMEOUT_MS 被杀，旧口径只看 stderr 首行 ⇒ 被误报成 npm-unreachable +
+ * 一行 EBADENGINE 警告）、其余 npm-unreachable。一律附 **stderr 尾 6 行**（真正的
+ * `npm error …` 在尾部，首行常是 warning）。
+ */
 function classifyNpmFailure(spec, out, headline) {
-  const stderrFirstLine = out.split('\n').map((line) => line.trim()).find((line) => line.length > 0) ?? ''
+  const lines = out.split('\n').map((line) => line.trim()).filter((line) => line.length > 0)
+  const tail = lines.slice(-6).join(' | ').slice(0, 600)
   if (/E404|not found|404/i.test(out)) {
-    return new SkipError('spec-not-found', `${headline}: spec ${spec} not found on the registry (stderr first line: ${stderrFirstLine})`)
+    return new SkipError('spec-not-found', `${headline}: spec ${spec} not found on the registry (stderr tail: ${tail})`)
   }
-  return new SkipError('npm-unreachable', `${headline} (stderr first line: ${stderrFirstLine})`)
+  if (out.includes(TIMEOUT_SENTINEL)) {
+    return new SkipError('npm-timeout', `${headline}: 超时被杀（stderr tail: ${tail}）`)
+  }
+  return new SkipError('npm-unreachable', `${headline} (stderr tail: ${tail})`)
 }
 
 /** spawn once, capture output, enforce a timeout, kill the tree on timeout；'error' 事件兜底。 */
@@ -316,7 +337,7 @@ function runProcess(cmd, args, { cwd, env, timeoutMs }) {
     child.stderr.on('data', collect)
     const timer = setTimeout(() => {
       killTree(child.pid)
-      resolveRun({ code: -1, out: `${out}\n[verify-target] process timed out after ${timeoutMs}ms` })
+      resolveRun({ code: -1, out: `${out}\n${TIMEOUT_SENTINEL} ${timeoutMs}ms` })
     }, timeoutMs)
     child.on('error', (error) => {
       clearTimeout(timer)
@@ -330,27 +351,44 @@ function runProcess(cmd, args, { cwd, env, timeoutMs }) {
 }
 
 /**
- * npm 列安装（发布形态）：npm view 探活 + `npm i --prefix <prefixDir>`。
+ * npm 列安装（发布形态）：npm view 探活 + `npm i --prefix <prefixDir> --no-audit --no-fund`。
+ * 两步各自最多 NPM_ATTEMPTS 次尝试（间隔 NPM_RETRY_DELAY_MS），吸收 runner 侧一次性抖动。
  * 一律 node 直跑 npm-cli.js（禁 execFileSync('npm'/'npm.cmd')）。
- * 任何失败 → SkipError（spec-not-found / npm-unreachable），退出码纪律归调用方。
+ * 任何失败 → SkipError（spec-not-found / npm-timeout / npm-unreachable），退出码纪律归调用方。
  * 成功返回 { cli, cliArgs, cliCwd, viewVersion }：调用方回填 target 的同名字段 ——
  * 装后 `node <prefix>/node_modules/@deepseek-ai/dsh/lib/bin.js` 裸启动、cwd=<prefix>。
  */
 export async function npmInstallToPrefix(spec, prefixDir, { env = process.env } = {}) {
   const npmCli = resolveNpmCliJs(env)
-  // 1) 探活：node <npm-cli.js> view <spec> version（spawn 层探活形态）。
-  const view = await runProcess(process.execPath, [npmCli, 'view', spec, 'version'], {
-    cwd: prefixDir, env, timeoutMs: NPM_VIEW_TIMEOUT_MS,
-  })
-  if (view.code !== 0) {
-    throw classifyNpmFailure(spec, view.out, `npm view probe failed for ${spec}`)
+  // 有限重试的 npm 调用：每次独立计时，只吸收**快速失败**的一次性抖动（registry 5xx、
+  // 连接重置）；撞满超时不重试（预算问题，重来只是再烧一次同样的时间）。
+  // 用尽仍失败 → 交回 classifyNpmFailure 如实定因（skip exit 2，不改判 pass）。
+  const runNpm = async (args, timeoutMs, label) => {
+    let attempt = 0
+    let result
+    while (attempt < NPM_ATTEMPTS) {
+      attempt += 1
+      result = await runProcess(process.execPath, [npmCli, ...args], { cwd: prefixDir, env, timeoutMs })
+      if (result.code === 0) break
+      if (result.out.includes(TIMEOUT_SENTINEL) || attempt === NPM_ATTEMPTS) break
+      console.warn(`[verify-target] ${label} attempt ${attempt}/${NPM_ATTEMPTS} exit=${result.code} for ${spec} — ${NPM_RETRY_DELAY_MS}ms 后重试`)
+      await new Promise((wakeup) => setTimeout(wakeup, NPM_RETRY_DELAY_MS))
+    }
+    return { ...result, attempts: attempt }
   }
-  // 2) 安装：node <npm-cli.js> install --prefix <prefixDir> <spec>（会写 npm cache，正常行为）。
-  const install = await runProcess(process.execPath, [npmCli, 'install', '--prefix', prefixDir, spec], {
-    cwd: prefixDir, env, timeoutMs: NPM_INSTALL_TIMEOUT_MS,
-  })
+  // 1) 探活：node <npm-cli.js> view <spec> version（spawn 层探活形态）。
+  const view = await runNpm(['view', spec, 'version'], NPM_VIEW_TIMEOUT_MS, 'npm view')
+  if (view.code !== 0) {
+    throw classifyNpmFailure(spec, view.out, `npm view probe failed for ${spec} after ${view.attempts} attempt(s)`)
+  }
+  // 2) 安装：node <npm-cli.js> install --prefix <prefixDir> <spec> --no-audit --no-fund
+  //    （会写 npm cache，正常行为；显式关 audit/fund —— 新 prefix 的 audit 往返是超时主嫌）。
+  const install = await runNpm(
+    ['install', '--prefix', prefixDir, spec, '--no-audit', '--no-fund'],
+    NPM_INSTALL_TIMEOUT_MS, 'npm install',
+  )
   if (install.code !== 0) {
-    throw classifyNpmFailure(spec, install.out, `npm install --prefix ${prefixDir} failed for ${spec}`)
+    throw classifyNpmFailure(spec, install.out, `npm install --prefix ${prefixDir} failed for ${spec} after ${install.attempts} attempt(s)`)
   }
   const binJs = join(prefixDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
   if (!existsSync(binJs)) {

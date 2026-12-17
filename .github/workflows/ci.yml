@@ -13,7 +13,10 @@ permissions:
 jobs:
   gate:
     runs-on: windows-latest
-    timeout-minutes: 45
+    # 45 → 60：与 release.yml 同档。两列 npm 装机的脚本预算各 15 min（2026-12-17 实测
+    # 单列 install ≈445s，旧 600s 上限让下限列撞死），再加 pnpm 安装/门禁链约 7 min；
+    # 45 min 会在最坏路径上把作业本身砍断，得到一个连因都读不出来的红。
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -49,14 +52,22 @@ jobs:
       # 显式决策（报告 §2.6③ 与 CI 交互复核）：CI 设 DSH_VERIFY_INSTALL_SKIP_CLONE=1
       # 跳过干净 clone 相——clone 相会对本工作区再 clone + pnpm install --frozen-lockfile
       # + pnpm run build，CI 时长近乎翻倍；干净 clone 相保持本地发布门禁定位。
+      # NPM_CONFIG_FETCH_* 只喂给 verify 脚本 spawn 的 npm（runner 冷缓存 + 一次性 registry
+      # 抖动）：让 npm 自己按退避重拉单个请求，比脚本层重装整棵依赖树便宜一个数量级。
       - name: Verify install matrix（npm 列 · 0.2.3-alpha.2）
         run: node scripts/verify-install.mjs
         env:
           DSH_SPEC: '@deepseek-ai/dsh@0.2.3-alpha.2'
           DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
+          NPM_CONFIG_FETCH_RETRIES: '5'
+          NPM_CONFIG_FETCH_TIMEOUT: '120000'
+          NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'
 
       - name: Verify install matrix（npm 列 · 0.3.0-rc.2）
         run: node scripts/verify-install.mjs
         env:
           DSH_SPEC: '@deepseek-ai/dsh@0.3.0-rc.2'
           DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
+          NPM_CONFIG_FETCH_RETRIES: '5'
+          NPM_CONFIG_FETCH_TIMEOUT: '120000'
+          NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'

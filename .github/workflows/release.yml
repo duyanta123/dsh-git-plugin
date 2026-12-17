@@ -20,7 +20,10 @@ permissions:
 jobs:
   publish:
     runs-on: windows-latest
-    timeout-minutes: 60
+    # 60 → 75：两列 npm 装机的脚本预算各升到 15 min（2026-12-17 实测单列 ≈445s，
+    # 下限列在旧 600s 处撞死），最坏路径加上 Publish 与 tarball 侦探步会吃掉 50 min 以上；
+    # 发布作业被超时砍断比一次红更糟（可能停在 Publish 之后、侦探之前）。
+    timeout-minutes: 75
     steps:
       # EOL 确定性：runner 镜像的全局 core.autocrlf=true 会在 checkout 时把 LF 文本转成
       # CRLF，进 tarball 的 LICENSE/NOTICE/locale 等随 runner 环境漂移（v0.2.0 实证）——
@@ -93,17 +96,25 @@ jobs:
       # DSH_SPEC 会被脚本记 SKIPPED-ENGINES-FLOOR 并 exit 0，等于静默跳过本步——必须
       # 钉下限版本。不设 DSH_VERIFY_ALLOW_SKIP ⇒ npm 失败 exit 2 按步失败处理。
       # DSH_VERIFY_INSTALL_SKIP_CLONE=1 的决策同 ci.yml。
+      # NPM_CONFIG_FETCH_* 与脚本侧 install 预算（900s）同源：2026-12-17 run 49993565743
+      # 的下限列在 600s 处撞死，而成功列实测也要 ≈445s —— 只抬超时不修分类等于继续猜。
       - name: Verify install matrix（npm 列 · 0.2.3-alpha.2）
         run: node scripts/verify-install.mjs
         env:
           DSH_SPEC: '@deepseek-ai/dsh@0.2.3-alpha.2'
           DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
+          NPM_CONFIG_FETCH_RETRIES: '5'
+          NPM_CONFIG_FETCH_TIMEOUT: '120000'
+          NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'
 
       - name: Verify install matrix（npm 列 · 0.3.0-rc.2）
         run: node scripts/verify-install.mjs
         env:
           DSH_SPEC: '@deepseek-ai/dsh@0.3.0-rc.2'
           DSH_VERIFY_INSTALL_SKIP_CLONE: '1'
+          NPM_CONFIG_FETCH_RETRIES: '5'
+          NPM_CONFIG_FETCH_TIMEOUT: '120000'
+          NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '30000'
 
       # 只发 dsh-gitkit：pnpm -r publish 会把 workspace 内所有非 private 包一起发，
       # 包括 vendored 的 @deepseek-ai/dsh-typert-protocol（不属于本仓库）。

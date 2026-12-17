@@ -221,6 +221,52 @@ node `v22.21.0` / npm `10.9.4` ⇒ EBADENGINE 只是 warning（当前线列在�
 `could not remove npm prefix … EBUSY: resource busy or locked`。故判为 GitHub runner 侧
 npm/临时目录故障面，修复后再遇同类失败该列会 exit 2 让 CI 变红——那是预期信号，不是兼容性回归。
 
+### 5.9 CI 下限列加固（2026-12-17，本机；紧接 §5.8）
+
+§5.8 的下限列红料把死因锁定在 **install 超时被杀**（06:42:33Z→06:52:35Z = 正好 600 s），
+而同一 run 的成功列 `0.3.0-rc.2` 光 install 就用 ≈445 s（06:52:41Z→07:00:06Z）——
+旧预算对 runner 冷缓存是「勉强不够」，不是「网络挂了」。据此改四处，全部 fail-toward-honest：
+
+| 落点 | 改动 | 依据 |
+|---|---|---|
+| `scripts/verify-target.mjs` | `NPM_INSTALL_TIMEOUT_MS` 600 s → **900 s** | 成功列实测 ≈445 s，600 s 撞死 |
+| `scripts/verify-target.mjs` | `npm view` / `npm install` 快速失败重试 1 次（`NPM_ATTEMPTS=2`、间隔 15 s）；**超时不重试** | 超时是预算问题，重来只再烧同样的时间 |
+| `scripts/verify-target.mjs` | install 加 `--no-audit --no-fund`；`classifyNpmFailure` 新增 **`npm-timeout`** 原因并改取 **stderr 尾 6 行** | 旧口径取首行 ⇒ EBADENGINE 警告顶掉真实死因（§5.8 的 `npm-unreachable` 就是这么来的） |
+| `.github/workflows/ci.yml` / `release.yml` | 两个 verify 步加 `NPM_CONFIG_FETCH_RETRIES=5`、`NPM_CONFIG_FETCH_TIMEOUT=120000`、`NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=30000`；job `timeout-minutes` 45→**60** / 60→**75** | 让 npm 自己按退避重拉单个请求；作业预算须大于两列最坏 install 预算，否则红得读不出因 |
+
+**实证（本机，不联网即可复现的假 npm）**：以 `DSH_NPM_CLI_JS` 指向桩脚本走
+`node scripts/verify-install.mjs` 的同一码路径，四组结局逐一命中——
+
+| 桩形态 | 期望并实测 |
+|---|---|
+| install 打印超时哨兵后 exit 1 | `SKIP (exit 2): npm-timeout: … after 1 attempt(s): 超时被杀（stderr tail: … process timed out after 900000ms）`、`RESULT: outcome=SKIPPED exit=2`、**未重试** |
+| install 以 `ECONNRESET` 快速失败 | 先 `[verify-target] npm install attempt 1/2 exit=1 … 15000ms 后重试`，再 `SKIP (exit 2): npm-unreachable: … after 2 attempt(s)`、`exit=2` |
+| install 以 `E404` 失败 | `SKIP (exit 2): spec-not-found: … after 2 attempt(s)`、`exit=2` |
+| 超时桩 + `DSH_VERIFY_ALLOW_SKIP=1` | `SKIP-ALLOWED … outcome=SKIPPED-ALLOWED`、**exit 0**（仍永不记 pass） |
+
+npm env 覆盖形态亦一手核对：同三个 `NPM_CONFIG_FETCH_*` 变量下
+`npm config ls -l` 回显 `fetch-retries = 5` / `fetch-retry-maxtimeout = 30000` /
+`fetch-timeout = 120000`（本机 shell node `v22.21.0` + 自带 npm `10.9.4`，与 CI runner 同版本）。
+
+**下限列本机 npm 形态真跑通（2026-12-17 18:11:31→18:16:46 +08:00，本机 node `v22.21.0` + npm `10.9.4`
+= 与 CI runner 同版本，HEAD `2b6084e`）**：`DSH_SPEC=@deepseek-ai/dsh@0.2.3-alpha.2
+DSH_VERIFY_INSTALL_SKIP_CLONE=1 node scripts/verify-install.mjs` → **exit 0**、
+`RESULT: outcome=PASS exit=0 target=npm: @deepseek-ai/dsh@0.2.3-alpha.2`。整列（含 install + 装插件 +
+启宿主 + RPC）≈5 min15s。一手断言链全中：`npm column ready`（`npm view version → 0.2.3-alpha.2`）、
+`installed dsh-gitkit (exit 0)`、`profile recorded: dependencies=["dsh-gitkit"]`、
+`dump-config OK: host insert row present; no retired rows`、`host booted: http://127.0.0.1:52813`、
+`host load marker: full "GitService active": present`、served bundle **971230 bytes** =
+盘上 `lib/client.js` **971163** + 67 combo trailer（rev `901a611cd7ac`）、
+`ping RPC OK: git version 2.55.0.windows.2 protocolVersion=1`、`status RPC OK: ready snapshot on 'main'`、
+`phase result: outcome=PASS exit=0`；clean-clone 相按 `DSH_VERIFY_INSTALL_SKIP_CLONE=1` 跳过（非通过）。
+
+⇒ 下限 `0.2.3-alpha.2` 的装载证据由「源码级逐符号核对 + S1 spike + dev-tree 列」升级为**另加
+npm 发布形态在本机实装并启动**；且因 node/npm 版本与 runner 一致，§5.8 那次失败更明确地指向
+GitHub runner 侧的 npm/临时目录故障面，而非宿主兼容性问题。**CI 列的结论仍待加固后的下一 run 回填**——
+本机通过不等于 CI 通过。
+
+**加固轮门禁复跑（本机串行，2026-12-17 18:19 起）**：`typecheck` / `check:locale`（zh 权威 **420 键**、en 对齐、镜像 asset 420×2、扫 30 个 `.tsx`）/ `pnpm test`（**78 文件 / 1397 用例全过**，188.43 s）/ `pnpm run build`（`lib/client.js` **971163 bytes**，与 §5.7 同尺寸）四道 **exit 0**。改动面 = `scripts/verify-target.mjs` + 两份 workflow + 门面/台账文档，无运行时与 manifest 字段变更。
+
 ## 6. 验收对照（A1–A10）
 
 自动化证据与手工矩阵的如实状态登记在 `docs/dsh-gitkit-会话级改造计划-v3.md` §10.1。
