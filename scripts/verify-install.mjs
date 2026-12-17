@@ -627,7 +627,7 @@ try {
   }
 } catch (error) {
   if (error instanceof SkipError) {
-    ({ outcome, exitCode } = applySkipDiscipline(error, '[verify-install]'))
+    ({ outcome, exit: exitCode } = applySkipDiscipline(error, '[verify-install]'))
   } else {
     fail(error?.stack ?? String(error))
   }

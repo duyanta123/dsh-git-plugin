@@ -2236,7 +2236,7 @@ try {
   }
 } catch (error) {
   if (error instanceof SkipError) {
-    ({ outcome, exitCode } = applySkipDiscipline(error, '[verify]'))
+    ({ outcome, exit: exitCode } = applySkipDiscipline(error, '[verify]'))
   } else {
     fail(error?.stack ?? String(error))
   }
